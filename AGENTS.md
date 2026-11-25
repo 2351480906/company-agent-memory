@@ -23,6 +23,8 @@
 
 ## 工程约束
 
+- 已确认的展示目标补充：允许 React + Vite 本地前端工作台，开发于 `feature/demo-ui`。虚构案例及预设版本须明确标记为演示；演示关键词匹配不得描述为真实 Embedding/混合检索，测试 mock 不得进入正式模块。当前前端未连接正式记忆库，页面指标由演示数据计算。
+
 - TypeScript；本地文件系统 + SQLite；不引入独立向量数据库、大型 Agent 框架、Web UI 或服务端 API，除非需求经确认变更。
 - Embedding 使用 Qwen3-Embedding-0.6B、归一化余弦等价内积、Exact Search；关键词使用 FTS5/BM25，混合使用 RRF；BGE-reranker-v2-m3 可选，须实测后启用。
 - 模型、SQLite 驱动、中文分词和解析器通过适配器/边界隔离。所有新依赖在 PR 中说明用途；优先最少依赖。
