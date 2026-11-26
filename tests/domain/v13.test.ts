@@ -70,7 +70,7 @@ describe('V1.3 schemas (not module integration)', () => {
   });
   it('distinguishes version conflicts and idempotent retries', () => {
     expect(commitMemoryResultSchema.safeParse({ request_id: 'req_001', status: 'ERROR', error: { code: 'VERSION_CONFLICT', message: 'Re-retrieve and compare', retryable: false } }).success).toBe(true);
-    expect(commitMemoryResultSchema.safeParse({ request_id: 'req_001', status: 'OK', data: { operation_id: 'op_001', outcome: 'replayed', memory_id: 'mem_001', version: 1 } }).success).toBe(true);
+    expect(commitMemoryResultSchema.safeParse({ request_id: 'req_001', status: 'OK', data: { operation_id: 'op_001', outcome: 'replayed', memory_id: 'mem_001', version: 1, publication: 'published', recovery: 'none' } }).success).toBe(true);
     expect(commitMemoryResultSchema.safeParse({ request_id: 'req_001', status: 'OK', data: { operation_id: 'op_001', outcome: 'skipped', version: 2 } }).success).toBe(false);
   });
   it('synthesis output is derived and cannot be committed as a memory', () => {

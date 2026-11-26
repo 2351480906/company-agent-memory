@@ -45,7 +45,7 @@ describe('cross-module contract boundaries, no IO or business implementations', 
     const draft = c.createContractSchemas({ decision_reference: 'synthetic-test-only', tracking_topics: ['regulatory_attention'], tracking_statuses: ['waiting'], risk_statuses: ['under_review'], independent_risk_enabled: true });
     const proposed = { ...addProposal.proposed_memory, memory_category: 'tracking_issue', memory_type: 'regulatory_issue', topic_key: 'regulatory_attention' };
     const update = { ...addProposal, action: 'UPDATE', subtype: 'status_change', expected_version: 1, target_memory_id: 'mem_001', proposed_memory: proposed,
-      status_suggestions: { tracking_status: 'waiting', status_as_of: '2026-11-26', reason: 'synthetic feedback', evidence_refs: [source] } };
+      status_suggestions: { origin: 'update', tracking_status: 'waiting', status_as_of: '2026-11-26', reason: 'synthetic feedback', evidence_refs: [source] } };
     expect(draft.updateProposalSchema.safeParse(update).success).toBe(true);
     expect(draft.updateProposalSchema.safeParse({ ...update, proposed_memory: { ...proposed, memory_type: 'company_fact' } }).success).toBe(false);
     expect(draft.memoryMetadataSchema.safeParse({ ...metadata, ...proposed, body: undefined, risk_status: 'under_review' }).success).toBe(false);

@@ -48,3 +48,13 @@
 - 需求冲突、权威存储变更、模型更换、主题分类变更、破坏性迁移及公共接口破坏性调整，先提出差异和理由，等待确认。
 - 变更保持小而相关；Storage/Retrieval 必须有独立测试，关键流程需集成测试。按 V1.3 T01–T21 保留连续场景输入、Markdown、日志、操作结果和人工核验结论；不要求独立量化 Benchmark，不把工程测试通过当成完整需求验收。
 
+
+## PR #1 第二轮冻结前约束
+
+- D01–D13 全部 pending；技术建议不等于双方签字。contractVersion 保留 1.3.0-draft.1、pendingPolicy 继续关闭待批准字典/状态；确认后才启用正式策略并改为 1.3.0。
+- CandidateMemory.status_suggestions 是 extraction 观察；UpdateProposal 的 ADD/UPDATE 建议 origin=update，均须理由及父级来源子集证据。正式 metadata 仅 Storage 确定，不直接复制建议。
+- Filter 实际字段与 condition_origins 一一对应；明确条件不能软化，模型不能标 explicit；矛盾明确条件 INVALID_INPUT。授权、公司、as_of 不放宽。
+- 各端口成功/部分/失败与 data 内容联合校验。Retrieval NO_MATCH 保留诊断；ERROR/PARTIAL 不授权 ADD。commit PARTIAL 仅为已发布但索引待恢复；不确定发布须保留同 operation_id 恢复，禁止重复 ADD。SKIP 重放无版本/事件。
+- [Sn] 对应该版本 source_refs[n-1]；重排/去重同步重写正文，保留不可变历史。结构验证不等于来源真实性/权限验证。
+- 全部端口的可信入口先验证最小请求头，识别 User 后返回 UNSUPPORTED_SUBJECT，再授权 FORBIDDEN，再完整 Schema 验证 INVALID_INPUT；不得把这三种状态混淆。
+- 本轮仅契约/文档/回归测试，不实现四个正式模块、数据库迁移或恢复 Storage stash。

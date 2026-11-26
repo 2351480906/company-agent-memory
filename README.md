@@ -52,3 +52,9 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 ## 目录
 
 参阅 [`AGENTS.md`](./AGENTS.md) 中的模块归属和工程规则，以及 [`docs/architecture/public-contracts.md`](./docs/architecture/public-contracts.md) 中的公共契约。
+
+### PR #1 第二轮契约整改（冻结前）
+
+过滤条件与来源一一对应，明确条件不可软化；端口完成状态与结果联合校验，Retrieval NO_MATCH 保留诊断。Candidate/Update 状态建议携带 origin、理由与父级来源子集证据；[Sn] 映射到版本内有序 source_refs。SKIP 可无版本重放；commit PARTIAL 仅代表正式发布后索引待恢复，发布未知不能重发 ADD。D01–D13 全部 pending，未启用正式策略，未修改 contractVersion 为 1.3.0。
+
+2026-11-26 本地实际执行：pnpm typecheck、pnpm test（5 文件、66 项）、pnpm build 均成功；其中 59 项 Schema、3 项演示检索、4 项 React/jsdom 交互。没有新增依赖。测试不覆盖真实鉴权、存储恢复、模型、数据库迁移或 T01–T21。

@@ -48,15 +48,16 @@ export const errorCodeSchema = z.enum(['INVALID_INPUT', 'FORBIDDEN', 'UNSUPPORTE
 export const errorSchema = z.object({ code: errorCodeSchema, message: z.string().min(1), retryable: z.boolean() }).strict();
 export const diagnosticsSchema = z.object({ candidate_count: z.number().int().nonnegative(), fallback_steps: z.array(z.string()), warnings: z.array(z.string()) }).strict();
 
-export function resultSchema<T extends z.ZodType>(data: T) {
+export function resultSchema<T extends z.ZodType, N extends z.ZodType = z.ZodNever>(data: T, noMatchData?: N) {
   return z.discriminatedUnion('status', [
     z.object({ request_id: idSchema, status: z.literal('OK'), data }).strict(),
     z.object({ request_id: idSchema, status: z.literal('PARTIAL'), data, error: errorSchema }).strict(),
-    ...(['NO_MATCH', 'ERROR', 'INVALID_INPUT', 'FORBIDDEN', 'UNSUPPORTED_SUBJECT'] as const).map((status) =>
+    z.object({ request_id: idSchema, status: z.literal('NO_MATCH'), error: errorSchema, data: noMatchData ?? z.never().optional() }).strict(),
+    ...(['ERROR', 'INVALID_INPUT', 'FORBIDDEN', 'UNSUPPORTED_SUBJECT'] as const).map((status) =>
       z.object({ request_id: idSchema, status: z.literal(status), error: errorSchema }).strict()),
   ]).superRefine((value, context) => {
     if (!('error' in value)) return;
-    const error = errorSchema.parse(value.error);
+    const error = value.error;
     if (['INVALID_INPUT', 'FORBIDDEN', 'UNSUPPORTED_SUBJECT', 'NO_MATCH'].includes(value.status) && error.code !== value.status) {
       context.addIssue({ code: 'custom', message: 'Status and error code disagree' });
     }

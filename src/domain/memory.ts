@@ -18,6 +18,15 @@ const metadataShape = {
 type Content = z.infer<z.ZodObject<typeof contentShape>>;
 type States = { tracking_status?: string | null | undefined; status_as_of?: string | null | undefined; risk_status?: string | null | undefined };
 
+function checkSourceMarkers(value: { body: string; source_refs: Content['source_refs'] }, context: z.RefinementCtx) {
+  for (const match of value.body.matchAll(/\[S(\d+)\]/g)) {
+    const index = Number(match[1]);
+    if (!Number.isSafeInteger(index) || index < 1 || index > value.source_refs.length || String(index) !== match[1]) {
+      context.addIssue({ code: 'custom', path: ['body'], message: 'Source marker must reference the 1-based source_refs entry' });
+    }
+  }
+}
+
 export function createMemorySchemas(configuration: ContractPolicy = pendingPolicy) {
   const policy = contractPolicySchema.parse(configuration);
   function check(value: Content & States, context: z.RefinementCtx) {
@@ -40,8 +49,20 @@ export function createMemorySchemas(configuration: ContractPolicy = pendingPolic
   }
   const body = z.string().refine((text) => text.trim().length > 0, 'Body cannot be blank')
     .refine((text) => !text.trimStart().startsWith('---'), 'Body cannot contain frontmatter');
-  const proposedMemorySchema = z.object({ ...contentShape, body }).strict().superRefine(check);
-  const candidateMemorySchema = z.object({ ...contentShape, body, candidate_id: idSchema, company_id: idSchema }).strict().superRefine(check);
+  const suggestionShape = { verification_status: verificationSchema.optional(), ...stateShape, reason: z.string().min(1), evidence_refs: sourceRefsSchema };
+  const statusSuggestions = (origin: 'extraction' | 'update') => z.object({ ...suggestionShape, origin: z.literal(origin) }).strict()
+    .refine((value) => value.verification_status != null || value.tracking_status != null || value.risk_status != null, 'At least one non-null state observation required')
+    .refine((value) => value.tracking_status !== null && value.risk_status !== null, 'Null is metadata absence, not a proposed state clearing operation');
+  function checkSuggestion(value: Content, suggestion: z.infer<ReturnType<typeof statusSuggestions>>, evidence: Content['source_refs'], context: z.RefinementCtx) {
+    check({ ...value, ...suggestion }, context);
+    const refs = new Set(evidence.map(ref => JSON.stringify(ref)));
+    if (suggestion.evidence_refs.some(ref => !refs.has(JSON.stringify(ref)))) context.addIssue({ code: 'custom', message: 'Status evidence must be a subset of parent evidence' });
+  }
+  const proposedMemorySchema = z.object({ ...contentShape, body }).strict().superRefine(check).superRefine(checkSourceMarkers);
+  const candidateMemorySchema = z.object({ ...contentShape, body, candidate_id: idSchema, company_id: idSchema, status_suggestions: statusSuggestions('extraction').optional() }).strict()
+    .superRefine(check).superRefine(checkSourceMarkers).superRefine((value, context) => {
+      if (value.status_suggestions) checkSuggestion(value, value.status_suggestions, value.source_refs, context);
+    });
   const memoryMetadataSchema = z.object(metadataShape).strict().superRefine((value, context) => {
     check(value, context);
     if (value.created_at > value.updated_at) context.addIssue({ code: 'custom', path: ['updated_at'], message: 'Publication predates creation' });
@@ -51,24 +72,27 @@ export function createMemorySchemas(configuration: ContractPolicy = pendingPolic
     memory_id: idSchema, version: z.number().int().positive(), changed_at: utcSchema,
     metadata: memoryMetadataSchema, body, content_hash: hashSchema,
   }).strict().superRefine((value, context) => {
+    checkSourceMarkers({ body: value.body, source_refs: value.metadata.source_refs }, context);
     if (value.memory_id !== value.metadata.memory_id || value.version !== value.metadata.version || value.changed_at !== value.metadata.updated_at) context.addIssue({ code: 'custom', message: 'Snapshot ID, version and publication time must match metadata' });
   });
   const memoryHitSchema = z.object({
     metadata: memoryMetadataSchema, body, match_reason: z.array(z.string().min(1)),
     scores: z.object({ cosine: z.number().min(-1).max(1).optional(), bm25: z.number().optional(), rrf: z.number().nonnegative().optional(), rerank: z.number().optional() }).strict().optional(),
-  }).strict();
+  }).strict().superRefine((value, context) => checkSourceMarkers({ body: value.body, source_refs: value.metadata.source_refs }, context));
   const commonProposal = { change_reason: z.string().min(1), evidence_refs: sourceRefsSchema };
   const target = { target_memory_id: idSchema, expected_version: z.number().int().positive() };
-  const statusSuggestions = z.object({ verification_status: verificationSchema.optional(), ...stateShape, reason: z.string().min(1), evidence_refs: sourceRefsSchema }).strict();
   const updateProposalSchema = z.discriminatedUnion('action', [
-    z.object({ ...commonProposal, action: z.literal('ADD'), subtype: z.literal('new'), target_memory_id: z.null(), expected_version: z.null(), proposed_memory: proposedMemorySchema, status_suggestions: statusSuggestions.optional() }).strict(),
-    z.object({ ...commonProposal, ...target, action: z.literal('UPDATE'), subtype: z.enum(['corroborate', 'refine', 'evolve', 'correct', 'status_change']), proposed_memory: proposedMemorySchema, status_suggestions: statusSuggestions.optional() }).strict(),
+    z.object({ ...commonProposal, action: z.literal('ADD'), subtype: z.literal('new'), target_memory_id: z.null(), expected_version: z.null(), proposed_memory: proposedMemorySchema, status_suggestions: statusSuggestions('update').optional() }).strict(),
+    z.object({ ...commonProposal, ...target, action: z.literal('UPDATE'), subtype: z.enum(['corroborate', 'refine', 'evolve', 'correct', 'status_change']), proposed_memory: proposedMemorySchema, status_suggestions: statusSuggestions('update').optional() }).strict(),
     z.object({ ...commonProposal, ...target, action: z.literal('FLAG_DISPUTE'), subtype: z.literal('conflict'), proposed_memory: proposedMemorySchema }).strict(),
     z.object({ ...commonProposal, ...target, action: z.literal('INVALIDATE'), subtype: z.literal('invalid') }).strict(),
     z.object({ action: z.literal('SKIP'), subtype: z.enum(['duplicate', 'low_value']), target_memory_id: idSchema.nullable(), expected_version: z.number().int().positive().nullable(), change_reason: z.string().min(1), evidence_refs: z.array(sourceRefsSchema.element) }).strict()
       .refine((value) => (value.target_memory_id === null) === (value.expected_version === null), 'SKIP target and expected version must both be present or null'),
   ]).superRefine((value, context) => {
-    if ('status_suggestions' in value && value.status_suggestions) check({ ...value.proposed_memory, ...value.status_suggestions }, context);
+    if ('status_suggestions' in value && value.status_suggestions) {
+      checkSuggestion(value.proposed_memory, value.status_suggestions, value.evidence_refs, context);
+      checkSuggestion(value.proposed_memory, value.status_suggestions, value.proposed_memory.source_refs, context);
+    }
     if (value.action === 'UPDATE' && value.subtype === 'status_change' && value.proposed_memory.memory_category !== 'tracking_issue') context.addIssue({ code: 'custom', message: 'status_change only applies to tracking/risk memories' });
   });
   const memoryEventSchema = z.object({
