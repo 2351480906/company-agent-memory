@@ -8,7 +8,7 @@
 
 ## 开发状态
 
-当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 已实现基础设施和 3/6 来源端口（ingestDocument、appendContext、resolveSources）；正式 Memory Writer、其余 Storage 端口及 Extraction/Update/Retrieval 业务尚未实现。PR #1 已合并至 develop，当前 Storage 在 PR #2 审阅。前端仍使用旧版画像虚构案例，未接入正式记忆库。
+当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 已实现基础设施及 5/6 端口（来源三端口、commitMemory、getMemory）；rebuildIndexes 及正式 Extraction/Update/Retrieval 尚未实现。PR #1/#2 已合并 develop，本阶段在 feature/storage 继续开发。前端仍使用旧版画像虚构案例，未接入正式记忆库。
 
 D01–D13 已按最终技术复审和维护者授权冻结；默认 formalPolicy 启用五类 41 主题、七个跟踪状态、四个风险状态及独立 risk。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
 
@@ -71,7 +71,7 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 数据库包括六张业务表、两张当前向量表、双 FTS5 及 schema_migrations 工程表。迁移默认读取仓库 migrations 目录；打包部署需连同该目录分发。按版本记录 SQL 校验和，换行统一为 LF，已执行迁移不可修改。未知旧库/未知版本拒绝自动接管，需要备份及单独迁移方案。
 
-基础 API 位于 src/storage，仅内部使用，不代表已实现六个 Storage 端口。尚无正式文件 Writer、权限/真实来源查询、幂等日志、启动恢复门禁或自动索引同步。临时数据库直接 SQL 的测试只是结构验证，完整 snapshot/来源/时间语义仍须未来 Writer 经过 domain 及实际查询校验。
+基础 API 位于 src/storage，仅内部使用，不代表已实现六个 Storage 端口。阶段1–2时尚无正式Writer；当前已有来源与Memory发布恢复及权限检查，自动索引同步仍未实现。临时数据库直接 SQL 的测试只是结构验证，当前Writer已执行domain和实际来源/关联查询校验。
 
 路径检查假设 data 根目录由可信进程独占管理，拒绝已有符号链接/junction，不能防御本机恶意进程并发替换路径；后续 Writer 必须结合锁与原子写入，不能把本组件单独视为完整安全落盘协议。
 
@@ -81,14 +81,14 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 ### Storage 来源端口（阶段 3）
 
-SourceStorage 实现 ingestDocument、appendContext、resolveSources，尚未实现其余三个 MemoryStorage 端口。通过 SourceStorage.open(root, db) 打开（db 必须来自 root/memory.db），所有请求结束后 close() 关闭，db 所有权交给服务；Company 需可信管理流程预先登记。AuthContext 由可信编排注入，不得从网页客户端直接采信。
+SourceStorage 实现 ingestDocument、appendContext、resolveSources，当前另已实现 commitMemory/getMemory，尚未实现 rebuildIndexes。通过 SourceStorage.open(root, db) 打开（db 必须来自 root/memory.db），所有请求结束后 close() 关闭，db 所有权交给服务；Company 需可信管理流程预先登记。AuthContext 由可信编排注入，不得从网页客户端直接采信。
 
 - txt/md 严格 UTF-8 解析，按1600个 Unicode码点顺序分块；保存真实原件及完整解析文本，来源页码/章节未知为 null。其他格式保持原件并返回 PARTIAL/pending，未配置 PDF/DOCX 解析器。无模拟解析数据。
 - Context 采用 YAML Frontmatter 保存完整消息/角色/来源、occurred_at 与系统 available_at，消息 ID 只追加、同 ID 异内容拒绝；不靠正文标题猜测消息边界。旧消息的回溯不因后续追加而改变。
 - source_operations 为工程幂等/恢复日志，第二个版本迁移不修改001。规范摘要包含主体、操作者身份、业务输入，排除 request_id/授权列表；同操作重放原ID，不覆盖后续追加内容。成功物化后清除日志中的待写文件字节，保留操作摘要及回执。
 - 文件物化异常返回 ERROR/INCONSISTENT_STORAGE；启动或后续请求先恢复日志，再开放来源读取。部分缺引用为 PARTIAL，全部不存在/时间不可用为 NO_MATCH；原件/解析文件/Context 哈希异常不能当 NO_MATCH。
 
-运行限制：单宿主独占数据目录、同进程单实例串行请求；宿主须防止多进程同时使用同一 root。本阶段没有提供跨进程锁或完整电源故障恢复保证；Windows 文件替换使用同目录临时文件、文件 fsync 与 rename，不能宣称目录 fsync 已验证。不要在请求执行期间 close，不要通过外部 db handle 并发修改资料。索引同步、PDF/DOCX provider 接入和 Memory Writer/恢复仍待后续。
+运行限制：单宿主独占数据目录、同进程单实例串行请求；宿主须防止多进程同时使用同一 root。本阶段没有提供跨进程锁或完整电源故障恢复保证；Windows 文件替换使用同目录临时文件、文件 fsync 与 rename，不能宣称目录 fsync 已验证。不要在请求执行期间 close，不要通过外部 db handle 并发修改资料。索引同步及PDF/DOCX provider接入仍待后续，Memory发布/恢复见下节。
 
 验证：typecheck、110项测试（含24项 Storage，其中9项来源端口实际文件/DB测试）、build 通过；不等于端到端模型或 T01–T21 验收。初版已推送 PR #2，本轮为其限定审阅整改。
 
@@ -107,3 +107,17 @@ SourceStorage 实现 ingestDocument、appendContext、resolveSources，尚未实
 后续 Writer/索引要求：正式发布时确定整份 Markdown 字节哈希及已发布版本；FTS/Embedding 即便只存当前索引，也必须绑定 memory_id + 已发布 version + 输入/文件 hash，并保存 tokenizer/model 版本。检索须核验绑定，不匹配应降级/重建；历史检索从相应快照生成，不能用当前索引冒充旧版本。具体列和升级迁移留后续 Writer/索引阶段，不在本轮实现。
 
 本轮整改验证：typecheck、124项测试（38 Storage，其中23来源端口）、build、git diff --check 成功。新增14项回归；独立复核发现的请求/回执错绑已先复现失败再修复。旧库升级测试实际从001/002数据库执行003并校验原ID/时间保持。
+
+### Memory Writer 与历史读取（阶段4）
+
+commitMemory/getMemory 已实现。普通ADD生成 unverified/active V1；UPDATE/FLAG_DISPUTE/INVALIDATE按预期版本CAS生成完整after快照与正式事件，SKIP只记幂等回执，无Memory/Event。来源与关联在真实库中核验企业/存在性，来源正文与hash校验沿用来源端口。部分/失败检索不能支持ADD。
+
+SourceStorage.open(root,db,{approveStates}) 可注入可信状态确认器，类型 StateApprover 位于 src/storage/memory-store.ts。确认器接收隔离副本的提案、前快照、真实证据及可信Auth；须明确返回请求的状态字段。默认无确认器时拒绝状态建议，不静默忽略或自动提升verified/resolved。新增或重分类为独立risk另须 independent_risk_approved=true，由宿主确认身份/长期价值/来源，不采信模型自我批准。用户已在本会话确认此方案。FLAG_DISPUTE与INVALIDATE的确定动作按冻结契约执行。
+
+迁移004新增Memory content_hash/work_time投影与memory_operations工程日志；001–003不改。正式SQL投影、完整快照和待写文件日志同事务提交，文件原子替换并核验后标记published，才向调用方报告已发布。若文件失败则ERROR/INCONSISTENT_STORAGE，保留原operation/payload，后续所有请求和启动先恢复，再开放读取。恢复只接受已知before/after文件内容，未知文件不覆盖；已完成日志清除待写字节。新写入尚未构建FTS/Embedding，统一PARTIAL/publication=published/recovery=indexes_pending，不能宣称索引已同步。
+
+getMemory支持当前、精确version或系统as_of。完整验证事件链、snapshot/事件身份、原文件字节hash及SQL投影；当前读取另验证实际Markdown文件。历史从对应快照读取，不用当前版本替代，历史缺失MISSING_SNAPSHOT；当前文件损坏INCONSISTENT_STORAGE。旧操作重放验证原事件与最新文件，不覆盖后续正式版本。
+
+当前仍采用单可信宿主独占/进程内串行边界；跨进程锁和完整电源故障保证、真实索引/模型/T01–T21未完成。getMemory不自动回溯证据正文，调用方用snapshot.source_refs走resolveSources；work_time保存在Frontmatter/快照及本次新增SQL投影。
+
+阶段4验证：锁定依赖安装、typecheck、138项测试（11文件，52 Storage，含14 Writer）、build及diff检查通过。没有新增依赖。独立复核的重放证据边界已加失败回归并修复；独立risk重分类也需可信准入。尚未推送本阶段。

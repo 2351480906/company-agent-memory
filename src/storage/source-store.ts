@@ -7,6 +7,7 @@ import { z } from 'zod';
 import * as c from '../domain/contracts.js';
 import type { MemoryStorage } from '../domain/ports.js';
 import { canonical, materializeFile, readVerified, sha256, sourceFile, sourceFileSchema, type SourceFile } from './source-files.js';
+import { MemoryPersistence, MemoryError, type StateApprover } from './memory-store.js';
 import { resolveDataPath } from './paths.js';
 
 const roots = new Set<string>();
@@ -22,19 +23,22 @@ const failure = (status: FailureStatus, code: z.infer<typeof c.errorCodeSchema>,
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`;
 
 /** Trusted runtime adapter, one service per root. DB ownership transfers to this service. */
-export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'appendContext' | 'resolveSources'> {
+export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'appendContext' | 'resolveSources' | 'commitMemory' | 'getMemory'> {
   private tail: Promise<unknown> = Promise.resolve();
   private closed = false;
-  private constructor(readonly root: string, readonly db: DatabaseSync) {}
+  private readonly memories: MemoryPersistence;
+  private constructor(readonly root: string, readonly db: DatabaseSync, approver?:StateApprover) {
+    this.memories=new MemoryPersistence(root,db,(company,ref,asOf)=>this.source(company,ref,asOf),approver);
+  }
 
-  static async open(root: string, db: DatabaseSync): Promise<SourceStorage> {
+  static async open(root: string, db: DatabaseSync, options: { approveStates?: StateApprover } = {}): Promise<SourceStorage> {
     const key = process.platform === 'win32' ? resolve(root).toLowerCase() : resolve(root);
     const databasePath = z.string().parse(db.prepare('PRAGMA database_list').all().find(row => row.name === 'main')?.file);
     const expectedPath = join(key, 'memory.db');
     if ((process.platform === 'win32' ? databasePath.toLowerCase() : databasePath) !== expectedPath) throw new Error('Source database must be root/memory.db');
     if (roots.has(key)) throw new Error('Source root already open in this process');
     roots.add(key);
-    const store = new SourceStorage(key, db);
+    const store = new SourceStorage(key, db, options.approveStates);
     try { await resolveDataPath(key, 'companies'); await store.recover(); return store; }
     catch (error) { store.close(); throw error; }
   }
@@ -51,6 +55,7 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
       for (const file of files) await materializeFile(this.root, company, file);
       this.db.prepare('UPDATE source_operations SET files_json=NULL WHERE rowid=?').run(row.rowid!);
     }
+    await this.memories.recover();
   }
 
   private invoke<T extends z.ZodType, R extends z.ZodType>(raw: unknown, schema: T, result: R, capability: 'read' | 'write', fn: (input: z.infer<T>) => Promise<unknown>): Promise<z.infer<R>> {
@@ -72,7 +77,7 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
         try { await this.recover(); } catch { throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Source recovery required'); }
         return result.parse(await fn(input));
       } catch (error) {
-        const known = error instanceof SourceError ? error : failure('ERROR', 'INCONSISTENT_STORAGE', 'Source persistence or integrity check failed');
+        const known = error instanceof SourceError || error instanceof MemoryError ? error : failure('ERROR', 'INCONSISTENT_STORAGE', 'Source persistence or integrity check failed');
         return result.parse({ request_id: requestId, status: known.status, error: { code: known.code, message: known.message, retryable: false } });
       }
     };
@@ -82,6 +87,7 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
   }
 
   private async replay(company: string, principal: string, operation: string, kind: string, payload: unknown): Promise<unknown | undefined> {
+    if(this.db.prepare('SELECT operation_id FROM memory_operations WHERE company_id=? AND principal_id=? AND operation_id=?').get(company,principal,operation))throw failure('ERROR','IDEMPOTENCY_CONFLICT','Operation already used for Memory');
     const row = this.db.prepare('SELECT kind,payload_hash,result_json FROM source_operations WHERE company_id=? AND principal_id=? AND operation_id=?').get(company, principal, operation);
     if (!row) return undefined;
     if (row.kind !== kind || row.payload_hash !== sha256(canonical(payload))) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Operation ID already used with different content');
@@ -130,6 +136,14 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     await this.recover();
     return result;
+  }
+
+  commitMemory(input:c.CommitMemoryInput):Promise<c.CommitMemoryResult> {
+    return this.invoke(input,c.commitMemoryInputSchema,c.commitMemoryResultSchema,'write',value=>this.memories.commit(value));
+  }
+
+  getMemory(input:c.GetMemoryInput):Promise<c.GetMemoryResult> {
+    return this.invoke(input,c.getMemoryInputSchema,c.getMemoryResultSchema,'read',value=>this.memories.get(value));
   }
 
   ingestDocument(input: c.IngestDocumentInput): Promise<c.IngestDocumentResult> {

@@ -69,6 +69,8 @@
 ## Storage 基础实现状态
 
 - 已有内部 Markdown codec、路径校验、Node 24 node:sqlite 初始化/迁移；六业务表、两向量表、双 FTS5 和 schema_migrations 工程表。yaml 为安全 Frontmatter codec 直接依赖。
-- SourceStorage 已实现 ingestDocument/appendContext/resolveSources，含真实来源/企业校验、来源写入日志和启动补写门禁；其余 Memory 端口、Writer 和 Memory 恢复/索引同步未实现。openStorageDatabase 只是基础 DB 初始化，不代表恢复完成。来源服务仅支持可信宿主独占 root，不支持多进程共享写入；不得绕过服务修改来源表或文件。
+- SourceStorage 已实现 ingestDocument/appendContext/resolveSources，含真实来源/企业校验、来源写入日志和启动补写门禁；另已实现 commitMemory/getMemory 与Memory发布日志/恢复；rebuildIndexes和自动索引同步未实现。openStorageDatabase 只是基础 DB 初始化，不代表恢复完成。来源服务仅支持可信宿主独占 root，不支持多进程共享写入；不得绕过服务修改来源表或文件。
 
 - PR #2 来源规则：区分 operation_id 请求幂等与同公司原件 hash 去重；重放必须验证真实来源。跨平台大小写路径冲突拒绝，不静默合并ID。迁移003仅在原件/原回执/分块身份完整验证后补齐旧hash/manifest；001/002不可改写。正式Writer/索引须绑定已发布版本和hash，禁止当前索引冒充历史。
+
+- 阶段4：Memory状态建议由可信宿主注入StateApprover批准，默认拒绝状态提升；新建/转为独立risk另需准入批准。迁移004保留全文件hash、work_time投影和memory_operations，已发布写入在索引未实现前必须PARTIAL/indexes_pending。所有服务请求先恢复后读取，不能让模型提供状态确认器。
