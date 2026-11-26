@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const contractVersion = '1.3.0-draft.1';
+export const contractVersion = '1.3.0';
 export const idSchema = z.string().trim().min(1).max(160).regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
 export const utcSchema = z.iso.datetime({ precision: 3 });
 export const businessTimeSchema = z.string().regex(/^\d{4}(?:-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?)?$/)

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { authContextSchema, businessTimeBounds, businessTimeSchema, diagnosticsSchema, hashSchema, idSchema, lifecycleSchema, memoryRefSchema, relativePathSchema, reportPeriodSchema, resultSchema, sourceRefSchema, subjectSchema, utcSchema, verificationSchema } from './primitives.js';
-import { categoryTopics, contractPolicySchema, memoryCategorySchema, memoryTypeSchema, pendingPolicy, type ContractPolicy } from './taxonomy.js';
+import { categoryTopics, contractPolicySchema, memoryCategorySchema, memoryTypeSchema, formalPolicy, type ContractPolicy } from './taxonomy.js';
 import { createMemorySchemas } from './memory.js';
 
 function atomicResultSchema<T extends z.ZodType>(data: T) {
@@ -21,7 +21,7 @@ function createBusinessFiltersSchema(policy: ContractPolicy) {
   return businessFiltersSchema.superRefine((filter, context) => {
     const fail = (message: string) => context.addIssue({ code: 'custom', message });
     for (const values of Object.values(filter)) if (Array.isArray(values) && (values.length === 0 || new Set(values).size !== values.length)) fail('Filter lists must be nonempty and unique');
-    const tuples: { category: string; type: string; topic: string }[] = Object.entries(categoryTopics).flatMap(([category, topics]) => topics.map(topic => ({ category, type: category === 'major_event' ? 'event' : category === 'review_record' ? 'review_record' : 'company_fact', topic })));
+    const tuples: { category: string; type: string; topic: string }[] = Object.entries(categoryTopics).filter(([category]) => category !== 'tracking_issue').flatMap(([category, topics]) => topics.map(topic => ({ category, type: category === 'major_event' ? 'event' : category === 'review_record' ? 'review_record' : 'company_fact', topic })));
     for (const topic of policy.tracking_topics) {
       tuples.push({ category: 'tracking_issue', type: 'regulatory_issue', topic });
       if (policy.independent_risk_enabled) tuples.push({ category: 'tracking_issue', type: 'risk', topic });
@@ -54,7 +54,7 @@ function createRetrievalFilterSchema(policy: ContractPolicy) { return z.object({
     if (origin.explicit && (!(origin.field in value.conditional_filters) || origin.origin === 'model')) fail('Explicit conditions cannot be soft or model invented');
   }
 }); }
-export const retrievalFilterSchema = createRetrievalFilterSchema(pendingPolicy);
+export const retrievalFilterSchema = createRetrievalFilterSchema(formalPolicy);
 
 export const sourceEvidenceSchema = z.object({
   ref: sourceRefSchema, company_id: idSchema, available_at: utcSchema,
@@ -70,7 +70,7 @@ export const companyProfileResultSchema = resultSchema(z.object({ ...derivedShap
   .refine(value => value.status !== 'OK' || !value.data.stale, 'Stale profile is PARTIAL, not complete success');
 export const companySynthesisResultSchema = resultSchema(z.object({ ...derivedShape, source_memories: z.array(memoryRefSchema).min(1) }).strict());
 
-export function createContractSchemas(configuration: ContractPolicy = pendingPolicy) {
+export function createContractSchemas(configuration: ContractPolicy = formalPolicy) {
   const policy = contractPolicySchema.parse(configuration);
   const memory = createMemorySchemas(policy);
   const filterSchema = createRetrievalFilterSchema(policy);

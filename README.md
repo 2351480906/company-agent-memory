@@ -8,9 +8,9 @@
 
 ## 开发状态
 
-当前提供 V1.3 公共契约草案 `1.3.0-draft.1`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。没有实现正式 Extraction/Update/Storage/Retrieval 业务。前端仍使用旧版画像虚构案例，未接入正式记忆库。
+当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。没有实现正式 Extraction/Update/Storage/Retrieval 业务。前端仍使用旧版画像虚构案例，未接入正式记忆库。
 
-跟踪/风险状态和第四类字典等仍待双方确认，默认策略不启用；接口/快照工程方案也未最终冻结。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
+D01–D13 已按最终技术复审和维护者授权冻结；默认 formalPolicy 启用五类 41 主题、七个跟踪状态、四个风险状态及独立 risk。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
 
 变更、待确认事项与适配顺序见 [`docs/requirements/V1.3-sync.md`](./docs/requirements/V1.3-sync.md)。V1.3 改为连续场景 Demo 和功能核验，不要求独立量化 Benchmark；页面展示目标继续保留。
 
@@ -53,8 +53,14 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 参阅 [`AGENTS.md`](./AGENTS.md) 中的模块归属和工程规则，以及 [`docs/architecture/public-contracts.md`](./docs/architecture/public-contracts.md) 中的公共契约。
 
-### PR #1 第二轮契约整改（冻结前）
+### PR #1 第二轮契约整改（历史记录，冻结前）
 
 过滤条件与来源一一对应，明确条件不可软化；端口完成状态与结果联合校验，Retrieval NO_MATCH 保留诊断。Candidate/Update 状态建议携带 origin、理由与父级来源子集证据；[Sn] 映射到版本内有序 source_refs。SKIP 可无版本重放；commit PARTIAL 仅代表正式发布后索引待恢复，发布未知不能重发 ADD。D01–D13 全部 pending，未启用正式策略，未修改 contractVersion 为 1.3.0。
 
 2026-11-26 本地实际执行：pnpm typecheck、pnpm test（5 文件、66 项）、pnpm build 均成功；其中 59 项 Schema、3 项演示检索、4 项 React/jsdom 交互。没有新增依赖。测试不覆盖真实鉴权、存储恢复、模型、数据库迁移或 T01–T21。
+
+### 1.3.0 冻结
+
+正式版本与全部默认导出已统一使用 formalPolicy；pendingPolicy 仅显式保留。Read 资料兜底走独立 Agent/resolveSources 路径，不冒充旧 Memory。确认引用及冻结范围见决议文档。冻结不实现四个正式模块，不变更需求原文、main 或 Storage stash；PR #1 仍待维护者决定合并。
+
+冻结验证（2026-11-26）：pnpm install --frozen-lockfile、pnpm typecheck、pnpm test（6 文件、86 项）、pnpm build 均成功；其中新增 20 项正式策略默认入口测试，另有全 41 主题类别映射测试。此结果不是正式模块集成或 T01–T21 验收。

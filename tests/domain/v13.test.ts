@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { candidateMemorySchema, createContractSchemas, historicalSnapshotSchema, memoryEventSchema,
-  memoryMetadataSchema, updateProposalSchema, commitMemoryInputSchema, commitMemoryResultSchema, companySynthesisResultSchema } from '../../src/domain/contracts.js';
+  memoryMetadataSchema, updateProposalSchema, commitMemoryInputSchema, commitMemoryResultSchema, companySynthesisResultSchema, pendingPolicy } from '../../src/domain/contracts.js';
 import { candidate, metadata, snapshot, addProposal, proposed, source, auth } from '../fixtures/contracts.js';
 
 describe('V1.3 schemas (not module integration)', () => {
@@ -21,9 +21,9 @@ describe('V1.3 schemas (not module integration)', () => {
       { memory_category: 'review_record', memory_type: 'review_record', topic_key: 'human_feedback', work_time: '2025-02-28' },
     ]) expect(candidateMemorySchema.safeParse({ ...candidate, ...patch }).success).toBe(true);
   });
-  it('leaves unconfirmed tracking/risk rules disabled unless a trusted policy is supplied', () => {
+  it('keeps pending policy available as an explicit restricted mode', () => {
     const tracking = { ...candidate, memory_category: 'tracking_issue', memory_type: 'regulatory_issue', topic_key: 'regulatory_attention' };
-    expect(candidateMemorySchema.safeParse(tracking).success).toBe(false);
+    expect(createContractSchemas(pendingPolicy).candidateMemorySchema.safeParse(tracking).success).toBe(false);
     const draft = createContractSchemas({ decision_reference: 'synthetic-test-only', tracking_topics: ['regulatory_attention'], tracking_statuses: ['waiting'], risk_statuses: ['under_review'], independent_risk_enabled: true });
     expect(draft.candidateMemorySchema.safeParse(tracking).success).toBe(true);
     expect(draft.memoryMetadataSchema.safeParse({ ...metadata, ...tracking, candidate_id: undefined, body: undefined }).success).toBe(false);

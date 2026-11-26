@@ -8,8 +8,8 @@
 - 需求文件中标为建议、可配置或需实测的工程选项不能描述成已验证的性能承诺。
 - 前五类为正式 Memory；第六类 `company_synthesis` 为按需生成的派生分析，必须引用来源 Memory ID/version，不写入 `memories`/`memory_events`，不自动新增风险或修改状态。`profile.md` 是前五类正式记忆的结构化总览，不是综合观察。
 - 提取直接生成主题级 Markdown 候选，不输出原子事实、`claims` 或逐条 `evidence_quote`。`memory_category`、分类内 `topic_key` 与 `memory_type` 联合校验；模型不得任意组合。
-- 第四类 7 个子主题是候选字典；`tracking_status` 是否启用及枚举、独立 `risk` 对象拆分、风险状态候选值和共享接口需保留待确认标记，不擅自固定 DDL 或扩展业务表。
-- 当前 `src/domain` 提供 `1.3.0-draft.1` 契约与 13 个接口声明，未实现正式模块，未最终冻结。默认 `pendingPolicy` 禁用未批准的第四类字典/状态；工厂策略必须由可信程序依据已批准决议提供，不能采信客户端/模型。先阅读 `docs/architecture/V1.3-contract-decisions.md`。前端案例和 Storage stash 仍基于旧版；本次不得恢复、删除或覆盖 stash。
+- 1.3.0 已冻结第四类七主题、七个 tracking_status、四个 risk_status 和独立 risk 拆分规则；以冻结决议为准，不擅自扩展字典、DDL 或业务表。
+- 当前 `src/domain` 提供已冻结 `1.3.0` 契约和 13 个接口声明，默认 formalPolicy；pendingPolicy 只可显式用于受限模式/测试。Schema 冻结不代表正式业务模块已实现。先阅读 docs/architecture/V1.3-contract-decisions.md；不得恢复、删除或覆盖 Storage stash。
 
 ## 模块归属
 
@@ -49,12 +49,14 @@
 - 变更保持小而相关；Storage/Retrieval 必须有独立测试，关键流程需集成测试。按 V1.3 T01–T21 保留连续场景输入、Markdown、日志、操作结果和人工核验结论；不要求独立量化 Benchmark，不把工程测试通过当成完整需求验收。
 
 
-## PR #1 第二轮冻结前约束
+## PR #1 冻结约束
 
-- D01–D13 全部 pending；技术建议不等于双方签字。contractVersion 保留 1.3.0-draft.1、pendingPolicy 继续关闭待批准字典/状态；确认后才启用正式策略并改为 1.3.0。
+- D01–D13 按最终技术复审及维护者本会话授权冻结为 1.3.0；确认记录保留原始引用，不代填同事签名。所有默认 Schema/TopicKey 使用正式策略；后续公共规则变更须新评审及版本更新。
 - CandidateMemory.status_suggestions 是 extraction 观察；UpdateProposal 的 ADD/UPDATE 建议 origin=update，均须理由及父级来源子集证据。正式 metadata 仅 Storage 确定，不直接复制建议。
 - Filter 实际字段与 condition_origins 一一对应；明确条件不能软化，模型不能标 explicit；矛盾明确条件 INVALID_INPUT。授权、公司、as_of 不放宽。
 - 各端口成功/部分/失败与 data 内容联合校验。Retrieval NO_MATCH 保留诊断；ERROR/PARTIAL 不授权 ADD。commit PARTIAL 仅为已发布但索引待恢复；不确定发布须保留同 operation_id 恢复，禁止重复 ADD。SKIP 重放无版本/事件。
 - [Sn] 对应该版本 source_refs[n-1]；重排/去重同步重写正文，保留不可变历史。结构验证不等于来源真实性/权限验证。
 - 全部端口的可信入口先验证最小请求头，识别 User 后返回 UNSUPPORTED_SUBJECT，再授权 FORBIDDEN，再完整 Schema 验证 INVALID_INPUT；不得把这三种状态混淆。
 - 本轮仅契约/文档/回归测试，不实现四个正式模块、数据库迁移或恢复 Storage stash。
+
+- Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位/Agent 编排尚未实现。

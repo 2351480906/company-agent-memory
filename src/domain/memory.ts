@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { actorSchema, businessTimeBounds, businessTimeSchema, hashSchema, idSchema, lifecycleSchema, reportPeriodSchema, sourceRefsSchema, utcSchema, verificationSchema } from './primitives.js';
-import { categoryTopics, contractPolicySchema, memoryCategorySchema, memoryTypeSchema, pendingPolicy, type ContractPolicy } from './taxonomy.js';
+import { categoryTopics, contractPolicySchema, memoryCategorySchema, memoryTypeSchema, formalPolicy, type ContractPolicy } from './taxonomy.js';
 
 const contentShape = {
   memory_category: memoryCategorySchema, memory_type: memoryTypeSchema, topic_key: z.string().min(1),
@@ -27,7 +27,7 @@ function checkSourceMarkers(value: { body: string; source_refs: Content['source_
   }
 }
 
-export function createMemorySchemas(configuration: ContractPolicy = pendingPolicy) {
+export function createMemorySchemas(configuration: ContractPolicy = formalPolicy) {
   const policy = contractPolicySchema.parse(configuration);
   function check(value: Content & States, context: z.RefinementCtx) {
     const fail = (field: string, message: string) => context.addIssue({ code: 'custom', path: [field], message });

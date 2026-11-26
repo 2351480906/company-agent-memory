@@ -6,7 +6,7 @@ const filter = { mode: 'read', company_id: 'cmp_001', query_text: '主营业务'
 describe('cross-module contract boundaries, no IO or business implementations', () => {
   it('covers every confirmed topic under its category/type mapping', () => {
     for (const [category, topics] of Object.entries(c.categoryTopics)) for (const topic of topics) {
-      const type = category === 'major_event' ? 'event' : category === 'review_record' ? 'review_record' : 'company_fact';
+      const type = category === 'tracking_issue' ? 'regulatory_issue' : category === 'major_event' ? 'event' : category === 'review_record' ? 'review_record' : 'company_fact';
       expect(c.candidateMemorySchema.safeParse({ ...candidate, memory_category: category, memory_type: type, topic_key: topic }).success).toBe(true);
     }
   });
@@ -38,7 +38,7 @@ describe('cross-module contract boundaries, no IO or business implementations', 
   });
   it('whitelists query fields, company identity and approved filter values', () => {
     expect(c.retrievalFilterSchema.safeParse(filter).success).toBe(true);
-    for (const conditional_filters of [{ arbitrary_sql: 'DROP TABLE memories' }, { topic_keys: ['made_up'] }, { risk_status: ['resolved'] }, { memory_categories: ['major_event'], topic_keys: ['identity'] }]) expect(c.retrievalFilterSchema.safeParse({ ...filter, conditional_filters }).success).toBe(false);
+    for (const conditional_filters of [{ arbitrary_sql: 'DROP TABLE memories' }, { topic_keys: ['made_up'] }, { risk_status: ['invented'] }, { memory_categories: ['major_event'], topic_keys: ['identity'] }]) expect(c.retrievalFilterSchema.safeParse({ ...filter, conditional_filters }).success).toBe(false);
     expect(c.retrievalFilterSchema.safeParse({ ...filter, hard_filters: { company_id: 'cmp_002' } }).success).toBe(false);
   });
   it('validates draft status_change using a supplied synthetic policy only', () => {
