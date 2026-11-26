@@ -8,7 +8,7 @@
 
 ## 开发状态
 
-当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 已实现基础设施和 3/6 来源端口（ingestDocument、appendContext、resolveSources）；正式 Memory Writer、其余 Storage 端口及 Extraction/Update/Retrieval 业务尚未实现。PR #1 已合并至 develop，当前 Storage 在 PR #2 审阅。前端仍使用旧版画像虚构案例，未接入正式记忆库。
+当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 已实现基础设施及 5/6 端口（来源三端口、commitMemory、getMemory）；rebuildIndexes 及正式 Extraction/Update/Retrieval 尚未实现。PR #1/#2 已合并 develop，本阶段在 feature/storage 继续开发。前端仍使用旧版画像虚构案例，未接入正式记忆库。
 
 D01–D13 已按最终技术复审和维护者授权冻结；默认 formalPolicy 启用五类 41 主题、七个跟踪状态、四个风险状态及独立 risk。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
 
@@ -71,7 +71,7 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 数据库包括六张业务表、两张当前向量表、双 FTS5 及 schema_migrations 工程表。迁移默认读取仓库 migrations 目录；打包部署需连同该目录分发。按版本记录 SQL 校验和，换行统一为 LF，已执行迁移不可修改。未知旧库/未知版本拒绝自动接管，需要备份及单独迁移方案。
 
-基础 API 位于 src/storage，仅内部使用，不代表已实现六个 Storage 端口。尚无正式文件 Writer、权限/真实来源查询、幂等日志、启动恢复门禁或自动索引同步。临时数据库直接 SQL 的测试只是结构验证，完整 snapshot/来源/时间语义仍须未来 Writer 经过 domain 及实际查询校验。
+基础 API 位于 src/storage，仅内部使用，不代表已实现六个 Storage 端口。阶段1–2时尚无正式Writer；当前已有来源与Memory发布恢复及权限检查，自动索引同步仍未实现。临时数据库直接 SQL 的测试只是结构验证，当前Writer已执行domain和实际来源/关联查询校验。
 
 路径检查假设 data 根目录由可信进程独占管理，拒绝已有符号链接/junction，不能防御本机恶意进程并发替换路径；后续 Writer 必须结合锁与原子写入，不能把本组件单独视为完整安全落盘协议。
 
@@ -81,14 +81,14 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 ### Storage 来源端口（阶段 3）
 
-SourceStorage 实现 ingestDocument、appendContext、resolveSources，尚未实现其余三个 MemoryStorage 端口。通过 SourceStorage.open(root, db) 打开（db 必须来自 root/memory.db），所有请求结束后 close() 关闭，db 所有权交给服务；Company 需可信管理流程预先登记。AuthContext 由可信编排注入，不得从网页客户端直接采信。
+SourceStorage 实现 ingestDocument、appendContext、resolveSources，当前另已实现 commitMemory/getMemory，尚未实现 rebuildIndexes。通过 SourceStorage.open(root, db) 打开（db 必须来自 root/memory.db），所有请求结束后 close() 关闭，db 所有权交给服务；Company 需可信管理流程预先登记。AuthContext 由可信编排注入，不得从网页客户端直接采信。
 
 - txt/md 严格 UTF-8 解析，按1600个 Unicode码点顺序分块；保存真实原件及完整解析文本，来源页码/章节未知为 null。其他格式保持原件并返回 PARTIAL/pending，未配置 PDF/DOCX 解析器。无模拟解析数据。
 - Context 采用 YAML Frontmatter 保存完整消息/角色/来源、occurred_at 与系统 available_at，消息 ID 只追加、同 ID 异内容拒绝；不靠正文标题猜测消息边界。旧消息的回溯不因后续追加而改变。
 - source_operations 为工程幂等/恢复日志，第二个版本迁移不修改001。规范摘要包含主体、操作者身份、业务输入，排除 request_id/授权列表；同操作重放原ID，不覆盖后续追加内容。成功物化后清除日志中的待写文件字节，保留操作摘要及回执。
 - 文件物化异常返回 ERROR/INCONSISTENT_STORAGE；启动或后续请求先恢复日志，再开放来源读取。部分缺引用为 PARTIAL，全部不存在/时间不可用为 NO_MATCH；原件/解析文件/Context 哈希异常不能当 NO_MATCH。
 
-运行限制：单宿主独占数据目录、同进程单实例串行请求；宿主须防止多进程同时使用同一 root。本阶段没有提供跨进程锁或完整电源故障恢复保证；Windows 文件替换使用同目录临时文件、文件 fsync 与 rename，不能宣称目录 fsync 已验证。不要在请求执行期间 close，不要通过外部 db handle 并发修改资料。索引同步、PDF/DOCX provider 接入和 Memory Writer/恢复仍待后续。
+运行限制：单宿主独占数据目录、同进程单实例串行请求；宿主须防止多进程同时使用同一 root。本阶段没有提供跨进程锁或完整电源故障恢复保证；Windows 文件替换使用同目录临时文件、文件 fsync 与 rename，不能宣称目录 fsync 已验证。不要在请求执行期间 close，不要通过外部 db handle 并发修改资料。索引同步及PDF/DOCX provider接入仍待后续，Memory发布/恢复见下节。
 
 验证：typecheck、110项测试（含24项 Storage，其中9项来源端口实际文件/DB测试）、build 通过；不等于端到端模型或 T01–T21 验收。初版已推送 PR #2，本轮为其限定审阅整改。
 
@@ -107,3 +107,35 @@ SourceStorage 实现 ingestDocument、appendContext、resolveSources，尚未实
 后续 Writer/索引要求：正式发布时确定整份 Markdown 字节哈希及已发布版本；FTS/Embedding 即便只存当前索引，也必须绑定 memory_id + 已发布 version + 输入/文件 hash，并保存 tokenizer/model 版本。检索须核验绑定，不匹配应降级/重建；历史检索从相应快照生成，不能用当前索引冒充旧版本。具体列和升级迁移留后续 Writer/索引阶段，不在本轮实现。
 
 本轮整改验证：typecheck、124项测试（38 Storage，其中23来源端口）、build、git diff --check 成功。新增14项回归；独立复核发现的请求/回执错绑已先复现失败再修复。旧库升级测试实际从001/002数据库执行003并校验原ID/时间保持。
+
+### Memory Writer 与历史读取（阶段4）
+
+commitMemory/getMemory 已实现。普通ADD生成 unverified/active V1；UPDATE/FLAG_DISPUTE/INVALIDATE按预期版本CAS生成完整after快照与正式事件，SKIP只记幂等回执，无Memory/Event。来源与关联在真实库中核验企业/存在性，来源正文与hash校验沿用来源端口。部分/失败检索不能支持ADD。
+
+SourceStorage.open(root,db,{approveStates}) 可注入可信状态确认器，类型 StateApprover 位于 src/storage/memory-store.ts。确认器接收隔离副本的提案、前快照、真实证据、可信Auth及reconfirmation_required；须明确返回请求状态及需要保留的既有结论。默认无确认器时拒绝状态建议，不静默忽略或自动提升verified/resolved。新增或重分类为独立risk另须 independent_risk_approved=true，由宿主确认身份/长期价值/来源，不采信模型自我批准。用户已在本会话确认此方案。FLAG_DISPUTE与INVALIDATE的确定动作按冻结契约执行。
+
+迁移004提供Memory hash/work_time和操作日志；本次PR #3整改新增005待发布意图/准备时间/协议版本。新版本先持久化工程意图，审批与异步准备完成后进入同步最终发布临界区，统一确定正式时间、Markdown/hash、SQL投影和完整快照，成功提交后才开放读取。失败只恢复未发布意图，已发布历史不重写；旧004待发布数据不能自动猜测时间，明确隔离。详细协议及维护者批准记录见 [PR3-publication-proposal.md](./docs/architecture/PR3-publication-proposal.md)。所有已发布版本在索引未实现前仍为PARTIAL/indexes_pending。
+
+getMemory支持当前、精确version或系统as_of。完整验证事件链、snapshot/事件身份、原文件字节hash及SQL投影；当前读取另验证实际Markdown文件。历史从对应快照读取，不用当前版本替代，历史缺失MISSING_SNAPSHOT；当前文件损坏INCONSISTENT_STORAGE。旧操作重放验证原事件与最新文件，不覆盖后续正式版本。
+
+当前仍采用单可信宿主独占/进程内串行边界；跨进程锁和完整电源故障保证、真实索引/模型/T01–T21未完成。getMemory不自动回溯证据正文，调用方用snapshot.source_refs走resolveSources；work_time保存在Frontmatter/快照及本次新增SQL投影。
+
+阶段4验证：锁定依赖安装、typecheck、138项测试（11文件，52 Storage，含14 Writer）、build及diff检查通过。没有新增依赖。独立复核的重放证据边界已加失败回归并修复；独立risk重分类也需可信准入。尚未推送本阶段。
+
+### PR #3 限定整改
+
+四维状态独立：生命周期仅按INVALIDATE等既定动作变化；FLAG_DISPUTE仅强制核验disputed。正文、证据或业务字段实质变化时，旧verified以及非空风险/跟踪结论必须由可信确认器按维度明确再确认；没有建议字段也不能绕过。默认拒绝而非机械清空各状态。未改内容/证据（如只维护关联）的合法状态可保留；unverified/pending/disputed保守保留，不自动升级。新增risk仍须准入。该“实质变化”采用保守的结构比较，不能自动证明正文改写只是格式调整。
+
+status_change只允许实际tracking/risk值变化，或跟踪状态相同而status_as_of严格向后形成新观察；仅核验状态或完全相同状态/时间拒绝。观察时间倒退使用纠错提案，不能假作正常进展。确认器不得夹带未请求、未要求再确认的状态变更。
+
+跨版source_refs要求完整保留旧列表前缀，新来源追加。删除/重排暂不支持；无法用结构规则证明局部正文的标记重写安全时拒绝，不做LLM语义裁决。FLAG_DISPUTE的来源必须同时包含旧来源及本次冲突evidence_refs，历史快照不改。
+
+重放绑定完整业务字段（含省略可选字段）、actor/action/subtype/版本/证据/原因。SKIP还须原操作确为SKIP、published=1、无待写文件且无对应正式事件，不能用伪造skipped回执掩盖ADD。恢复重新验证待发布业务字段及强制批准，不重复调用确认器。
+
+兼容风险：旧004已发布历史保持不变，当前/精确版本可读，但旧as_of时间未经证明时明确报错；旧未发布行需人工审计。新协议遵循单宿主逻辑串行线性化，不提供文件系统+SQLite物理原子事务；时钟回拨暂停而非生成未来时间。同一毫秒事件按版本排序。未实现rebuildIndexes/检索等其他模块。
+
+本轮实际验证：typecheck、158/158项测试（11文件、72 Storage、34 Writer）、build、git diff --check 成功。首次6项失败及独立复核新增3项失败均已复现并修复。发布协议调整由维护者明确批准，未修改公共契约。整改推送后暂停复审。
+
+### PR #3 第二轮：连续失败恢复
+
+仅新增006 retained_candidate_hash及候选身份切换修正。记录新候选时同时保留本次核验到的实际文件hash，直到后续替换完成；成功发布后清空。ADD/UPDATE均覆盖“rename A后失败→记录B后rename前失败→重开成功”，验证旧历史、截止时间、固定操作/event/version及幂等重放；未知文件仍拒绝。001–005、冻结契约与既有通过规则不改。旧版若已丢失候选证明仍需显式审计，不能自动认定未知文件合法。

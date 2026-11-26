@@ -1,6 +1,6 @@
 # Storage 实施方案：V2.1 参考对齐
 
-日期：2026-11-26。状态：维护者已确认方案 A；阶段 1–2 基础组件及阶段 3 三个来源端口已实现；尚无正式 Memory Writer。
+日期：2026-11-26。状态：维护者已确认方案 A；阶段 1–2 基础组件及阶段 3 三个来源端口已实现；阶段4 Writer/getMemory已实现，索引待同步。
 
 ## 依据与优先级
 
@@ -67,11 +67,11 @@ Snapshot.content_hash 是对应正式 Markdown 原始 UTF-8 字节的 SHA-256，
 
 已实现安全 Markdown/路径基础、node:sqlite 初始化与版本化迁移、yaml 依赖及 SourceStorage 三个真实来源端口；Storage stash 保持原样。
 
-方案经独立可实施性检查，补充了启动恢复读取门禁与原始文件哈希边界；来源端口实际落盘、SQLite 与来源写入恢复已有回归测试；正式 Memory Writer/恢复尚未实现。
+方案经独立可实施性检查，补充了启动恢复读取门禁与原始文件哈希边界；来源端口实际落盘、SQLite 与来源写入恢复已有回归测试；正式Memory Writer/恢复已在阶段4实现，索引同步未实现。
 
-确认记录：2026-11-26（Asia/Shanghai），项目维护者本会话原话“确认方案A”。实施计划见 docs/superpowers/plans/2026-11-26-storage-foundations.md。阶段 3 已实现，当前优先完成 PR #2 独立复审；通过后再进入正式 Writer/恢复闭环。公共契约未改变。
+确认记录：2026-11-26（Asia/Shanghai），项目维护者本会话原话“确认方案A”。实施计划见 docs/superpowers/plans/2026-11-26-storage-foundations.md。阶段 3 已实现，PR #2 已复审合并；维护者已授权阶段4，并确认可信状态确认器。公共契约未改变。
 
-阶段3实际状态：SourceStorage 三端口、002_source_operations 工程日志、UTF-8真实解析、Context追加/历史时点与哈希回溯已实现。Provider/完整多进程锁未实现。计划及限制见 docs/superpowers/plans/2026-11-26-storage-sources.md；本阶段已推送 PR #2，整改后暂停等待复审，不自动推进 Writer。
+阶段3实际状态：SourceStorage 三端口、002_source_operations 工程日志、UTF-8真实解析、Context追加/历史时点与哈希回溯已实现。Provider/完整多进程锁未实现。计划及限制见 docs/superpowers/plans/2026-11-26-storage-sources.md；PR #2 已合并，现已进入阶段4；下一次推送仍需维护者确认。
 
 
 ## PR #2 限定整改
@@ -83,3 +83,15 @@ Snapshot.content_hash 是对应正式 Markdown 原始 UTF-8 字节的 SHA-256，
 迁移003新增 chunk_hash/分块manifest，原件重解析、原操作回执、ID/序号/content/hash 相互验证后才补齐旧数据；001/002 不变，无法证明的旧库状态隔离报错。详见 README 审阅整改规则。本轮未引入正式 Writer/FTS/Embedding 功能。
 
 后续阶段4/5必须建立 Markdown 全文件哈希权威与 FTS/Embedding 的已发布版本绑定，检查 memory_id/version/hash 及模型/分词版本；失配降级/重建，历史回溯不得以当前索引冒充旧版。数据库结构在该阶段以新迁移确定。
+
+
+## 阶段4实际状态
+
+SourceStorage通过共享授权/串行入口委托MemoryPersistence实现commitMemory/getMemory。支持完整事件链、快照/当前文件/SQL一致性、五种操作、幂等回执及恢复读取门禁；PR #3整改后先记录未发布意图，最终确认才写正式事件。迁移004新增content_hash/work_time和memory_operations，不改冻结domain或001–003。所有已发布版本因索引未实现返回PARTIAL/indexes_pending。
+
+确认记录：维护者本会话选择“采用可信状态确认器（推荐）”。默认ADD unverified；有建议需可信宿主明确确认，独立risk新增/重分类同样需准入批准，不能绕过Update或采信模型。未来阶段5执行索引版本绑定/同步及rebuildIndexes。
+
+
+## PR #3 限定整改当前状态
+
+状态继承按维度显式再确认；跨版来源只允许旧前缀+追加，争议保留双方来源。已采用维护者批准的待发布区/同步最终发布临界区，新迁移005不改旧迁移与冻结domain；prepared_at不参与正式历史，changed_at/updated_at/hash在最终确认统一产生。中断只重定时未发布候选；旧published历史不可改写。旧未发布记录隔离，旧as_of时间不可信时明确拒绝。实现与精度/恢复限制见PR3-publication-proposal.md。

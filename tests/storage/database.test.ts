@@ -19,7 +19,7 @@ describe('real SQLite foundation, not Writer integration', () => {
       expect(JSON.stringify(plan)).toContain('idx_memories_company_category_topic');
     } finally { db.close(); }
     db = openStorageDatabase(file);
-    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(3); } finally { db.close(); }
+    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(6); } finally { db.close(); }
   });
   it('enforces basic identity, metadata combinations and event version constraints', () => {
     const db = openStorageDatabase(':memory:');
@@ -55,7 +55,7 @@ describe('real SQLite foundation, not Writer integration', () => {
       db.exec('BEGIN');
       expect(() => applyMigrations(db, [first])).toThrow();
       db.exec('ROLLBACK');
-      expect(loadMigrations()).toHaveLength(3);
+      expect(loadMigrations()).toHaveLength(6);
     } finally { db.close(); }
   });
   it('does not silently adopt an unmanaged pre-existing database', () => {
