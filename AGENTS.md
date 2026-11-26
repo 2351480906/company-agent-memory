@@ -60,3 +60,8 @@
 - 本轮仅契约/文档/回归测试，不实现四个正式模块、数据库迁移或恢复 Storage stash。
 
 - Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位/Agent 编排尚未实现。
+
+## Storage V2.1 参考方案
+
+- 同事原稿见 `docs/references/存储架构_V2.1.md`，对齐方案见 `docs/architecture/storage-implementation-design.md`。原稿是参考资料，不能覆盖已冻结 1.3.0；S01–S09 处置尚待确认。
+- 尤其不得未经确认改名 tracking_item、删除 unknown/operation_id、改变事件 action/subtype，或按双向关联无版本更新规则直接修改 SQLite/权威文件。方案确认后再实施相关业务。
