@@ -87,6 +87,11 @@ Snapshot.content_hash 是对应正式 Markdown 原始 UTF-8 字节的 SHA-256，
 
 ## 阶段4实际状态
 
-SourceStorage通过共享授权/串行入口委托MemoryPersistence实现commitMemory/getMemory。支持完整事件链、快照/当前文件/SQL一致性、五种操作、幂等回执、已提交待文件恢复及恢复读取门禁。迁移004新增content_hash/work_time和memory_operations，不改冻结domain或001–003。所有已发布版本因索引未实现返回PARTIAL/indexes_pending。
+SourceStorage通过共享授权/串行入口委托MemoryPersistence实现commitMemory/getMemory。支持完整事件链、快照/当前文件/SQL一致性、五种操作、幂等回执及恢复读取门禁；PR #3整改后先记录未发布意图，最终确认才写正式事件。迁移004新增content_hash/work_time和memory_operations，不改冻结domain或001–003。所有已发布版本因索引未实现返回PARTIAL/indexes_pending。
 
 确认记录：维护者本会话选择“采用可信状态确认器（推荐）”。默认ADD unverified；有建议需可信宿主明确确认，独立risk新增/重分类同样需准入批准，不能绕过Update或采信模型。未来阶段5执行索引版本绑定/同步及rebuildIndexes。
+
+
+## PR #3 限定整改当前状态
+
+状态继承按维度显式再确认；跨版来源只允许旧前缀+追加，争议保留双方来源。已采用维护者批准的待发布区/同步最终发布临界区，新迁移005不改旧迁移与冻结domain；prepared_at不参与正式历史，changed_at/updated_at/hash在最终确认统一产生。中断只重定时未发布候选；旧published历史不可改写。旧未发布记录隔离，旧as_of时间不可信时明确拒绝。实现与精度/恢复限制见PR3-publication-proposal.md。

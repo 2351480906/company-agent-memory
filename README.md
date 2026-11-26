@@ -112,12 +112,26 @@ SourceStorage 实现 ingestDocument、appendContext、resolveSources，当前另
 
 commitMemory/getMemory 已实现。普通ADD生成 unverified/active V1；UPDATE/FLAG_DISPUTE/INVALIDATE按预期版本CAS生成完整after快照与正式事件，SKIP只记幂等回执，无Memory/Event。来源与关联在真实库中核验企业/存在性，来源正文与hash校验沿用来源端口。部分/失败检索不能支持ADD。
 
-SourceStorage.open(root,db,{approveStates}) 可注入可信状态确认器，类型 StateApprover 位于 src/storage/memory-store.ts。确认器接收隔离副本的提案、前快照、真实证据及可信Auth；须明确返回请求的状态字段。默认无确认器时拒绝状态建议，不静默忽略或自动提升verified/resolved。新增或重分类为独立risk另须 independent_risk_approved=true，由宿主确认身份/长期价值/来源，不采信模型自我批准。用户已在本会话确认此方案。FLAG_DISPUTE与INVALIDATE的确定动作按冻结契约执行。
+SourceStorage.open(root,db,{approveStates}) 可注入可信状态确认器，类型 StateApprover 位于 src/storage/memory-store.ts。确认器接收隔离副本的提案、前快照、真实证据、可信Auth及reconfirmation_required；须明确返回请求状态及需要保留的既有结论。默认无确认器时拒绝状态建议，不静默忽略或自动提升verified/resolved。新增或重分类为独立risk另须 independent_risk_approved=true，由宿主确认身份/长期价值/来源，不采信模型自我批准。用户已在本会话确认此方案。FLAG_DISPUTE与INVALIDATE的确定动作按冻结契约执行。
 
-迁移004新增Memory content_hash/work_time投影与memory_operations工程日志；001–003不改。正式SQL投影、完整快照和待写文件日志同事务提交，文件原子替换并核验后标记published，才向调用方报告已发布。若文件失败则ERROR/INCONSISTENT_STORAGE，保留原operation/payload，后续所有请求和启动先恢复，再开放读取。恢复只接受已知before/after文件内容，未知文件不覆盖；已完成日志清除待写字节。新写入尚未构建FTS/Embedding，统一PARTIAL/publication=published/recovery=indexes_pending，不能宣称索引已同步。
+迁移004提供Memory hash/work_time和操作日志；本次PR #3整改新增005待发布意图/准备时间/协议版本。新版本先持久化工程意图，审批与异步准备完成后进入同步最终发布临界区，统一确定正式时间、Markdown/hash、SQL投影和完整快照，成功提交后才开放读取。失败只恢复未发布意图，已发布历史不重写；旧004待发布数据不能自动猜测时间，明确隔离。详细协议及维护者批准记录见 [PR3-publication-proposal.md](./docs/architecture/PR3-publication-proposal.md)。所有已发布版本在索引未实现前仍为PARTIAL/indexes_pending。
 
 getMemory支持当前、精确version或系统as_of。完整验证事件链、snapshot/事件身份、原文件字节hash及SQL投影；当前读取另验证实际Markdown文件。历史从对应快照读取，不用当前版本替代，历史缺失MISSING_SNAPSHOT；当前文件损坏INCONSISTENT_STORAGE。旧操作重放验证原事件与最新文件，不覆盖后续正式版本。
 
 当前仍采用单可信宿主独占/进程内串行边界；跨进程锁和完整电源故障保证、真实索引/模型/T01–T21未完成。getMemory不自动回溯证据正文，调用方用snapshot.source_refs走resolveSources；work_time保存在Frontmatter/快照及本次新增SQL投影。
 
 阶段4验证：锁定依赖安装、typecheck、138项测试（11文件，52 Storage，含14 Writer）、build及diff检查通过。没有新增依赖。独立复核的重放证据边界已加失败回归并修复；独立risk重分类也需可信准入。尚未推送本阶段。
+
+### PR #3 限定整改
+
+四维状态独立：生命周期仅按INVALIDATE等既定动作变化；FLAG_DISPUTE仅强制核验disputed。正文、证据或业务字段实质变化时，旧verified以及非空风险/跟踪结论必须由可信确认器按维度明确再确认；没有建议字段也不能绕过。默认拒绝而非机械清空各状态。未改内容/证据（如只维护关联）的合法状态可保留；unverified/pending/disputed保守保留，不自动升级。新增risk仍须准入。该“实质变化”采用保守的结构比较，不能自动证明正文改写只是格式调整。
+
+status_change只允许实际tracking/risk值变化，或跟踪状态相同而status_as_of严格向后形成新观察；仅核验状态或完全相同状态/时间拒绝。观察时间倒退使用纠错提案，不能假作正常进展。确认器不得夹带未请求、未要求再确认的状态变更。
+
+跨版source_refs要求完整保留旧列表前缀，新来源追加。删除/重排暂不支持；无法用结构规则证明局部正文的标记重写安全时拒绝，不做LLM语义裁决。FLAG_DISPUTE的来源必须同时包含旧来源及本次冲突evidence_refs，历史快照不改。
+
+重放绑定完整业务字段（含省略可选字段）、actor/action/subtype/版本/证据/原因。SKIP还须原操作确为SKIP、published=1、无待写文件且无对应正式事件，不能用伪造skipped回执掩盖ADD。恢复重新验证待发布业务字段及强制批准，不重复调用确认器。
+
+兼容风险：旧004已发布历史保持不变，当前/精确版本可读，但旧as_of时间未经证明时明确报错；旧未发布行需人工审计。新协议遵循单宿主逻辑串行线性化，不提供文件系统+SQLite物理原子事务；时钟回拨暂停而非生成未来时间。同一毫秒事件按版本排序。未实现rebuildIndexes/检索等其他模块。
+
+本轮实际验证：typecheck、158/158项测试（11文件、72 Storage、34 Writer）、build、git diff --check 成功。首次6项失败及独立复核新增3项失败均已复现并修复。发布协议调整由维护者明确批准，未修改公共契约。整改推送后暂停复审。

@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { openSync, writeFileSync, fsyncSync, closeSync, renameSync, unlinkSync } from 'node:fs';
 import { z } from 'zod';
 import { hashSchema, relativePathSchema } from '../domain/contracts.js';
 import { resolveDataPath } from './paths.js';
@@ -46,4 +47,22 @@ export async function readVerified(root: string, path: string, expectedHash: str
   const bytes = await readFile(await resolveDataPath(root, path));
   if (sha256(bytes) !== expectedHash) throw new Error('Source file hash mismatch');
   return bytes;
+}
+
+/** Final publication critical section only. Path/ownership/parent prepared before entry. */
+export function materializeMemorySync(target: string, bytes: Buffer): void {
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    const fd = openSync(temporary, 'wx');
+    try { writeFileSync(fd, bytes); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temporary, target);
+    if (process.platform !== 'win32') {
+      const directory = openSync(dirname(target), 'r');
+      try { fsyncSync(directory); } finally { closeSync(directory); }
+    }
+  } finally {
+    try { unlinkSync(temporary); } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+    }
+  }
 }

@@ -74,3 +74,6 @@
 - PR #2 来源规则：区分 operation_id 请求幂等与同公司原件 hash 去重；重放必须验证真实来源。跨平台大小写路径冲突拒绝，不静默合并ID。迁移003仅在原件/原回执/分块身份完整验证后补齐旧hash/manifest；001/002不可改写。正式Writer/索引须绑定已发布版本和hash，禁止当前索引冒充历史。
 
 - 阶段4：Memory状态建议由可信宿主注入StateApprover批准，默认拒绝状态提升；新建/转为独立risk另需准入批准。迁移004保留全文件hash、work_time投影和memory_operations，已发布写入在索引未实现前必须PARTIAL/indexes_pending。所有服务请求先恢复后读取，不能让模型提供状态确认器。
+
+- PR #3整改：内容/证据变化不得静默继承verified及风险/跟踪结论，确认器须按reconfirmation_required明确批准。来源只支持旧顺序保留+新追加，争议必须含双方来源。
+- 005协议经维护者批准：待发布区与同步最终发布临界区区分prepared_at和正式时间，恢复只重定时未发布意图，不改已发布历史。旧004未发布隔离，旧时间不可信的as_of明确错误；墙钟回退暂停发布。公共domain及001–004不可改写。详见docs/architecture/PR3-publication-proposal.md。

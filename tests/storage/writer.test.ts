@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SourceStorage } from '../../src/storage/source-store.js';
 import * as files from '../../src/storage/source-files.js';
 import { openStorageDatabase } from '../../src/storage/database.js';
-import { commitMemoryResultSchema, getMemoryResultSchema } from '../../src/domain/contracts.js';
+import type * as c from '../../src/domain/contracts.js';
+import { commitMemoryResultSchema, getMemoryResultSchema, trackingStatusSchema, riskStatusSchema } from '../../src/domain/contracts.js';
 import { auth } from '../fixtures/contracts.js';
 import { temporaryDirectory } from './temp-dir.js';
 import type { StateApprover } from '../../src/storage/memory-store.js';
@@ -60,7 +61,7 @@ describe('formal Memory publication and history',()=>{
  it('recovers a committed event after failed file materialization',async()=>{
   const {store,db,input,root}=await setup();const fault=vi.spyOn(files,'materializeFile').mockRejectedValueOnce(new Error('failure'));
   expect(await store.commitMemory(input)).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
-  expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(1);
+  expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(0);
   fault.mockRestore();store.close();const reopened=await SourceStorage.open(root,openStorageDatabase(join(root,'memory.db')));stores.push(reopened);
   expect(await reopened.commitMemory(input)).toMatchObject({status:'PARTIAL',data:{outcome:'replayed',version:1}});
  });
@@ -138,4 +139,209 @@ describe('formal Memory publication and history',()=>{
   expect(await store.commitMemory(input)).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
   expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(1);
  });
+ it('cannot inherit verified onto changed content merely by omitting suggestions',async()=>{
+  const {store,input,ref}=await setup(({proposal})=>('status_suggestions'in proposal?{verification_status:'verified'}:{}));
+  const first=await store.commitMemory({...input,proposal:{...input.proposal,status_suggestions:{origin:'update',verification_status:'verified',reason:'trusted',evidence_refs:[ref]}}});
+  if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+  const update={...input,operation_id:'changed',retrieval_status:'OK' as const,proposal:{...input.proposal,action:'UPDATE' as const,subtype:'correct' as const,target_memory_id:first.data.memory_id,expected_version:1,proposed_memory:{...input.proposal.proposed_memory,body:'An entirely new claim.[S1]'}}};
+  expect(await store.commitMemory(update)).toMatchObject({status:'INVALID_INPUT'});
+  expect(await store.getMemory({...header,memory_id:first.data.memory_id})).toMatchObject({status:'OK',data:{snapshot:{version:1,metadata:{verification_status:'verified'}}}});
+ });
+ it('retains verified without substantive changes but requires explicit reconfirmation when facts change',async()=>{
+  let reconfirm=false;
+  const {store,input,ref}=await setup(({proposal})=>('status_suggestions'in proposal||reconfirm?{verification_status:'verified'}:{}));
+  const first=await store.commitMemory({...input,proposal:{...input.proposal,status_suggestions:{origin:'update',verification_status:'verified',reason:'trusted',evidence_refs:[ref]}}});
+  if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+  const proposal={...input.proposal,action:'UPDATE' as const,subtype:'refine' as const,target_memory_id:first.data.memory_id,expected_version:1};
+  expect(await store.commitMemory({...input,operation_id:'same',proposal})).toMatchObject({status:'PARTIAL',data:{version:2}});
+  reconfirm=true;
+  expect(await store.commitMemory({...input,operation_id:'reconfirmed',proposal:{...proposal,expected_version:2,proposed_memory:{...proposal.proposed_memory,body:'New confirmed fact.[S1]'}}})).toMatchObject({status:'PARTIAL',data:{version:3}});
+ });
+ it('cannot keep resolved risk on new material without reconfirmation',async()=>{
+  const {store,input,ref}=await setup(({proposal})=>('status_suggestions'in proposal?{independent_risk_approved:true,risk_status:'resolved'}:{}));
+  const risk={...input.proposal.proposed_memory,memory_category:'tracking_issue' as const,memory_type:'risk' as const,topic_key:'regulatory_attention'};
+  const first=await store.commitMemory({...input,proposal:{...input.proposal,proposed_memory:risk,status_suggestions:{origin:'update',risk_status:'resolved',reason:'trusted',evidence_refs:[ref]}}});
+  if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('risk');
+  expect(await store.commitMemory({...input,operation_id:'new_risk',proposal:{...input.proposal,action:'UPDATE',subtype:'evolve',target_memory_id:first.data.memory_id,expected_version:1,proposed_memory:{...risk,body:'New risk material.[S1]'}}})).toMatchObject({status:'INVALID_INPUT'});
+ });
+ it('rejects source swaps even when only part of the body changes, but supports append',async()=>{
+  const {store,input,ref}=await setup();
+  const extra=await store.appendContext({...header,operation_id:'extra',session_id:'s2',source_type:'research_record',messages:[{message_id:'m2',role:'user',body:'Other evidence',occurred_at:'2026-01-01T00:00:00.000Z',source_refs:[]}]});
+  if(extra.status!=='OK')throw new Error('source');
+  const second={type:'context_message' as const,context_id:extra.data.context_id,message_id:'m2'};
+  const content={...input.proposal.proposed_memory,body:'Fact A[S1]\nFact B[S2]',source_refs:[ref,second]};
+  const first=await store.commitMemory({...input,proposal:{...input.proposal,proposed_memory:content}});
+  if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+  const proposal={...input.proposal,action:'UPDATE' as const,subtype:'refine' as const,target_memory_id:first.data.memory_id,expected_version:1,proposed_memory:{...content,body:'Fact A[S1]\nFact B updated[S2]',source_refs:[second,ref]}};
+  expect(await store.commitMemory({...input,operation_id:'swap',proposal})).toMatchObject({status:'INVALID_INPUT'});
+  expect(await store.commitMemory({...input,operation_id:'rewritten_but_unsupported',proposal:{...proposal,proposed_memory:{...proposal.proposed_memory,body:'Fact A[S2]\nFact B[S1]'}}})).toMatchObject({status:'INVALID_INPUT'});
+  const third=await store.appendContext({...header,operation_id:'third_source',session_id:'s3',source_type:'research_record',messages:[{message_id:'m3',role:'user',body:'Appended evidence',occurred_at:'2026-01-01T00:00:00.000Z',source_refs:[]}]});
+  if(third.status!=='OK')throw new Error('source');
+  const appended={type:'context_message' as const,context_id:third.data.context_id,message_id:'m3'};
+  expect(await store.commitMemory({...input,operation_id:'append',proposal:{...proposal,proposed_memory:{...content,source_refs:[...content.source_refs,appended],body:content.body+'\nMore explanation[S3]'}}})).toMatchObject({status:'PARTIAL'});
+  expect(await store.getMemory({...header,memory_id:first.data.memory_id,version:1})).toMatchObject({status:'OK',data:{snapshot:{metadata:{source_refs:[ref,second]},body:content.body}}});
+ });
+ it('requires both prior and conflicting evidence in FLAG_DISPUTE',async()=>{
+  const {store,input,ref}=await setup();
+  const extra=await store.appendContext({...header,operation_id:'extra',session_id:'s2',source_type:'research_record',messages:[{message_id:'m2',role:'user',body:'Conflicting evidence',occurred_at:'2026-01-01T00:00:00.000Z',source_refs:[]}]});
+  if(extra.status!=='OK')throw new Error('source');
+  const second={type:'context_message' as const,context_id:extra.data.context_id,message_id:'m2'};
+  const first=await store.commitMemory(input);if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+  const proposal={...input.proposal,action:'FLAG_DISPUTE' as const,subtype:'conflict' as const,target_memory_id:first.data.memory_id,expected_version:1,evidence_refs:[second],proposed_memory:{...input.proposal.proposed_memory,source_refs:[ref]}};
+  expect(await store.commitMemory({...input,operation_id:'lose_new',proposal})).toMatchObject({status:'INVALID_INPUT'});
+  expect(await store.commitMemory({...input,operation_id:'lose_old',proposal:{...proposal,proposed_memory:{...proposal.proposed_memory,source_refs:[second]}}})).toMatchObject({status:'INVALID_INPUT'});
+  expect(await store.commitMemory({...input,operation_id:'both',proposal:{...proposal,proposed_memory:{...proposal.proposed_memory,source_refs:[ref,second],body:'Both versions retained: A[S1] and contrary B[S2]'}}})).toMatchObject({status:'PARTIAL'});
+ });
+ it('does not expose delayed approval at an earlier historical cutoff',async()=>{
+  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
+  try{
+   const {store,input,ref}=await setup(()=>{vi.setSystemTime(new Date('2027-01-03T00:00:00.000Z'));return {verification_status:'verified'};});
+   const result=await store.commitMemory({...input,proposal:{...input.proposal,status_suggestions:{origin:'update',verification_status:'verified',reason:'delayed approval',evidence_refs:[ref]}}});
+   if(result.status!=='PARTIAL'||result.data.outcome==='skipped')throw new Error('ADD');
+   expect(await store.getMemory({...header,memory_id:result.data.memory_id,as_of:'2027-01-02T00:00:00.000Z'})).toMatchObject({status:'NO_MATCH'});
+  }finally{vi.useRealTimers();}
+ });
+ it('binds SKIP receipt to actual SKIP, published state, and absence of an event',async()=>{
+  const {store,input,db}=await setup();await store.commitMemory(input);
+  const fake={request_id:'req',status:'OK',data:{operation_id:input.operation_id,outcome:'skipped',publication:'not_applicable',replayed:false}};
+  db.prepare('UPDATE memory_operations SET receipt_json=? WHERE operation_id=?').run(JSON.stringify(fake),input.operation_id);
+  expect(await store.commitMemory(input)).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
+ });
+ it.each(['ADD','UPDATE'] as const)('does not backdate %s across failed preparation and restart recovery',async action=>{
+  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2027-01-01T00:00:00.000Z'));
+  try{
+   const {store,db,input,root}=await setup();
+   let operation:c.CommitMemoryInput=input;
+   let memoryId:string|undefined;
+   if(action==='UPDATE'){
+    const first=await store.commitMemory(input);if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');memoryId=first.data.memory_id;
+    operation={...input,operation_id:'late_update',proposal:{...input.proposal,action:'UPDATE',subtype:'refine',target_memory_id:memoryId,expected_version:1,proposed_memory:{...input.proposal.proposed_memory,body:'Updated content.[S1]'}}};
+   }
+   vi.setSystemTime(new Date('2027-01-02T00:00:00.000Z'));
+   const fault=vi.spyOn(files,'materializeFile').mockRejectedValueOnce(new Error('async preparation failed'));
+   expect(await store.commitMemory(operation)).toMatchObject({status:'ERROR'});fault.mockRestore();
+   expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(action==='ADD'?0:1);
+   store.close();vi.setSystemTime(new Date('2027-01-04T00:00:00.000Z'));
+   const reopened=await SourceStorage.open(root,openStorageDatabase(join(root,'memory.db')));stores.push(reopened);
+   const receipt=await reopened.commitMemory(operation);if(receipt.status!=='PARTIAL'||receipt.data.outcome==='skipped')throw new Error('publication');memoryId=receipt.data.memory_id;
+   expect(await reopened.getMemory({...header,memory_id:memoryId,as_of:'2027-01-03T00:00:00.000Z'})).toMatchObject(action==='ADD'?{status:'NO_MATCH'}:{status:'OK',data:{snapshot:{version:1}}});
+   const latest=await reopened.getMemory({...header,memory_id:memoryId});if(latest.status!=='OK')throw new Error('read');
+   expect(latest.data.snapshot.changed_at).toBe('2027-01-04T00:00:00.000Z');
+   const original=canonicalSnapshot(latest.data.snapshot);reopened.close();
+   vi.setSystemTime(new Date('2027-01-06T00:00:00.000Z'));
+   const again=await SourceStorage.open(root,openStorageDatabase(join(root,'memory.db')));stores.push(again);
+   await again.commitMemory(operation);
+   const same=await again.getMemory({...header,memory_id:memoryId});if(same.status!=='OK')throw new Error('read');
+   expect(canonicalSnapshot(same.data.snapshot)).toBe(original);
+  }finally{vi.useRealTimers();}
+ });
+ it('re-times only an unpublished candidate after final rename but before SQL commit fails',async()=>{
+  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2027-02-01T00:00:00.000Z'));
+  try{
+   const {store,db,input,root}=await setup();
+   const actual=files.materializeMemorySync;
+   const fault=vi.spyOn(files,'materializeMemorySync').mockImplementationOnce((target,bytes)=>{actual(target,bytes);throw new Error('crash after rename');});
+   expect(await store.commitMemory(input)).toMatchObject({status:'ERROR'});fault.mockRestore();
+   expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(0);
+   expect(db.prepare('SELECT count(*) AS n FROM memories').get()?.n).toBe(0);
+   store.close();vi.setSystemTime(new Date('2027-02-04T00:00:00.000Z'));
+   const next=await SourceStorage.open(root,openStorageDatabase(join(root,'memory.db')));stores.push(next);
+   const result=await next.commitMemory(input);if(result.status!=='PARTIAL'||result.data.outcome==='skipped')throw new Error('publication');
+   expect(await next.getMemory({...header,memory_id:result.data.memory_id,as_of:'2027-02-03T00:00:00.000Z'})).toMatchObject({status:'NO_MATCH'});
+   expect(await next.getMemory({...header,memory_id:result.data.memory_id})).toMatchObject({status:'OK',data:{snapshot:{changed_at:'2027-02-04T00:00:00.000Z'}}});
+  }finally{vi.useRealTimers();}
+ });
+ it('allocates publication time after delayed asynchronous preparation',async()=>{
+  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2027-03-01T00:00:00.000Z'));
+  try{
+   const {store,input}=await setup();const actual=files.materializeFile;
+   const delay=vi.spyOn(files,'materializeFile').mockImplementationOnce(async(...args)=>{await actual(...args);vi.setSystemTime(new Date('2027-03-03T00:00:00.000Z'));});
+   const result=await store.commitMemory(input);delay.mockRestore();if(result.status!=='PARTIAL'||result.data.outcome==='skipped')throw new Error('publication');
+   expect(await store.getMemory({...header,memory_id:result.data.memory_id,as_of:'2027-03-02T00:00:00.000Z'})).toMatchObject({status:'NO_MATCH'});
+  }finally{vi.useRealTimers();}
+ });
+ it('requires a real risk/tracking change or a later observation for status_change',async()=>{
+  const approve:StateApprover=({proposal})=>{
+   const suggestions='status_suggestions'in proposal?proposal.status_suggestions:undefined;
+   const {origin,reason,evidence_refs,...states}=suggestions!;
+   return {verification_status:states.verification_status,tracking_status:states.tracking_status==null?undefined:trackingStatusSchema.parse(states.tracking_status),risk_status:states.risk_status==null?undefined:riskStatusSchema.parse(states.risk_status),status_as_of:states.status_as_of??undefined,independent_risk_approved:true};
+  };
+  const {store,input,ref}=await setup(approve);
+  const content={...input.proposal.proposed_memory,memory_category:'tracking_issue' as const,memory_type:'risk' as const,topic_key:'regulatory_attention'};
+  const observation={origin:'update' as const,reason:'trusted',evidence_refs:[ref],tracking_status:'waiting' as const,status_as_of:'2026-01-01',risk_status:'under_review' as const};
+  const first=await store.commitMemory({...input,proposal:{...input.proposal,proposed_memory:content,status_suggestions:observation}});if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('risk');
+  const proposal={...input.proposal,action:'UPDATE' as const,subtype:'status_change' as const,target_memory_id:first.data.memory_id,expected_version:1,proposed_memory:content};
+  expect(await store.commitMemory({...input,operation_id:'same_states',proposal:{...proposal,status_suggestions:observation}})).toMatchObject({status:'INVALID_INPUT'});
+  expect(await store.commitMemory({...input,operation_id:'verification_only',proposal:{...proposal,status_suggestions:{origin:'update',reason:'trusted',evidence_refs:[ref],verification_status:'pending'}}})).toMatchObject({status:'INVALID_INPUT'});
+  expect(await store.commitMemory({...input,operation_id:'new_observation',proposal:{...proposal,status_suggestions:{...observation,status_as_of:'2026-02-01'}}})).toMatchObject({status:'PARTIAL'});
+ });
+ it('preserves published legacy snapshots but refuses unprovable legacy as_of timing',async()=>{
+  const {store,input,db}=await setup();const first=await store.commitMemory(input);if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+  const before=db.prepare('SELECT snapshot_json FROM memory_events').get()?.snapshot_json;
+  db.exec("UPDATE memory_operations SET publication_scheme='legacy_v004'");
+  expect(await store.getMemory({...header,memory_id:first.data.memory_id,as_of:'2099-01-01T00:00:00.000Z'})).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
+  expect(await store.getMemory({...header,memory_id:first.data.memory_id,version:1})).toMatchObject({status:'OK'});
+  expect(db.prepare('SELECT snapshot_json FROM memory_events').get()?.snapshot_json).toBe(before);
+ });
+ it('fails closed for old unpublished operations rather than reusing their old times',async()=>{
+  const {store,input,db}=await setup();const first=await store.commitMemory(input);if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+  const before=db.prepare('SELECT snapshot_json FROM memory_events').get()?.snapshot_json;
+  db.exec("UPDATE memory_operations SET published=0,publication_scheme='legacy_v004'");
+  expect(await store.getMemory({...header,memory_id:first.data.memory_id})).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
+  expect(db.prepare('SELECT snapshot_json FROM memory_events').get()?.snapshot_json).toBe(before);
+ });
+ it('binds replay to actor and evidence as well as the snapshot body',async()=>{
+  const {store,input,db}=await setup();await store.commitMemory(input);
+  db.exec("UPDATE memory_events SET principal_id='different_actor'");
+  expect(await store.commitMemory(input)).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
+ });
+ it('rejects a pending intent containing business fields omitted from the actual proposal',async()=>{
+  const {store,input,db}=await setup();const fault=vi.spyOn(files,'materializeFile').mockRejectedValueOnce(new Error('prepare'));
+  await store.commitMemory(input);fault.mockRestore();
+  const row=db.prepare('SELECT intent_json FROM memory_operations').get();
+  const intent=JSON.parse(row?.intent_json as string);intent.metadata.subject_key='injected_subject';
+  db.prepare('UPDATE memory_operations SET intent_json=?').run(JSON.stringify(intent));
+  expect(await store.commitMemory(input)).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
+ });
+ it('does not recover a verified content update when the recorded reconfirmation is removed',async()=>{
+  const {store,input,db,ref}=await setup(()=>({verification_status:'verified'}));
+  const first=await store.commitMemory({...input,proposal:{...input.proposal,status_suggestions:{origin:'update',verification_status:'verified',reason:'trusted',evidence_refs:[ref]}}});
+  if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+  const update={...input,operation_id:'pending_reconfirm',proposal:{...input.proposal,action:'UPDATE' as const,subtype:'refine' as const,target_memory_id:first.data.memory_id,expected_version:1,proposed_memory:{...input.proposal.proposed_memory,body:'Changed confirmed facts.[S1]'}}};
+  const fault=vi.spyOn(files,'materializeFile').mockRejectedValueOnce(new Error('prepare'));await store.commitMemory(update);fault.mockRestore();
+  const row=db.prepare('SELECT intent_json FROM memory_operations WHERE published=0').get();const intent=JSON.parse(row?.intent_json as string);intent.approved={};
+  db.prepare('UPDATE memory_operations SET intent_json=? WHERE published=0').run(JSON.stringify(intent));
+  expect(await store.commitMemory(update)).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
+ });
+ it('does not recover a new risk when its recorded admission approval is removed',async()=>{
+  const {store,input,db}=await setup(()=>({independent_risk_approved:true}));
+  const risk={...input,proposal:{...input.proposal,proposed_memory:{...input.proposal.proposed_memory,memory_category:'tracking_issue' as const,memory_type:'risk' as const,topic_key:'regulatory_attention'}}};
+  const fault=vi.spyOn(files,'materializeFile').mockRejectedValueOnce(new Error('prepare'));await store.commitMemory(risk);fault.mockRestore();
+  const row=db.prepare('SELECT intent_json FROM memory_operations').get();const intent=JSON.parse(row?.intent_json as string);intent.approved={};
+  db.prepare('UPDATE memory_operations SET intent_json=?').run(JSON.stringify(intent));
+  expect(await store.commitMemory(risk)).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
+ });
+ it('withholds publication on clock rollback without synthesizing a future timestamp',async()=>{
+  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2027-05-03T00:00:00.000Z'));
+  try{
+   const {store,input,db}=await setup();const first=await store.commitMemory(input);if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+   vi.setSystemTime(new Date('2027-05-01T00:00:00.000Z'));
+   const update={...input,operation_id:'clock_update',proposal:{...input.proposal,action:'UPDATE' as const,subtype:'refine' as const,target_memory_id:first.data.memory_id,expected_version:1}};
+   expect(await store.commitMemory(update)).toMatchObject({status:'ERROR',error:{code:'INCONSISTENT_STORAGE'}});
+   expect(db.prepare('SELECT version FROM memories').get()?.version).toBe(1);
+   vi.setSystemTime(new Date('2027-05-04T00:00:00.000Z'));
+   expect(await store.commitMemory(update)).toMatchObject({status:'PARTIAL',data:{version:2}});
+   expect(await store.getMemory({...header,memory_id:first.data.memory_id})).toMatchObject({status:'OK',data:{snapshot:{changed_at:'2027-05-04T00:00:00.000Z'}}});
+  }finally{vi.useRealTimers();}
+ });
+ it('allows tied millisecond publication times and orders them by the version chain',async()=>{
+  vi.useFakeTimers({toFake:['Date']});vi.setSystemTime(new Date('2027-06-01T00:00:00.000Z'));
+  try{
+   const {store,input}=await setup();const first=await store.commitMemory(input);if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('ADD');
+   expect(await store.commitMemory({...input,operation_id:'same_ms',proposal:{...input.proposal,action:'UPDATE',subtype:'refine',target_memory_id:first.data.memory_id,expected_version:1}})).toMatchObject({status:'PARTIAL'});
+   expect(await store.getMemory({...header,memory_id:first.data.memory_id,as_of:'2027-06-01T00:00:00.000Z'})).toMatchObject({status:'OK',data:{snapshot:{version:2,changed_at:'2027-06-01T00:00:00.000Z'}}});
+  }finally{vi.useRealTimers();}
+ });
 });
+
+function canonicalSnapshot(value:unknown){return JSON.stringify(value);}
