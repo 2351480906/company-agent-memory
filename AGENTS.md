@@ -69,4 +69,4 @@
 ## Storage 基础实现状态
 
 - 已有内部 Markdown codec、路径校验、Node 24 node:sqlite 初始化/迁移；六业务表、两向量表、双 FTS5 和 schema_migrations 工程表。yaml 为安全 Frontmatter codec 直接依赖。
-- 尚未实现 MemoryStorage 六端口、Writer/来源真实校验、恢复读取门禁和索引同步。禁止将 openStorageDatabase 当作已完成启动恢复的服务入口，禁止通过基础 DB handle 绕开未来正式 Writer。
+- SourceStorage 已实现 ingestDocument/appendContext/resolveSources，含真实来源/企业校验、来源写入日志和启动补写门禁；其余 Memory 端口、Writer 和 Memory 恢复/索引同步未实现。openStorageDatabase 只是基础 DB 初始化，不代表恢复完成。来源服务仅支持可信宿主独占 root，不支持多进程共享写入；不得绕过服务修改来源表或文件。

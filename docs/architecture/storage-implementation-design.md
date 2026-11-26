@@ -1,6 +1,6 @@
 # Storage 实施方案：V2.1 参考对齐
 
-日期：2026-11-26。状态：维护者已确认方案 A；阶段 1–2 基础组件已实现，尚无正式 Storage 端口。
+日期：2026-11-26。状态：维护者已确认方案 A；阶段 1–2 基础组件及阶段 3 三个来源端口已实现；尚无正式 Memory Writer。
 
 ## 依据与优先级
 
@@ -70,3 +70,5 @@ Snapshot.content_hash 是对应正式 Markdown 原始 UTF-8 字节的 SHA-256，
 方案经独立可实施性检查，补充了启动恢复读取门禁与原始文件哈希边界；实际落盘、SQLite 和恢复测试仍待实施。
 
 确认记录：2026-11-26（Asia/Shanghai），项目维护者本会话原话“确认方案A”。实施计划见 docs/superpowers/plans/2026-11-26-storage-foundations.md。下一步实现阶段 3 来源与文档/上下文端口，再进入正式 Writer/恢复闭环。公共契约未改变。
+
+阶段3实际状态：SourceStorage 三端口、002_source_operations 工程日志、UTF-8真实解析、Context追加/历史时点与哈希回溯已实现。Provider/完整多进程锁未实现。计划及限制见 docs/superpowers/plans/2026-11-26-storage-sources.md；下一步先推送本阶段可审阅代码，再推进 Memory Writer/恢复闭环。

@@ -78,3 +78,18 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 方案与采纳差异见 [Storage 实施方案](./docs/architecture/storage-implementation-design.md)。
 
 本轮实际验证：pnpm install --frozen-lockfile、pnpm typecheck、pnpm test（9 文件、101 项，其中 15 项 Storage）、pnpm build 通过。独立复核未发现严重或重要问题；不表示 Writer/恢复或 T01–T21 已通过。
+
+### Storage 来源端口（阶段 3）
+
+SourceStorage 实现 ingestDocument、appendContext、resolveSources，尚未实现其余三个 MemoryStorage 端口。通过 SourceStorage.open(root, db) 打开（db 必须来自 root/memory.db），所有请求结束后 close() 关闭，db 所有权交给服务；Company 需可信管理流程预先登记。AuthContext 由可信编排注入，不得从网页客户端直接采信。
+
+- txt/md 严格 UTF-8 解析，按1600个 Unicode码点顺序分块；保存真实原件及完整解析文本，来源页码/章节未知为 null。其他格式保持原件并返回 PARTIAL/pending，未配置 PDF/DOCX 解析器。无模拟解析数据。
+- Context 采用 YAML Frontmatter 保存完整消息/角色/来源、occurred_at 与系统 available_at，消息 ID 只追加、同 ID 异内容拒绝；不靠正文标题猜测消息边界。旧消息的回溯不因后续追加而改变。
+- source_operations 为工程幂等/恢复日志，第二个版本迁移不修改001。规范摘要包含主体、操作者身份、业务输入，排除 request_id/授权列表；同操作重放原ID，不覆盖后续追加内容。成功物化后清除日志中的待写文件字节，保留操作摘要及回执。
+- 文件物化异常返回 ERROR/INCONSISTENT_STORAGE；启动或后续请求先恢复日志，再开放来源读取。部分缺引用为 PARTIAL，全部不存在/时间不可用为 NO_MATCH；原件/解析文件/Context 哈希异常不能当 NO_MATCH。
+
+运行限制：单宿主独占数据目录、同进程单实例串行请求；宿主须防止多进程同时使用同一 root。本阶段没有提供跨进程锁或完整电源故障恢复保证；Windows 文件替换使用同目录临时文件、文件 fsync 与 rename，不能宣称目录 fsync 已验证。不要在请求执行期间 close，不要通过外部 db handle 并发修改资料。索引同步、PDF/DOCX provider 接入和 Memory Writer/恢复仍待后续。
+
+验证：typecheck、110项测试（含24项 Storage，其中9项来源端口实际文件/DB测试）、build 通过；不等于端到端模型或 T01–T21 验收。尚未推送更新。
+
+来源写入 ERROR/INCONSISTENT_STORAGE 或响应丢失时，保留原 operation_id 和原 payload，排除故障后重开恢复或提交同一请求；retryable=false 表示不能盲目重试或换 ID 再导入。历史 Context 回溯返回目标消息正文和原 message ID，relative_path 指向追加式 Context 文件，展示端需按目标消息及 available_at 渲染，不能把整份当前文件作为历史证据全文。
