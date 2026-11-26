@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { writeFile } from 'node:fs/promises';
+import { writeFile, readFile } from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SourceStorage } from '../../src/storage/source-store.js';
 import * as files from '../../src/storage/source-files.js';
@@ -342,6 +342,80 @@ describe('formal Memory publication and history',()=>{
    expect(await store.getMemory({...header,memory_id:first.data.memory_id,as_of:'2027-06-01T00:00:00.000Z'})).toMatchObject({status:'OK',data:{snapshot:{version:2,changed_at:'2027-06-01T00:00:00.000Z'}}});
   }finally{vi.useRealTimers();}
  });
+ it.each(['ADD','UPDATE'] as const)('recovers %s after rename succeeds then the next candidate fails before rename',async action=>{
+  vi.useFakeTimers({toFake:['Date']});
+  try{
+   const pending=await failTwoCandidateAttempts(action);
+   vi.setSystemTime(new Date('2027-07-04T00:00:00.000Z'));
+   const db=openStorageDatabase(join(pending.root,'memory.db'));
+   const recovered=await SourceStorage.open(pending.root,db);stores.push(recovered);
+   const receipt=await recovered.commitMemory(pending.operation);
+   if(receipt.status!=='PARTIAL'||receipt.data.outcome==='skipped')throw new Error('Expected recovery');
+   expect(receipt.data).toMatchObject({outcome:'replayed',memory_id:pending.memoryId,version:pending.version});
+   expect(pending.approve).toHaveBeenCalledTimes(pending.approvalCount);
+   expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(pending.version);
+   expect(db.prepare('SELECT event_id FROM memory_events WHERE operation_id=?').get(pending.operation.operation_id)?.event_id).toBe(pending.eventId);
+   expect(db.prepare('SELECT retained_candidate_hash FROM memory_operations WHERE operation_id=?').get(pending.operation.operation_id)?.retained_candidate_hash).toBeNull();
+   if(action==='UPDATE')expect(db.prepare('SELECT snapshot_json FROM memory_events WHERE to_version=1').get()?.snapshot_json).toBe(pending.oldSnapshot);
+   expect(await recovered.getMemory({...header,memory_id:pending.memoryId,as_of:'2027-07-03T12:00:00.000Z'})).toMatchObject(action==='ADD'?{status:'NO_MATCH'}:{status:'OK',data:{snapshot:{version:1}}});
+   const current=await recovered.getMemory({...header,memory_id:pending.memoryId});if(current.status!=='OK')throw new Error('Expected current');
+   expect(current.data.snapshot.changed_at).toBe('2027-07-04T00:00:00.000Z');
+   const snapshot=canonicalSnapshot(current.data.snapshot);recovered.close();
+   vi.setSystemTime(new Date('2027-07-05T00:00:00.000Z'));
+   const againDb=openStorageDatabase(join(pending.root,'memory.db'));
+   const again=await SourceStorage.open(pending.root,againDb);stores.push(again);
+   expect(await again.commitMemory(pending.operation)).toMatchObject({status:'PARTIAL',data:{outcome:'replayed',version:pending.version}});
+   const unchanged=await again.getMemory({...header,memory_id:pending.memoryId});if(unchanged.status!=='OK')throw new Error('Expected current');
+   expect(canonicalSnapshot(unchanged.data.snapshot)).toBe(snapshot);
+   expect(againDb.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(pending.version);
+  }finally{vi.useRealTimers();}
+ });
+ it.each(['ADD','UPDATE'] as const)('still rejects unknown target bytes after repeated %s publication failures',async action=>{
+  vi.useFakeTimers({toFake:['Date']});
+  try{
+   const pending=await failTwoCandidateAttempts(action);
+   await writeFile(pending.target,'unknown bytes, not a legal candidate');
+   vi.setSystemTime(new Date('2027-07-04T00:00:00.000Z'));
+   await expect(SourceStorage.open(pending.root,openStorageDatabase(join(pending.root,'memory.db')))).rejects.toThrow(/unknown target/);
+   expect((await readFile(pending.target)).toString()).toBe('unknown bytes, not a legal candidate');
+   expect(pending.approve).toHaveBeenCalledTimes(pending.approvalCount);
+  }finally{vi.useRealTimers();}
+ });
 });
 
 function canonicalSnapshot(value:unknown){return JSON.stringify(value);}
+
+async function failTwoCandidateAttempts(action:'ADD'|'UPDATE'){
+ vi.setSystemTime(new Date('2027-07-01T00:00:00.000Z'));
+ const approve=vi.fn<StateApprover>(()=>({verification_status:'verified'}));
+ const {store,db,input,root,ref}=await setup(approve);
+ let operation:c.CommitMemoryInput={...input,proposal:{...input.proposal,status_suggestions:{origin:'update',verification_status:'verified',reason:'trusted',evidence_refs:[ref]}}};
+ let oldSnapshot:unknown=null;
+ if(action==='UPDATE'){
+  const first=await store.commitMemory(operation);if(first.status!=='PARTIAL'||first.data.outcome==='skipped')throw new Error('Expected ADD');
+  oldSnapshot=db.prepare('SELECT snapshot_json FROM memory_events').get()?.snapshot_json;
+  operation={...input,operation_id:'repeated_update',proposal:{...input.proposal,action:'UPDATE',subtype:'refine',target_memory_id:first.data.memory_id,expected_version:1,proposed_memory:{...input.proposal.proposed_memory,body:'Updated verified content.[S1]'}}};
+ }
+ vi.setSystemTime(new Date('2027-07-02T00:00:00.000Z'));
+ const actual=files.materializeMemorySync;
+ const firstFailure=vi.spyOn(files,'materializeMemorySync').mockImplementationOnce((target,bytes)=>{actual(target,bytes);throw new Error('after rename A');});
+ expect(await store.commitMemory(operation)).toMatchObject({status:'ERROR'});firstFailure.mockRestore();
+ const row=db.prepare('SELECT file_json,intent_json FROM memory_operations WHERE published=0').get()!;
+ const a=JSON.parse(row.file_json as string) as {path:string;hash:string};
+ const intent=JSON.parse(row.intent_json as string) as {event_id:string;metadata:{memory_id:string;version:number}};
+ const target=join(root,a.path);expect(files.sha256(await readFile(target))).toBe(a.hash);
+ const approvalCount=approve.mock.calls.length;store.close();
+ vi.setSystemTime(new Date('2027-07-03T00:00:00.000Z'));
+ const secondFailure=vi.spyOn(files,'materializeMemorySync').mockImplementationOnce(()=>{throw new Error('before rename B');});
+ await expect(SourceStorage.open(root,openStorageDatabase(join(root,'memory.db')))).rejects.toThrow('before rename B');secondFailure.mockRestore();
+ const inspection=openStorageDatabase(join(root,'memory.db'));
+ try{
+  const latest=inspection.prepare('SELECT file_json,retained_candidate_hash FROM memory_operations WHERE published=0').get()!;
+  const b=JSON.parse(latest.file_json as string) as {hash:string};
+  expect(b.hash).not.toBe(a.hash);
+  expect(files.sha256(await readFile(target))).toBe(a.hash);
+  expect(latest.retained_candidate_hash).toBe(a.hash);
+  expect(inspection.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(action==='ADD'?0:1);
+ }finally{inspection.close();}
+ return {root,target,operation,eventId:intent.event_id,memoryId:intent.metadata.memory_id,version:intent.metadata.version,oldSnapshot,approve,approvalCount};
+}

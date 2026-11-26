@@ -137,14 +137,15 @@ export class MemoryPersistence {
       for(const related of intent.metadata.related_memory_ids){if(related===memoryId)throw inconsistent('Pending self association');await this.current(company,related);}
       const path=memoryRelativePath(company,memoryId);
       const lastFile=operation.file_json===null?null:sourceFileSchema.parse(JSON.parse(z.string().parse(operation.file_json)));
+      const retainedHash=operation.retained_candidate_hash===null?null:c.hashSchema.parse(operation.retained_candidate_hash);
       if(lastFile&&lastFile.path!==path)throw inconsistent('Pending candidate path mismatch');
       const target=await resolveDataPath(this.root,path);
+      let actualHash:string|null=null;
       try {
         await lstat(target);
-        const allowed=[...(intent.previous?[intent.previous.content_hash]:[]),...(lastFile?[lastFile.hash]:[])];
-        let matched=false;
-        for(const hash of allowed){try{await readVerified(this.root,path,hash);matched=true;break;}catch{ /* known before or unpublished candidate */ }}
-        if(!matched)throw inconsistent('Refusing unknown target bytes');
+        const allowed=[...(intent.previous?[intent.previous.content_hash]:[]),...(lastFile?[lastFile.hash]:[]),...(retainedHash?[retainedHash]:[])];
+        for(const hash of allowed){try{await readVerified(this.root,path,hash);actualHash=hash;break;}catch{ /* known before or unpublished candidate */ }}
+        if(actualHash===null)throw inconsistent('Refusing unknown target bytes');
       }catch(error){if(!(error instanceof Error&&'code'in error&&error.code==='ENOENT'))throw error;}
       // Async preparation may take arbitrarily long; its timestamps are not public history.
       const stagingPath=`companies/${company}/memories/.pending/${intent.event_id}.md`;
@@ -162,9 +163,9 @@ export class MemoryPersistence {
       const p=intent.proposal;
       const event=c.memoryEventSchema.parse({event_id:intent.event_id,operation_id:operation.operation_id,company_id:company,memory_id:memoryId,action:p.action,subtype:p.subtype,from_version:intent.previous?.version??null,to_version:metadata.version,snapshot,change_reason:p.change_reason,evidence_refs:p.evidence_refs,actor:intent.actor,changed_at:publishedAt});
       const values={...projection(metadata),file_path:path,content_hash:hash};
-      // Persist candidate identity before the final transaction so a crash after rename
-      // but before SQL commit can safely recognize and replace this unpublished file.
-      this.db.prepare('UPDATE memory_operations SET file_json=? WHERE operation_id=? AND published=0').run(JSON.stringify(sourceFile(path,text)),operation.operation_id!);
+      // Atomically retain the target just verified as well as the next candidate.
+      // If the next rename fails, another recovery must still recognize that target.
+      this.db.prepare('UPDATE memory_operations SET file_json=?,retained_candidate_hash=? WHERE operation_id=? AND published=0').run(JSON.stringify(sourceFile(path,text)),actualHash,operation.operation_id!);
       this.db.exec('BEGIN IMMEDIATE');
       try{
         const columns=Object.keys(values);
@@ -175,7 +176,7 @@ export class MemoryPersistence {
         }
         this.db.prepare('INSERT INTO memory_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(event.event_id,operation.operation_id!,company,memoryId,event.action,event.subtype,event.from_version,event.to_version,JSON.stringify(snapshot),event.change_reason,JSON.stringify(event.evidence_refs),event.actor.actor_type,event.actor.principal_id,publishedAt);
         materializeMemorySync(target,Buffer.from(text,'utf8'));
-        this.db.prepare('UPDATE memory_operations SET published=1,file_json=NULL,intent_json=NULL WHERE operation_id=?').run(operation.operation_id!);
+        this.db.prepare('UPDATE memory_operations SET published=1,file_json=NULL,intent_json=NULL,retained_candidate_hash=NULL WHERE operation_id=?').run(operation.operation_id!);
         this.db.exec('COMMIT');
       }catch(error){this.db.exec('ROLLBACK');throw error;}
       // Post-publication housekeeping is not part of the authoritative version.
