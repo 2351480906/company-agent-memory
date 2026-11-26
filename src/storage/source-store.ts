@@ -1,0 +1,327 @@
+import { randomUUID } from 'node:crypto';
+import { lstat } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
+import { parseDocument, stringify } from 'yaml';
+import { z } from 'zod';
+import * as c from '../domain/contracts.js';
+import type { MemoryStorage } from '../domain/ports.js';
+import { canonical, materializeFile, readVerified, sha256, sourceFile, sourceFileSchema, type SourceFile } from './source-files.js';
+import { resolveDataPath } from './paths.js';
+
+const roots = new Set<string>();
+const requestHeader = z.object({ request_id: c.idSchema, subject: c.subjectSchema }).passthrough();
+const storedMessage = c.appendContextInputSchema.shape.messages.element.extend({ available_at: c.utcSchema });
+const contextFile = z.object({ context_id: c.idSchema, company_id: c.idSchema, session_id: c.idSchema, source_type: c.appendContextInputSchema.shape.source_type, messages: z.array(storedMessage) }).strict();
+type ContextFile = z.infer<typeof contextFile>;
+type FailureStatus = 'ERROR' | 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'NO_MATCH';
+class SourceError extends Error {
+  constructor(readonly status: FailureStatus, readonly code: z.infer<typeof c.errorCodeSchema>, message: string) { super(message); }
+}
+const failure = (status: FailureStatus, code: z.infer<typeof c.errorCodeSchema>, message: string) => new SourceError(status, code, message);
+const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`;
+
+/** Trusted runtime adapter, one service per root. DB ownership transfers to this service. */
+export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'appendContext' | 'resolveSources'> {
+  private tail: Promise<unknown> = Promise.resolve();
+  private closed = false;
+  private constructor(readonly root: string, readonly db: DatabaseSync) {}
+
+  static async open(root: string, db: DatabaseSync): Promise<SourceStorage> {
+    const key = process.platform === 'win32' ? resolve(root).toLowerCase() : resolve(root);
+    const databasePath = z.string().parse(db.prepare('PRAGMA database_list').all().find(row => row.name === 'main')?.file);
+    const expectedPath = join(key, 'memory.db');
+    if ((process.platform === 'win32' ? databasePath.toLowerCase() : databasePath) !== expectedPath) throw new Error('Source database must be root/memory.db');
+    if (roots.has(key)) throw new Error('Source root already open in this process');
+    roots.add(key);
+    const store = new SourceStorage(key, db);
+    try { await resolveDataPath(key, 'companies'); await store.recover(); return store; }
+    catch (error) { store.close(); throw error; }
+  }
+
+  close(): void {
+    if (!this.closed) { this.db.close(); roots.delete(this.root); this.closed = true; }
+  }
+
+  private async recover(): Promise<void> {
+    for (const row of this.db.prepare('SELECT rowid,company_id,files_json FROM source_operations WHERE files_json IS NOT NULL ORDER BY rowid').all()) {
+      const company = c.idSchema.parse(row.company_id);
+      const files = z.array(sourceFileSchema).parse(JSON.parse(z.string().parse(row.files_json)));
+      await this.verifyFileOwnership(company, files);
+      for (const file of files) await materializeFile(this.root, company, file);
+      this.db.prepare('UPDATE source_operations SET files_json=NULL WHERE rowid=?').run(row.rowid!);
+    }
+  }
+
+  private invoke<T extends z.ZodType, R extends z.ZodType>(raw: unknown, schema: T, result: R, capability: 'read' | 'write', fn: (input: z.infer<T>) => Promise<unknown>): Promise<z.infer<R>> {
+    const execute = async () => {
+      let requestId = 'invalid_request';
+      try {
+        if (this.closed) throw failure('ERROR', 'INTERNAL_ERROR', 'Source service closed');
+        const checkedHeader = requestHeader.safeParse(raw);
+        if (!checkedHeader.success) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Invalid request header');
+        const header = checkedHeader.data; requestId = header.request_id;
+        if (header.subject.type === 'user') throw failure('UNSUPPORTED_SUBJECT', 'UNSUPPORTED_SUBJECT', 'User memory unsupported');
+        const auth = c.authContextSchema.safeParse(header.auth);
+        if (!auth.success || !auth.data.authorized_company_ids.includes(header.subject.id) || !auth.data.capabilities.includes(capability)) throw failure('FORBIDDEN', 'FORBIDDEN', 'Company or capability not authorized');
+        const checkedInput = schema.safeParse(raw);
+        if (!checkedInput.success) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Input does not match the contract');
+        const input = checkedInput.data;
+        if (!this.db.prepare('SELECT company_id FROM companies WHERE company_id=?').get(header.subject.id)) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Company must be registered by trusted management');
+        await resolveDataPath(this.root, `companies/${header.subject.id}/source-identity-check`);
+        try { await this.recover(); } catch { throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Source recovery required'); }
+        return result.parse(await fn(input));
+      } catch (error) {
+        const known = error instanceof SourceError ? error : failure('ERROR', 'INCONSISTENT_STORAGE', 'Source persistence or integrity check failed');
+        return result.parse({ request_id: requestId, status: known.status, error: { code: known.code, message: known.message, retryable: false } });
+      }
+    };
+    const next = this.tail.then(execute, execute);
+    this.tail = next.catch(() => undefined);
+    return next;
+  }
+
+  private async replay(company: string, principal: string, operation: string, kind: string, payload: unknown): Promise<unknown | undefined> {
+    const row = this.db.prepare('SELECT kind,payload_hash,result_json FROM source_operations WHERE company_id=? AND principal_id=? AND operation_id=?').get(company, principal, operation);
+    if (!row) return undefined;
+    if (row.kind !== kind || row.payload_hash !== sha256(canonical(payload))) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Operation ID already used with different content');
+    const receipt = z.object({ request_id: c.idSchema, status: z.enum(['OK', 'PARTIAL']), data: z.object({ reused: z.boolean() }).passthrough(), error: c.errorSchema.optional() }).parse(JSON.parse(z.string().parse(row.result_json)));
+    if (kind === 'document') {
+      const data = c.ingestDocumentResultSchema.parse(receipt);
+      if (data.status !== 'OK' && data.status !== 'PARTIAL') throw new Error('Invalid receipt');
+      const checked = await this.verifyDocument(company, data.data.document_id);
+      const requested = z.object({ file: z.object({ sha256: c.hashSchema }), metadata: c.ingestDocumentInputSchema.shape.metadata }).parse(payload);
+      if (checked.doc.file_sha256 !== requested.file.sha256 || canonical(requested.metadata) !== canonical({ document_type: checked.doc.document_type, published_at: checked.doc.published_at, report_period: checked.doc.report_period })) throw new Error('Document receipt does not match requested source');
+      if (canonical(data.data.chunk_ids) !== canonical(checked.chunks.map(chunk => chunk.chunk_id)) || data.data.parse_status !== checked.doc.parse_status || data.data.parse_error !== checked.doc.parse_error) throw new Error('Document receipt identity mismatch');
+    } else {
+      const data = c.appendContextResultSchema.parse(receipt);
+      if (data.status !== 'OK') throw new Error('Invalid Context receipt');
+      const row = this.db.prepare('SELECT * FROM contexts WHERE context_id=? AND company_id=?').get(data.data.context_id, company);
+      if (!row) throw new Error('Context receipt target missing');
+      const current = await this.checkedContext(row, company, data.data.context_id);
+      const requested = z.object({ context_id: c.idSchema.optional(), session_id: c.idSchema, source_type: c.appendContextInputSchema.shape.source_type, messages: c.appendContextInputSchema.shape.messages }).parse(payload);
+      if (requested.context_id !== undefined && requested.context_id !== data.data.context_id) throw new Error('Context receipt does not match requested ID');
+      if (current.session_id !== requested.session_id || current.source_type !== requested.source_type || canonical(data.data.message_ids) !== canonical(requested.messages.map(m => m.message_id))) throw new Error('Context receipt identity mismatch');
+      for (const message of requested.messages) {
+        const actual = current.messages.find(m => m.message_id === message.message_id);
+        if (!actual) throw new Error('Replayed message missing');
+        const { available_at: _, ...body } = actual;
+        if (canonical(body) !== canonical(message)) throw new Error('Replayed message changed');
+      }
+    }
+    return { ...receipt, data: { ...receipt.data, reused: true } };
+  }
+
+  private async commit(company: string, principal: string, operation: string, kind: string, payload: unknown, result: unknown, files: SourceFile[], mutation: () => void): Promise<unknown> {
+    for (const file of files) {
+      const target = await resolveDataPath(this.root, file.path);
+      const owned = this.db.prepare('SELECT content_hash FROM contexts WHERE company_id=? AND file_path=?').get(company, file.path);
+      if (owned) await readVerified(this.root, file.path, c.hashSchema.parse(owned.content_hash));
+      else {
+        try { await lstat(target); throw new Error('Refusing to replace an unowned file'); }
+        catch (error) { if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error; }
+      }
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      mutation();
+      this.db.prepare('INSERT INTO source_operations VALUES(?,?,?,?,?,?,?)').run(company, principal, operation, kind, sha256(canonical(payload)), JSON.stringify(result), JSON.stringify(files));
+      this.db.exec('COMMIT');
+    } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    await this.recover();
+    return result;
+  }
+
+  ingestDocument(input: c.IngestDocumentInput): Promise<c.IngestDocumentResult> {
+    return this.invoke(input, c.ingestDocumentInputSchema, c.ingestDocumentResultSchema, 'write', async value => {
+      const company = value.subject.id, principal = value.auth.principal_id;
+      if (/[\\/]/.test(value.file.filename)) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Filename must be a base name');
+      try { await resolveDataPath(this.root, value.file.filename); } catch { throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Unsafe filename'); }
+      if (sha256(value.file.content) !== value.file.sha256) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'File SHA256 mismatch');
+      const payload = { subject: value.subject, actor: { principal_id: principal, actor_type: value.auth.actor_type }, file: { filename: value.file.filename, sha256: value.file.sha256 }, metadata: value.metadata };
+      const previous = await this.replay(company, principal, value.operation_id, 'document', payload);
+      if (previous) return { ...z.object({}).passthrough().parse(previous), request_id: value.request_id };
+      const duplicates = this.db.prepare('SELECT document_id FROM documents WHERE company_id=? AND file_sha256=?').all(company, value.file.sha256);
+      if (duplicates.length > 1) throw new Error('Ambiguous legacy duplicate documents; explicit reconciliation required');
+      if (duplicates.length) {
+        const checked = await this.verifyDocument(company, c.idSchema.parse(duplicates[0]!.document_id));
+        if (canonical(value.metadata) !== canonical({ document_type: checked.doc.document_type, published_at: checked.doc.published_at, report_period: checked.doc.report_period })) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Same file has conflicting business metadata');
+        const status = checked.doc.parse_status;
+        const receipt = c.ingestDocumentResultSchema.parse({ request_id: value.request_id, status: status === 'completed' ? 'OK' : 'PARTIAL', data: { document_id: checked.doc.document_id, chunk_ids: checked.chunks.map(chunk => chunk.chunk_id), parse_status: status, parse_error: checked.doc.parse_error, reused: true }, ...(status === 'completed' ? {} : { error: { code: 'SOURCE_UNAVAILABLE', message: checked.doc.parse_error ?? 'Existing source still awaiting parser', retryable: false } }) });
+        return this.commit(company, principal, value.operation_id, 'document', payload, receipt, [], () => {});
+      }
+      const documentId = id('doc'), now = new Date().toISOString();
+      const extension = /\.(md|txt)$/i.exec(value.file.filename)?.[1]?.toLowerCase();
+      let text: string | null = null, parseError: string | null = null;
+      if (extension) {
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(value.file.content); if (!text.trim()) throw new Error('empty'); }
+        catch { text = null; parseError = 'Text must be nonempty valid UTF-8'; }
+      }
+      const status = text !== null ? 'completed' : parseError ? 'failed' : 'pending';
+      const points = text === null ? [] : Array.from(text);
+      const chunks: { id: string; content: string }[] = [];
+      for (let i = 0; i < points.length; i += 1600) chunks.push({ id: id('chk'), content: points.slice(i, i + 1600).join('') });
+      const original = `companies/${company}/documents/originals/${documentId}.bin`;
+      const parsed = text === null ? null : `companies/${company}/documents/parsed/${documentId}.md`;
+      const files = [sourceFile(original, value.file.content)];
+      if (parsed && text !== null) files.push(sourceFile(parsed, text));
+      const data = { document_id: documentId, chunk_ids: chunks.map(chunk => chunk.id), parse_status: status, parse_error: parseError, reused: false };
+      const receipt = c.ingestDocumentResultSchema.parse({ request_id: value.request_id, status: status === 'completed' ? 'OK' : 'PARTIAL', data, ...(status === 'completed' ? {} : { error: { code: 'SOURCE_UNAVAILABLE', message: parseError ?? 'Binary parser not configured; original preserved', retryable: false } }) });
+      return this.commit(company, principal, value.operation_id, 'document', payload, receipt, files, () => {
+        this.db.prepare('INSERT INTO documents(document_id,company_id,filename,document_type,published_at,report_period,original_path,parsed_path,file_sha256,parse_status,parse_error,parser_version,uploaded_at,parsed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .run(documentId, company, value.file.filename, value.metadata.document_type, value.metadata.published_at, value.metadata.report_period, original, parsed, value.file.sha256, status, parseError, extension ? 'utf8-codepoints-1600-v1' : null, now, text === null ? null : now);
+        chunks.forEach((chunk, index) => this.db.prepare('INSERT INTO document_chunks(chunk_id,document_id,chunk_index,content,chunk_hash) VALUES(?,?,?,?,?)').run(chunk.id, documentId, index, chunk.content, sha256(chunk.content)));
+        this.db.prepare('UPDATE documents SET chunk_manifest_json=? WHERE document_id=?').run(JSON.stringify(chunks.map((chunk,index) => ({ id: chunk.id, index, hash: sha256(chunk.content) }))), documentId);
+      });
+    });
+  }
+
+  private async readContext(row: { file_path: string; content_hash: string }): Promise<ContextFile> {
+    const bytes = await readVerified(this.root, row.file_path, row.content_hash);
+    const text = bytes.toString('utf8');
+    const match = /^---\n([\s\S]*?)\n---\n$/.exec(text);
+    if (!match) throw new Error('Invalid Context file');
+    const yaml = parseDocument(match[1]!, { schema: 'core', uniqueKeys: true });
+    if (yaml.errors.length || yaml.warnings.length) throw new Error('Invalid Context YAML');
+    return contextFile.parse(yaml.toJS({ maxAliasCount: 0 }));
+  }
+
+  private async checkedContext(row: object, company: string, contextId: string): Promise<ContextFile> {
+    const metadata = z.object({ file_path: z.string(), content_hash: c.hashSchema }).parse(row);
+    if (metadata.file_path !== `companies/${company}/contexts/${contextId}.md`) throw new Error('Noncanonical Context path');
+    const context = await this.readContext(metadata);
+    if (context.context_id !== contextId || context.company_id !== company) throw new Error('Context identity mismatch');
+    return context;
+  }
+
+  private async verifyFileOwnership(company: string, files: SourceFile[]): Promise<void> {
+    for (const file of files) {
+      await resolveDataPath(this.root, file.path);
+      const contexts = this.db.prepare('SELECT context_id,content_hash FROM contexts WHERE company_id=? AND file_path=?').all(company, file.path);
+      const documents = this.db.prepare('SELECT document_id,original_path,parsed_path,file_sha256 FROM documents WHERE company_id=? AND (original_path=? OR parsed_path=?)').all(company, file.path, file.path);
+      if (contexts.length + documents.length !== 1) throw new Error('Source file must have exactly one owner');
+      if (contexts.length) {
+        const row = contexts[0]!;
+        if (file.path !== `companies/${company}/contexts/${c.idSchema.parse(row.context_id)}.md` || row.content_hash !== file.hash) throw new Error('Context manifest ownership mismatch');
+      } else {
+        const row = documents[0]!, docId = c.idSchema.parse(row.document_id);
+        const original = file.path === `companies/${company}/documents/originals/${docId}.bin`;
+        const parsed = file.path === `companies/${company}/documents/parsed/${docId}.md`;
+        if ((!original && !parsed) || (original && row.file_sha256 !== file.hash)) throw new Error('Document manifest ownership mismatch');
+      }
+    }
+  }
+
+  private async verifyDocument(company: string, documentId: string) {
+    const doc = z.object({ document_id: c.idSchema, company_id: c.idSchema, document_type: c.ingestDocumentInputSchema.shape.metadata.shape.document_type, published_at: c.utcSchema.nullable(), report_period: c.reportPeriodSchema.nullable(), original_path: z.string(), parsed_path: z.string().nullable(), file_sha256: c.hashSchema, parse_status: z.enum(['completed','pending','failed']), parse_error: z.string().nullable(), uploaded_at: c.utcSchema, parsed_at: c.utcSchema.nullable(), parser_version: z.string().nullable(), chunk_manifest_json: z.string().nullable() }).parse(this.db.prepare('SELECT * FROM documents WHERE company_id=? AND document_id=?').get(company, documentId));
+    if (doc.original_path !== `companies/${company}/documents/originals/${documentId}.bin` || (doc.parsed_path !== null && doc.parsed_path !== `companies/${company}/documents/parsed/${documentId}.md`)) throw new Error('Noncanonical document path');
+    const original = await readVerified(this.root, doc.original_path, doc.file_sha256);
+    const chunks = z.array(z.object({ chunk_id: c.idSchema, chunk_index: z.number().int().nonnegative(), content: z.string(), chunk_hash: c.hashSchema.nullable(), page_start: z.number().nullable(), section: z.string().nullable() })).parse(this.db.prepare('SELECT * FROM document_chunks WHERE document_id=? ORDER BY chunk_index').all(documentId));
+    const originalReceipt = this.db.prepare("SELECT result_json FROM source_operations WHERE company_id=? AND kind='document' AND json_extract(result_json,'$.data.document_id')=? ORDER BY rowid LIMIT 1").get(company, documentId);
+    if (!originalReceipt) throw new Error('Document lacks original identity receipt');
+    const receipt = c.ingestDocumentResultSchema.parse(JSON.parse(z.string().parse(originalReceipt.result_json)));
+    if (receipt.status !== 'OK' && receipt.status !== 'PARTIAL') throw new Error('Invalid document receipt');
+    if (receipt.data.parse_status !== doc.parse_status || receipt.data.parse_error !== doc.parse_error) throw new Error('Document parsing state differs from original receipt');
+    if (canonical(receipt.data.chunk_ids) !== canonical(chunks.map(chunk => chunk.chunk_id))) throw new Error('Chunk ID/order differs from original receipt');
+    let texts: string[] = [];
+    if (doc.parse_status === 'completed') {
+      if (!doc.parsed_path || !doc.parsed_at || doc.parser_version !== 'utf8-codepoints-1600-v1' || doc.parse_error !== null) throw new Error('Unverifiable parser state');
+      const text = new TextDecoder('utf-8', { fatal: true }).decode(original);
+      if (!text.trim()) throw new Error('Invalid parsed text');
+      await readVerified(this.root, doc.parsed_path, sha256(text));
+      const points = Array.from(text);
+      for (let i = 0; i < points.length; i += 1600) texts.push(points.slice(i, i + 1600).join(''));
+    } else if (doc.parsed_path !== null || doc.parsed_at !== null || chunks.length || (doc.parse_status === 'failed') !== (doc.parse_error !== null)) throw new Error('Unparsed source has inconsistent state');
+    if (texts.length !== chunks.length) throw new Error('Chunk count differs from original text');
+    const manifest = chunks.map((chunk,index) => {
+      const hash = sha256(texts[index]!);
+      if (chunk.chunk_index !== index || chunk.content !== texts[index] || (chunk.chunk_hash !== null && chunk.chunk_hash !== hash)) throw new Error('Chunk identity/content/hash mismatch');
+      return { id: chunk.chunk_id, index, hash };
+    });
+    if (doc.chunk_manifest_json !== null && canonical(JSON.parse(doc.chunk_manifest_json)) !== canonical(manifest)) throw new Error('Chunk manifest mismatch');
+    // Legacy rows: establish baseline only after original bytes, parser, IDs and order all verify.
+    if (doc.chunk_manifest_json === null || chunks.some(chunk => chunk.chunk_hash === null)) {
+      this.db.exec('BEGIN IMMEDIATE');
+      try {
+        manifest.forEach(chunk => this.db.prepare('UPDATE document_chunks SET chunk_hash=? WHERE chunk_id=?').run(chunk.hash, chunk.id));
+        this.db.prepare('UPDATE documents SET chunk_manifest_json=? WHERE document_id=?').run(JSON.stringify(manifest), documentId);
+        this.db.exec('COMMIT');
+      } catch (error) { this.db.exec('ROLLBACK'); throw error; }
+    }
+    return { doc, chunks };
+  }
+
+  appendContext(input: c.AppendContextInput): Promise<c.AppendContextResult> {
+    return this.invoke(input, c.appendContextInputSchema, c.appendContextResultSchema, 'write', async value => {
+      const company = value.subject.id, principal = value.auth.principal_id;
+      const payload = { subject: value.subject, actor: { principal_id: principal, actor_type: value.auth.actor_type }, session_id: value.session_id, context_id: value.context_id, source_type: value.source_type, messages: value.messages };
+      const previous = await this.replay(company, principal, value.operation_id, 'context', payload);
+      if (previous) return { ...z.object({}).passthrough().parse(previous), request_id: value.request_id };
+      if (new Set(value.messages.map(message => message.message_id)).size !== value.messages.length) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Duplicate message IDs');
+      const now = new Date().toISOString(), contextId = value.context_id ?? id('ctx');
+      const aliases = this.db.prepare('SELECT context_id FROM contexts WHERE lower(context_id)=lower(?) AND context_id<>?').all(contextId, contextId);
+      if (aliases.length) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Context ID has a case-insensitive alias');
+      const row = this.db.prepare('SELECT * FROM contexts WHERE context_id=?').get(contextId);
+      let stored: ContextFile = { context_id: contextId, company_id: company, session_id: value.session_id, source_type: value.source_type, messages: [] };
+      if (row) {
+        if (row.company_id !== company) throw failure('FORBIDDEN', 'FORBIDDEN', 'Context belongs to another company');
+        stored = await this.checkedContext(row, company, contextId);
+        if (stored.context_id !== contextId || stored.company_id !== company) throw new Error('Context identity mismatch');
+        if (stored.session_id !== value.session_id || stored.source_type !== value.source_type) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Context session/source binding mismatch');
+      }
+      let added = 0;
+      for (const message of value.messages) {
+        for (const ref of message.source_refs) if ((await this.source(company, ref, null)).status !== 'FOUND') throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Message evidence source unavailable');
+        const old = stored.messages.find(existing => existing.message_id === message.message_id);
+        if (old) {
+          const { available_at: _, ...original } = old;
+          if (canonical(original) !== canonical(message)) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Message ID already has different content');
+        } else { stored.messages.push({ ...message, available_at: now }); added++; }
+      }
+      const path = `companies/${company}/contexts/${contextId}.md`;
+      const text = `---\n${stringify(stored, { schema: 'core', aliasDuplicateObjects: false, lineWidth: 0 })}---\n`;
+      const receipt = c.appendContextResultSchema.parse({ request_id: value.request_id, status: 'OK', data: { context_id: contextId, message_ids: value.messages.map(message => message.message_id), reused: added === 0 } });
+      return this.commit(company, principal, value.operation_id, 'context', payload, receipt, added ? [sourceFile(path, text)] : [], () => {
+        if (!row) this.db.prepare('INSERT INTO contexts VALUES(?,?,?,?,?,?,?,?)').run(contextId, company, value.session_id, value.source_type, path, now, now, sha256(text));
+        else if (added) this.db.prepare('UPDATE contexts SET content_hash=?,updated_at=? WHERE context_id=?').run(sha256(text), now, contextId);
+      });
+    });
+  }
+
+  private async source(company: string, ref: c.SourceRef, asOf: string | null): Promise<z.infer<typeof c.sourceResolutionSchema>> {
+    const missing = (reason: string) => ({ status: 'MISSING' as const, ref, reason });
+    const unavailable = () => ({ status: 'UNAVAILABLE_AS_OF' as const, ref, reason: 'Source was not available at the requested system time' });
+    if (ref.type === 'document_chunk') {
+      const raw = this.db.prepare('SELECT * FROM documents WHERE document_id=?').get(ref.document_id);
+      if (!raw) return missing('Document not registered');
+      if (raw.company_id !== company) throw failure('FORBIDDEN', 'FORBIDDEN', 'Source outside selected company');
+      const docTime = z.object({ uploaded_at: c.utcSchema, parsed_at: c.utcSchema.nullable() }).parse(raw);
+      if (asOf && (docTime.uploaded_at > asOf || (docTime.parsed_at && docTime.parsed_at > asOf))) return unavailable();
+      const { doc, chunks } = await this.verifyDocument(company, ref.document_id);
+      const chunk = chunks.find(chunk => chunk.chunk_id === ref.chunk_id);
+      if (!chunk) return missing('Chunk not registered under document');
+      if (!doc.parsed_path || !doc.parsed_at) throw new Error('Chunk belongs to unparsed document');
+      return { status: 'FOUND', evidence: c.sourceEvidenceSchema.parse({ ref, company_id: company, available_at: doc.parsed_at, text: chunk.content, relative_path: doc.parsed_path, page: chunk.page_start ?? null, section: chunk.section ?? null }) };
+    }
+    const row = this.db.prepare('SELECT * FROM contexts WHERE context_id=?').get(ref.context_id);
+    if (!row) return missing('Context not registered');
+    if (row.company_id !== company) throw failure('FORBIDDEN', 'FORBIDDEN', 'Source outside selected company');
+    if (asOf && c.utcSchema.parse(row.created_at) > asOf) return unavailable();
+    const context = await this.checkedContext(row, company, ref.context_id);
+    if (context.context_id !== ref.context_id || context.company_id !== company) throw new Error('Context identity mismatch');
+    const message = context.messages.find(message => message.message_id === ref.message_id);
+    if (!message) return missing('Message not registered');
+    if (asOf && message.available_at > asOf) return unavailable();
+    return { status: 'FOUND', evidence: { ref, company_id: company, available_at: message.available_at, text: message.body, relative_path: z.string().parse(row.file_path), page: null, section: `message:${message.message_id}` } };
+  }
+
+  resolveSources(input: c.ResolveSourcesInput): Promise<c.ResolveSourcesResult> {
+    return this.invoke(input, c.resolveSourcesInputSchema, c.resolveSourcesResultSchema, 'read', async value => {
+      const sources = [];
+      for (const ref of value.source_refs) sources.push(await this.source(value.subject.id, ref, value.as_of));
+      const found = sources.filter(source => source.status === 'FOUND').length;
+      if (!found) throw failure('NO_MATCH', 'NO_MATCH', 'No source available in this scope and time');
+      return { request_id: value.request_id, status: found === sources.length ? 'OK' : 'PARTIAL', data: { sources }, ...(found === sources.length ? {} : { error: { code: 'SOURCE_UNAVAILABLE', message: 'Some references unavailable', retryable: false } }) };
+    });
+  }
+}
