@@ -8,7 +8,9 @@
 
 ## 开发状态
 
-当前分支为前端演示与公共契约骨架，尚未接入正式记忆库。现有运行时 Schema 和测试仍使用 V1.2 字段，前端案例仍为旧版画像主题；本次仅同步需求及文档，尚未完成 V1.3 代码迁移。Storage 草稿保存在 `storage-wip-before-demo-ui` Git stash，后续恢复时也须按新基线检查。不要将测试 mock 用作正式运行时数据或检索结果。
+当前提供 V1.3 公共契约草案 `1.3.0-draft.1`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。没有实现正式 Extraction/Update/Storage/Retrieval 业务。前端仍使用旧版画像虚构案例，未接入正式记忆库。
+
+跟踪/风险状态和第四类字典等仍待双方确认，默认策略不启用；接口/快照工程方案也未最终冻结。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
 
 变更、待确认事项与适配顺序见 [`docs/requirements/V1.3-sync.md`](./docs/requirements/V1.3-sync.md)。V1.3 改为连续场景 Demo 和功能核验，不要求独立量化 Benchmark；页面展示目标继续保留。
 
@@ -24,7 +26,10 @@
 pnpm install
 pnpm typecheck
 pnpm test
+pnpm build
 ```
+
+`pnpm-workspace.yaml` 为当前单包项目固定 hoisted 安装布局，以避免本机 pnpm 默认链接布局与已安装依赖不一致，便于 Windows 和 CI 使用相同命令。新增 `@testing-library/react`、`@testing-library/user-event`、`jsdom` 为开发依赖：挂载真实 React 组件并验证过滤、历史和导出交互，不用于正式模块。
 
 SQLite 驱动、模型推理运行时与中文分词器将在实际运行环境验证后单独确定。Embedding、LLM 与可选 reranker 必须通过 provider 边界接入。
 
@@ -39,6 +44,8 @@ node .\node_modules\vite\bin\vite.js --host 127.0.0.1 --port 5173 --strictPort
 访问 <http://127.0.0.1:5173/>。页面使用明确标记的虚构案例，当前检索为前端交互演示。
 
 四个页面覆盖企业画像、记忆检索、更新对比和来源档案。支持主题/核验条件筛选、历史正文切换、证据锚点回溯、Markdown 画像导出和本地文本预览。完整讲解步骤见 [`docs/demo-walkthrough.md`](./docs/demo-walkthrough.md)。
+
+检索页的快捷问题保留已有主题和核验过滤；画像页快捷入口明确发起全局搜索并清除旧过滤。组件测试已验证 Markdown 文件名/实际内容、旧版本正文/证据及来源高亮定位；本次未用原生浏览器验证下载落盘或正式存储模块。
 
 Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访问。此时应在本机 PowerShell 启动，或由 Codex 在经批准的主机环境中启动服务。端口占用时先检查对应进程，不关闭未知进程。
 

@@ -7,9 +7,9 @@
 - 当前实现 Company。User 仅预留 Subject 类型和目录；请求须返回 `UNSUPPORTED_SUBJECT`，不得写入企业记忆。
 - 需求文件中标为建议、可配置或需实测的工程选项不能描述成已验证的性能承诺。
 - 前五类为正式 Memory；第六类 `company_synthesis` 为按需生成的派生分析，必须引用来源 Memory ID/version，不写入 `memories`/`memory_events`，不自动新增风险或修改状态。`profile.md` 是前五类正式记忆的结构化总览，不是综合观察。
-- 提取直接生成主题级 Markdown 候选，不输出原子事实、`claims` 或逐条 `evidence_quote`。`memory_category`、分类内 `topic_key` 与 `memory_type` 分别校验；模型不得任意组合。
+- 提取直接生成主题级 Markdown 候选，不输出原子事实、`claims` 或逐条 `evidence_quote`。`memory_category`、分类内 `topic_key` 与 `memory_type` 联合校验；模型不得任意组合。
 - 第四类 7 个子主题是候选字典；`tracking_status` 是否启用及枚举、独立 `risk` 对象拆分、风险状态候选值和共享接口需保留待确认标记，不擅自固定 DDL 或扩展业务表。
-- 当前 `src/domain` 运行时 Schema、前端案例及 Storage stash 仍基于 V1.2；文档同步不代表代码迁移完成。迁移前阅读 `docs/requirements/V1.3-sync.md`。
+- 当前 `src/domain` 提供 `1.3.0-draft.1` 契约与 13 个接口声明，未实现正式模块，未最终冻结。默认 `pendingPolicy` 禁用未批准的第四类字典/状态；工厂策略必须由可信程序依据已批准决议提供，不能采信客户端/模型。先阅读 `docs/architecture/V1.3-contract-decisions.md`。前端案例和 Storage stash 仍基于旧版；本次不得恢复、删除或覆盖 stash。
 
 ## 模块归属
 
