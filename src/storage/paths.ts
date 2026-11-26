@@ -1,4 +1,4 @@
-import { lstat } from 'node:fs/promises';
+import { lstat, readdir } from 'node:fs/promises';
 import { isAbsolute, join, parse, resolve } from 'node:path';
 import { idSchema, relativePathSchema } from '../domain/contracts.js';
 
@@ -24,6 +24,18 @@ export async function resolveDataPath(root: string, relative: string): Promise<s
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') break;
       throw error;
     }
+  }
+  // Portable Windows-equivalent identity checks, even on a case-sensitive host.
+  current = absolute;
+  for (const part of parts) {
+    try {
+      const aliases = (await readdir(current)).filter(name => name.toLowerCase() === part.toLowerCase());
+      if (aliases.some(name => name !== part)) throw new Error('Case-insensitive storage path collision');
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') break;
+      throw error;
+    }
+    current = join(current, part);
   }
   return target;
 }

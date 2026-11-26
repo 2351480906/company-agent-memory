@@ -55,7 +55,7 @@
 | 5 | src/storage/indexes.ts、embeddings.ts | 双 FTS、当前向量/input_hash、rebuildIndexes、一致性校验；已发布而索引未好返回 PARTIAL/indexes_pending，未知发布恢复原操作，不重复 ADD |
 | 6 | tests/integration/storage.test.ts 与文档 | 两企业隔离、历史截止时间、旧来源、并发版本竞争、文件/DB 中途失败重启恢复、状态证据边界；真实落盘与查询计划记录 |
 
-SQLite 实现首选候选为当前 Node 环境内置 node:sqlite，先验证能力与运行时兼容；若无法满足，再说明理由选择驱动。此为工程评估方向，尚未选定依赖或声明兼容测试通过。文档解析器和 Embedding 采用真实 provider，未配置时明确失败/部分完成，不用测试 mock 替代运行能力。
+SQLite 已采用 Node24 内置 node:sqlite，本机已验证真实 FK/JSON/FTS5、事务迁移与代表性索引查询。文档解析器和 Embedding 采用真实 provider，未配置时明确失败/部分完成，不用测试 mock 替代运行能力。
 
 写入协议须先做结构、来源、授权、预期版本及状态校验，持久化可恢复的操作意图，安全临时文件/替换，与 SQLite 正式版本记录协调。正式发布定义沿用 D13；索引允许恢复，不允许权威文件/版本未知却返回成功。单机写入并发策略、崩溃点和恢复日志具体结构需在阶段 4 详细计划中锁定。
 
@@ -65,10 +65,21 @@ Snapshot.content_hash 是对应正式 Markdown 原始 UTF-8 字节的 SHA-256，
 
 ## 本次交付与下一步
 
-初次方案只归档参考资料。现阶段已新增安全 Markdown/路径基础、node:sqlite 初始化及 001 迁移，yaml 依赖，未实现正式业务端口；Storage stash 保持原样。
+已实现安全 Markdown/路径基础、node:sqlite 初始化与版本化迁移、yaml 依赖及 SourceStorage 三个真实来源端口；Storage stash 保持原样。
 
-方案经独立可实施性检查，补充了启动恢复读取门禁与原始文件哈希边界；实际落盘、SQLite 和恢复测试仍待实施。
+方案经独立可实施性检查，补充了启动恢复读取门禁与原始文件哈希边界；来源端口实际落盘、SQLite 与来源写入恢复已有回归测试；正式 Memory Writer/恢复尚未实现。
 
-确认记录：2026-11-26（Asia/Shanghai），项目维护者本会话原话“确认方案A”。实施计划见 docs/superpowers/plans/2026-11-26-storage-foundations.md。下一步实现阶段 3 来源与文档/上下文端口，再进入正式 Writer/恢复闭环。公共契约未改变。
+确认记录：2026-11-26（Asia/Shanghai），项目维护者本会话原话“确认方案A”。实施计划见 docs/superpowers/plans/2026-11-26-storage-foundations.md。阶段 3 已实现，当前优先完成 PR #2 独立复审；通过后再进入正式 Writer/恢复闭环。公共契约未改变。
 
-阶段3实际状态：SourceStorage 三端口、002_source_operations 工程日志、UTF-8真实解析、Context追加/历史时点与哈希回溯已实现。Provider/完整多进程锁未实现。计划及限制见 docs/superpowers/plans/2026-11-26-storage-sources.md；下一步先推送本阶段可审阅代码，再推进 Memory Writer/恢复闭环。
+阶段3实际状态：SourceStorage 三端口、002_source_operations 工程日志、UTF-8真实解析、Context追加/历史时点与哈希回溯已实现。Provider/完整多进程锁未实现。计划及限制见 docs/superpowers/plans/2026-11-26-storage-sources.md；本阶段已推送 PR #2，整改后暂停等待复审，不自动推进 Writer。
+
+
+## PR #2 限定整改
+
+文档去重按 company_id+原件SHA复用 ID/全部 Chunk；不同操作仍独立记回执，同 bytes 不同 filename 保留首个登记；业务元数据冲突拒绝，解析状态/来源可用时间不静默更新。旧库多份同 hash 来源不自动合并。跨公司独立。
+
+大小写路径采用全平台冲突拒绝（不转换业务 ID），写入前校验目标规范路径和对象归属，无属主文件拒绝覆盖。回执重放/去重均验证已发布来源，当前 Context 内核对原消息，不覆盖后续追加。
+
+迁移003新增 chunk_hash/分块manifest，原件重解析、原操作回执、ID/序号/content/hash 相互验证后才补齐旧数据；001/002 不变，无法证明的旧库状态隔离报错。详见 README 审阅整改规则。本轮未引入正式 Writer/FTS/Embedding 功能。
+
+后续阶段4/5必须建立 Markdown 全文件哈希权威与 FTS/Embedding 的已发布版本绑定，检查 memory_id/version/hash 及模型/分词版本；失配降级/重建，历史回溯不得以当前索引冒充旧版。数据库结构在该阶段以新迁移确定。
