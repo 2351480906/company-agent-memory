@@ -64,3 +64,17 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 正式版本与全部默认导出已统一使用 formalPolicy；pendingPolicy 仅显式保留。Read 资料兜底走独立 Agent/resolveSources 路径，不冒充旧 Memory。确认引用及冻结范围见决议文档。冻结不实现四个正式模块，不变更需求原文、main 或 Storage stash；PR #1 仍待维护者决定合并。
 
 冻结验证（2026-11-26）：pnpm install --frozen-lockfile、pnpm typecheck、pnpm test（6 文件、86 项）、pnpm build 均成功；其中新增 20 项正式策略默认入口测试，另有全 41 主题类别映射测试。此结果不是正式模块集成或 T01–T21 验收。
+
+### Storage 阶段 1–2（方案 A）
+
+已实现内部安全 Markdown/YAML 编解码、确定性 Memory 路径与符号链接边界检查、SQLite 初始化和事务迁移。运行时采用 Node 24 内置 node:sqlite（本机 24.22.3 / SQLite 3.54.1 已验证 FK、JSON 和 FTS5）；新增 yaml 2 直接依赖用于 core schema、重复键/标签/别名限制与序列化，避免使用 gray-matter 默认引擎处理权威元数据。
+
+数据库包括六张业务表、两张当前向量表、双 FTS5 及 schema_migrations 工程表。迁移默认读取仓库 migrations 目录；打包部署需连同该目录分发。按版本记录 SQL 校验和，换行统一为 LF，已执行迁移不可修改。未知旧库/未知版本拒绝自动接管，需要备份及单独迁移方案。
+
+基础 API 位于 src/storage，仅内部使用，不代表已实现六个 Storage 端口。尚无正式文件 Writer、权限/真实来源查询、幂等日志、启动恢复门禁或自动索引同步。临时数据库直接 SQL 的测试只是结构验证，完整 snapshot/来源/时间语义仍须未来 Writer 经过 domain 及实际查询校验。
+
+路径检查假设 data 根目录由可信进程独占管理，拒绝已有符号链接/junction，不能防御本机恶意进程并发替换路径；后续 Writer 必须结合锁与原子写入，不能把本组件单独视为完整安全落盘协议。
+
+方案与采纳差异见 [Storage 实施方案](./docs/architecture/storage-implementation-design.md)。
+
+本轮实际验证：pnpm install --frozen-lockfile、pnpm typecheck、pnpm test（9 文件、101 项，其中 15 项 Storage）、pnpm build 通过。独立复核未发现严重或重要问题；不表示 Writer/恢复或 T01–T21 已通过。

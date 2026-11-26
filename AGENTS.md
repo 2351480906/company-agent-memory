@@ -57,11 +57,16 @@
 - 各端口成功/部分/失败与 data 内容联合校验。Retrieval NO_MATCH 保留诊断；ERROR/PARTIAL 不授权 ADD。commit PARTIAL 仅为已发布但索引待恢复；不确定发布须保留同 operation_id 恢复，禁止重复 ADD。SKIP 重放无版本/事件。
 - [Sn] 对应该版本 source_refs[n-1]；重排/去重同步重写正文，保留不可变历史。结构验证不等于来源真实性/权限验证。
 - 全部端口的可信入口先验证最小请求头，识别 User 后返回 UNSUPPORTED_SUBJECT，再授权 FORBIDDEN，再完整 Schema 验证 INVALID_INPUT；不得把这三种状态混淆。
-- 本轮仅契约/文档/回归测试，不实现四个正式模块、数据库迁移或恢复 Storage stash。
+- PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 启动；Extraction/Update/Retrieval 仍只保留接口，Storage stash 不得恢复或改写。
 
 - Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位/Agent 编排尚未实现。
 
 ## Storage V2.1 参考方案
 
-- 同事原稿见 `docs/references/存储架构_V2.1.md`，对齐方案见 `docs/architecture/storage-implementation-design.md`。原稿是参考资料，不能覆盖已冻结 1.3.0；S01–S09 处置尚待确认。
-- 尤其不得未经确认改名 tracking_item、删除 unknown/operation_id、改变事件 action/subtype，或按双向关联无版本更新规则直接修改 SQLite/权威文件。方案确认后再实施相关业务。
+- 同事原稿见 `docs/references/存储架构_V2.1.md`，对齐方案见 `docs/architecture/storage-implementation-design.md`。原稿是参考资料，不能覆盖已冻结 1.3.0；维护者已确认方案 A，S01–S09 按保持冻结接口处理。
+- 尤其不得未经确认改名 tracking_item、删除 unknown/operation_id、改变事件 action/subtype，或按双向关联无版本更新规则直接修改 SQLite/权威文件。按已确认方案 A 实施，公共变更仍须另行确认。
+
+## Storage 基础实现状态
+
+- 已有内部 Markdown codec、路径校验、Node 24 node:sqlite 初始化/迁移；六业务表、两向量表、双 FTS5 和 schema_migrations 工程表。yaml 为安全 Frontmatter codec 直接依赖。
+- 尚未实现 MemoryStorage 六端口、Writer/来源真实校验、恢复读取门禁和索引同步。禁止将 openStorageDatabase 当作已完成启动恢复的服务入口，禁止通过基础 DB handle 绕开未来正式 Writer。

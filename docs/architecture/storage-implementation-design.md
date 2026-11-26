@@ -1,6 +1,6 @@
 # Storage 实施方案：V2.1 参考对齐
 
-日期：2026-11-26。状态：兼容设计已纳入；冲突处理方案待维护者确认，未实现业务代码。
+日期：2026-11-26。状态：维护者已确认方案 A；阶段 1–2 基础组件已实现，尚无正式 Storage 端口。
 
 ## 依据与优先级
 
@@ -42,7 +42,7 @@
 | S08 | Context session_id 可空，新增 work_item_id/work_record/other；扩充 document_type | 公开 appendContext 目前 session_id 必填、三来源类型、无 work_item_id；ingestDocument 类型字典也未含全部新增值 | 保留当前输入契约，不伪造 session_id；有真实非对话工作记录需求时集中评审接口版本扩展 |
 | S09 | report_periods 按时间排序 | 冻结 Schema 只规定合法编码和去重，混合年度/季度同起点排序未定义 | 暂保留提案数组顺序；只做校验，不在持久化时静默排序改变规范 payload/正文 |
 
-S01–S09 是待确认的差异处置建议，不是已批准的新业务规则。尤其 S05 的双向、无版本更新不能仅凭“结构元数据”豁免 Markdown 权威和历史一致性要求。
+维护者已确认采用方案 A，S01–S09 按保持冻结契约处理；B 及 V2.1 冲突规则未启用。尤其 S05 的双向、无版本更新不能仅凭“结构元数据”豁免 Markdown 权威和历史一致性要求。
 
 ## 拟定工程分解与开发顺序
 
@@ -65,8 +65,8 @@ Snapshot.content_hash 是对应正式 Markdown 原始 UTF-8 字节的 SHA-256，
 
 ## 本次交付与下一步
 
-本次只更新参考归档与对齐方案，未新增业务 Schema/迁移/依赖，不把规划当作测试通过。现有 feature/storage 从 develop 快进，不含业务提交，Storage stash 保持原样。
+初次方案只归档参考资料。现阶段已新增安全 Markdown/路径基础、node:sqlite 初始化及 001 迁移，yaml 依赖，未实现正式业务端口；Storage stash 保持原样。
 
 方案经独立可实施性检查，补充了启动恢复读取门禁与原始文件哈希边界；实际落盘、SQLite 和恢复测试仍待实施。
 
-下一步请确认采用 A（冻结接口优先，按 S01–S09 处理）或指出要采纳的 V2.1 差异。确认后先为阶段 1–2 编写具体测试与实现计划，再开始 Markdown/SQLite 实现；其余模块接口保持稳定。
+确认记录：2026-11-26（Asia/Shanghai），项目维护者本会话原话“确认方案A”。实施计划见 docs/superpowers/plans/2026-11-26-storage-foundations.md。下一步实现阶段 3 来源与文档/上下文端口，再进入正式 Writer/恢复闭环。公共契约未改变。
