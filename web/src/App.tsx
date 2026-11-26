@@ -1,0 +1,134 @@
+import { useEffect, useRef, useState } from 'react';
+import { coreTopics, memories, searchDemo, sourceFor, sources, topics, type Memory, type Source } from './demo-data.js';
+
+const pages = ['企业画像', '记忆检索', '更新对比', '来源档案'] as const;
+type Page = typeof pages[number];
+const changes = memories.filter((memory) => memory.versions.length > 1);
+const anchors = new Set(memories.flatMap((memory) => memory.versions[0]!.sourceIds));
+const coveredCore = coreTopics.filter((topic) => memories.some((memory) => memory.topic === topic)).length;
+const coverage = Math.round(coveredCore / coreTopics.length * 100);
+
+function MemoryCard({ memory, onOpen }: { memory: Memory; onOpen: () => void }) {
+  const current = memory.versions[0]!;
+  return <button className="memory-result" onClick={onOpen}>
+    <div className="result-heading"><span className="topic-pill">{memory.topic}</span><span className={`status-pill ${memory.status === '待复核' ? 'review' : ''}`}>{memory.status}</span></div>
+    <h3>{memory.title}</h3><p>{current.body}</p>
+    <div className="result-footer"><span>{memory.id} / v{current.version}</span><span>{memory.period}</span><span>{current.sourceIds.length} 处证据 <b>↗</b></span></div>
+  </button>;
+}
+
+function App() {
+  const [page, setPage] = useState<Page>('企业画像');
+  const [topic, setTopic] = useState('全部主题');
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const [hasSearched, setHasSearched] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [selected, setSelected] = useState<Memory | null>(null);
+  const [versionIndex, setVersionIndex] = useState(0);
+  const [activeChangeId, setActiveChangeId] = useState(changes[0]!.id);
+  const [sourceId, setSourceId] = useState(sources[0]!.id);
+  const [anchor, setAnchor] = useState<string | null>(null);
+  const [sourceQuery, setSourceQuery] = useState('');
+  const [preview, setPreview] = useState<{ name: string; text: string } | null>(null);
+  const [notice, setNotice] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const dialogRef = useRef<HTMLElement>(null);
+  const lastFocus = useRef<HTMLElement | null>(null);
+
+  const filtered = searchDemo(search, topic, verifiedOnly);
+  const change = changes.find((item) => item.id === activeChangeId)!;
+  const current = change.versions[0]!;
+  const previous = change.versions[1]!;
+  const activeSource = sources.find((item) => item.id === sourceId)!;
+  const visibleSources = sources.filter((source) => `${source.title}${source.kind}`.includes(sourceQuery));
+  const viewedVersion = selected?.versions[versionIndex];
+
+  useEffect(() => { window.scrollTo({ top: 0, behavior: 'instant' }); }, [page]);
+
+  const navigate = (target: Page) => { setPage(target); setNotice(''); };
+  const openMemory = (memory: Memory) => { setVersionIndex(0); setSelected(memory); };
+  const openSource = (source: Source, sourceAnchor: string | null = null) => {
+    setSourceId(source.id); setAnchor(sourceAnchor); setSourceQuery(''); setSelected(null); navigate('来源档案');
+  };
+  const runSearch = (value: string) => {
+    setQuery(value); setSearch(value.trim()); setHasSearched(true); navigate('记忆检索');
+  };
+  const runGlobalSearch = (value: string) => {
+    setTopic('全部主题'); setVerifiedOnly(false); runSearch(value);
+  };
+
+  useEffect(() => {
+    if (!selected) return;
+    lastFocus.current = document.activeElement as HTMLElement;
+    const priorOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    dialogRef.current?.focus();
+    return () => { document.body.style.overflow = priorOverflow; lastFocus.current?.focus(); };
+  }, [selected]);
+
+  const downloadProfile = () => {
+    const content = ['# 澜虎机器人 · 演示企业画像', '> 虚构案例。基于前端演示数据生成，不代表真实企业信息。',
+      ...topics.map((item) => {
+        const memory = memories.find((entry) => entry.topic === item);
+        return `## ${item}\n${memory ? `${memory.versions[0]!.body}\n\n${memory.id} / v${memory.versions[0]!.version} · ${memory.status}\n来源锚点：${memory.versions[0]!.sourceIds.join('、')}` : '暂无足够资料'}`;
+      }), '## 演示来源', ...sources.map((source) => `### ${source.id} · ${source.title}\n${source.sections.map((section) => `${section.anchor} · ${section.title}\n${section.text}`).join('\n\n')}`),
+    ].join('\n\n');
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
+    const link = document.createElement('a'); link.href = url; link.download = '澜虎机器人-演示企业画像.md'; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000); setNotice('演示画像已导出，包含记忆版本和来源锚点。');
+  };
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark">✳</div><div><b>Northstar</b><small>企业记忆系统</small></div></div>
+      <div className="workspace-label">WORKSPACE</div><div className="company-switch"><span className="company-avatar">澜</span><span><b>澜虎机器人</b><small>虚构企业 · 演示空间</small></span></div>
+      <div className="nav-caption">工作台</div><nav aria-label="工作台导航">{pages.map((item, i) => <button key={item} className={`nav-item ${page === item ? 'active' : ''}`} aria-current={page === item ? 'page' : undefined} aria-label={item} onClick={() => navigate(item)}><span className="nav-symbol" aria-hidden="true">{['▦', '⌕', '◷', '▤'][i]}</span><span className="nav-label">{item}</span>{item === '更新对比' && <i className="nav-count">{changes.length}</i>}</button>)}</nav>
+      <div className="sidebar-bottom"><div className="sidebar-note"><span>✧</span><b>让企业认知持续生长</b><small>记忆有来源，变化有脉络。</small></div><div className="user-row"><span className="user-avatar">研</span><span><b>企业研究员</b><small>本地演示工作台</small></span></div></div>
+    </aside>
+    <main className="main-area">
+      <header className="topbar"><div className="crumb">企业空间 <span>/</span><b>{page}</b></div><div className="top-actions"><span className="demo-badge"><i/>虚构案例</span><button className="top-icon" aria-label="打开更新对比" onClick={() => navigate('更新对比')}>◷</button><span className="top-avatar">研</span></div></header>
+      <div className="content-wrap">
+        <div className="demo-banner"><span>✧</span><div><b>交互演示</b><small>虚构资料与预设版本 · 本地关键词匹配，尚未接入模型与正式记忆库</small></div><button onClick={() => navigate('来源档案')}>查看演示资料 ↗</button></div>
+        <div className="page-heading"><div><div className="eyebrow">COMPANY INTELLIGENCE · 企业认知</div><h1>{page === '企业画像' ? '企业认知工作台' : page}</h1><p>{({ 企业画像: '从零散资料，到可复用、可追溯的企业认知。', 记忆检索: '围绕问题寻找主题记忆，保留来源、版本与信息缺口。', 更新对比: '每一次认知演进，都保留变化前后的完整脉络。', 来源档案: '沿着证据锚点，回到每条记忆的原始依据。' })[page]}</p></div><button className="outline-button" onClick={downloadProfile}>↓ <span>导出演示画像</span></button></div>
+        {notice && <div className="action-notice" role="status">{notice}<button aria-label="关闭提示" onClick={() => setNotice('')}>×</button></div>}
+
+        {page === '企业画像' && <>
+          <section className="hero-card"><div className="hero-orb orb-one"/><div className="hero-orb orb-two"/><div className="hero-content"><div className="hero-company"><div className="hero-avatar">澜</div><div><div className="hero-name"><h2>澜虎机器人</h2><span>虚构案例</span></div><div className="company-meta">工业自动化 <i/> 智能装备 <i/> 案例截至 2026.03</div></div></div><p className="hero-summary">以工业机器人为核心，提供智能制造解决方案的装备企业。</p><div className="hero-tags"><span><i className="green-dot"/>主题认知可追溯</span><span>▤ {memories.length} 条主题记忆</span><span>▧ {anchors.size} 处当前证据</span></div></div><div className="coverage"><div className="ring" style={{ background: `conic-gradient(#9ad4ad ${coverage}%, #43665b 0)` }}><div><b>{coverage}<span>%</span></b><small>核心主题覆盖</small></div></div><b>核心主题已有材料</b><small>{coveredCore} / {coreTopics.length} 个 P0 主题<br/>覆盖不等于核验准确率</small></div><div className="hero-footer"><span><i className="green-dot"/>预设案例</span><span>最近变化 <b>新增新能源装备应用场景</b></span><button onClick={() => navigate('更新对比')}>查看变化 ↗</button></div></section>
+          <div className="stat-grid">{[['主题记忆', memories.length, '来自明确标记的虚构资料'], ['来源档案', sources.length, '保留章节与证据锚点'], ['历史快照', memories.reduce((sum, item) => sum + item.versions.length, 0), '当前及历史版本均可查看'], ['待补充主题', topics.length - new Set(memories.map((item) => item.topic)).size, '资料不足时明确保留未知']].map(([label, value, text]) => <div className="stat-card" key={label}><span>{label}</span><b>{value}</b><small>{text}</small></div>)}</div>
+          <div className="main-grid"><section className="panel profile-panel"><div className="section-head"><div><div className="section-kicker">COMPANY PROFILE</div><h3>主题画像</h3><p>一条主题记忆，沉淀一个可独立更新的认知</p></div><button className="link-button" onClick={() => { setTopic('全部主题'); setSearch(''); }}>查看全部 ↗</button></div><div className="profile-layout"><div className="topic-list">{['全部主题', ...topics].map((item, index) => <button className={`topic-row ${topic === item ? 'chosen' : ''}`} key={item} onClick={() => setTopic(item)}><span className="topic-num">{String(index).padStart(2, '0')}</span><span>{item}</span>{memories.some((memory) => memory.topic === item) && <b className="check">✓</b>}</button>)}</div><div className="profile-memories">{memories.filter((memory) => topic === '全部主题' || topic === memory.topic).map((memory) => <MemoryCard key={memory.id} memory={memory} onOpen={() => openMemory(memory)}/>)}{topic !== '全部主题' && !memories.some((memory) => memory.topic === topic) && <div className="empty-state"><b>暂无足够资料</b><span>当前案例尚未形成“{topic}”记忆。</span><button onClick={() => navigate('来源档案')}>查看现有来源 ↗</button></div>}</div></div></section>
+            <div className="right-column"><div className="panel ask-panel"><div className="ask-title"><span>✧</span><div><div className="section-kicker">ASK THE MEMORY</div><h3>从一个问题开始</h3></div></div><p>全局快捷检索，不沿用检索页的筛选条件。</p><form className="search-box" onSubmit={(event) => { event.preventDefault(); runGlobalSearch(query); }}><input aria-label="画像快捷检索" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="公司如何盈利？"/><button aria-label="开始快捷检索">↗</button></form><div className="suggestions"><button onClick={() => runGlobalSearch('公司如何盈利？')}>如何盈利？</button><button onClick={() => runGlobalSearch('核心产品有哪些？')}>核心产品</button></div></div>
+              <div className="panel timeline-panel"><div className="section-kicker">MEMORY TIMELINE</div><h3>认知演进</h3><div className="timeline">{changes.map((memory) => <div className="timeline-item" key={memory.id}><i className="current"/><div><small>{memory.versions[0]!.date}</small><strong>{memory.topic} · v{memory.versions[0]!.version}</strong><span>{memory.versions[0]!.reason}</span><button className="link-button" onClick={() => { setActiveChangeId(memory.id); navigate('更新对比'); }}>查看对比 ↗</button></div></div>)}</div></div>
+              <div className="panel info-panel"><span className="section-kicker">RESEARCH PRINCIPLES</span><h3>知道什么，也知道不知道什么</h3><p>计划保留归属，观点标明来源；缺少材料的主题保持未知。覆盖率仅反映主题是否有记忆。</p><span className="status-pill review">行业定位 · 有公司自述，待复核</span></div>
+            </div></div>
+        </>}
+
+        {page === '记忆检索' && <>
+          <section className="panel retrieval-form"><div className="section-kicker">READ RETRIEVAL · 场景预览</div><h2>从企业长期记忆中寻找依据</h2><form className="large-search" onSubmit={(event) => { event.preventDefault(); setSearch(query.trim()); setHasSearched(true); }}><span>⌕</span><input aria-label="检索问题" placeholder="公司如何盈利？核心产品有哪些？" value={query} onChange={(event) => setQuery(event.target.value)}/><button className="primary-button">检索记忆 ↗</button></form><div className="suggestions">{['公司如何盈利？', '核心产品有哪些？', '谁控制这家公司？', '公司的竞争优势是什么？'].map((example) => <button key={example} onClick={() => runSearch(example)}>{example}</button>)}</div><div className="retrieval-filters"><label>限定主题 <select aria-label="限定主题" value={topic} onChange={(event) => setTopic(event.target.value)}>{['全部主题', ...topics].map((item) => <option key={item}>{item}</option>)}</select></label><label><input type="checkbox" checked={verifiedOnly} onChange={(event) => setVerifiedOnly(event.target.checked)}/>仅查看案例中已核验的记忆</label><button className="link-button" onClick={() => { setTopic('全部主题'); setVerifiedOnly(false); setSearch(''); setQuery(''); setHasSearched(false); }}>重置</button></div></section>
+          <div className="retrieval-layout"><section><div className="results-heading"><h3>{hasSearched ? `“${search || '全部记忆'}”` : '浏览主题记忆'}</h3><span>{filtered.length} 条 · 演示关键词匹配</span></div><div className="result-stack">{filtered.map((memory) => <MemoryCard key={memory.id} memory={memory} onOpen={() => openMemory(memory)}/>)}{!filtered.length && <div className="panel empty-state"><b>当前条件下没有匹配记忆</b><span>明确的主题与核验条件已保留。</span><span>可更换问题，或在来源档案查看原始资料。</span><button onClick={() => navigate('来源档案')}>前往来源档案 ↗</button></div>}</div></section><aside className="panel context-panel"><div className="section-kicker">CONTEXT PREVIEW</div><h3>可交给 Agent 的记忆上下文</h3><p className="context-note">由命中正文整理的演示上下文，不是模型生成的回答。</p>{filtered.length ? filtered.map((memory) => <div className="context-entry" key={memory.id}><b>[{memory.id} / v{memory.versions[0]!.version}]</b><span>{memory.status} · {memory.period}</span><p>{memory.versions[0]!.body}</p><button onClick={() => openMemory(memory)}>查看证据 ↗</button></div>) : <div className="context-entry"><p>没有足够信息。暂不构造企业事实。</p></div>}<div className="context-foot">保留版本与证据引用，便于核对回答依据。</div></aside></div>
+        </>}
+
+        {page === '更新对比' && <div className="change-layout"><aside className="panel change-list"><div className="section-kicker">PRESET CHANGES</div><h3>预设更新记录</h3><p>查看新增资料如何补充原有认知</p>{changes.map((memory) => <button key={memory.id} className={activeChangeId === memory.id ? 'is-selected' : ''} onClick={() => setActiveChangeId(memory.id)}><small>{memory.versions[0]!.date} · v{memory.versions[0]!.version}</small><b>{memory.topic}</b><span>{memory.versions[0]!.reason}</span></button>)}</aside><section className="panel change-detail"><div className="section-kicker">KNOWLEDGE EVOLUTION</div><h2>{change.title}</h2><div className="change-card"><i>补充认知 · 预设案例</i><p>{current.reason}</p></div><div className="compare-grid"><article><div className="compare-top"><b>变更前</b><span>v{previous.version} · {previous.date}</span></div><p>{previous.body}</p><small>来源锚点：{previous.sourceIds.join('、')}</small></article><article className="new-version"><div className="compare-top"><b>变更后</b><span>v{current.version} · {current.date}</span></div><p>{current.body}</p><small>来源锚点：{current.sourceIds.join('、')}</small></article></div><div className="change-summary"><b>变化要点</b><p>{change.id === 'MEM-001' ? <>保留汽车零部件、3C 电子业务描述，新增 <mark>新能源装备</mark> 应用场景。</> : <>新增 <mark>备件与运维</mark> 的公司主张，并明确没有足够材料说明收入贡献。</>}</p></div><div className="drawer-section-head"><b>本次依据</b><button className="link-button" onClick={() => openMemory(change)}>查看全部历史快照 ↗</button></div>{current.sourceIds.map((id) => { const evidence = sourceFor(id)!; return <button key={id} className="evidence-row" onClick={() => openSource(evidence.source, id)}><i className="source-type report">{evidence.source.kind}</i><span><b>{evidence.source.title}</b><small>{id} · {evidence.section.title}</small></span><em>↗</em></button>; })}<div className="scenario-note">本页展示预设版本变化，不执行提取或更新决策。正式决策模块由协作者实现。</div></section></div>}
+
+        {page === '来源档案' && <>
+          <section className="panel archive-toolbar"><div><div className="section-kicker">EVIDENCE LIBRARY</div><h3>{sources.length} 份虚构演示材料</h3></div><input aria-label="筛选来源" placeholder="搜索资料名称或类型" value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)}/><button className="outline-button" onClick={() => fileRef.current?.click()}>＋ 预览本地文本</button><input ref={fileRef} className="visually-hidden" type="file" accept=".txt,.md" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; if (!/\.(md|txt)$/i.test(file.name) || file.size > 1024 * 1024) { setNotice('请选择不超过 1 MB 的 .txt 或 .md 文件。'); event.target.value = ''; return; } try { setPreview({ name: file.name, text: await file.text() }); } catch { setNotice('文件读取失败，请重新选择。'); } event.target.value = ''; }}/></section>
+          {preview && <section className="panel local-preview"><div className="drawer-section-head"><b>本地预览 · {preview.name}</b><button className="link-button" onClick={() => setPreview(null)}>关闭预览 ×</button></div><p>文件只在当前浏览器内显示，尚未导入或解析，不会产生正式记忆。</p><pre>{preview.text || '（文件内容为空）'}</pre></section>}
+          <div className="archive-layout"><aside className="source-list">{visibleSources.map((source) => <button className={`panel source-item ${sourceId === source.id ? 'is-selected' : ''}`} key={source.id} onClick={() => { setSourceId(source.id); setAnchor(null); }}><div className="source-item-heading"><i className="source-type report">{source.kind}</i><span>{source.id}</span></div><h3>{source.title}</h3><p>{source.date} · {source.sections.length} 个证据片段</p><small>synthetic · 虚构演示材料</small></button>)}{!visibleSources.length && <div className="panel empty-state"><b>没有匹配的来源</b><button onClick={() => setSourceQuery('')}>清除筛选</button></div>}</aside><section className="panel source-reader"><div className="section-kicker">SYNTHETIC DOCUMENT · {activeSource.id}</div><h2>{activeSource.title}</h2><p className="source-reader-meta">案例披露时间 {activeSource.date} · 片段保留独立定位锚点</p><div className="source-warning">以下为人工编写的虚构证据片段，用于演示来源回溯，不对应真实原件。</div>{activeSource.sections.map((section) => <article key={section.anchor} className={`evidence-section ${anchor === section.anchor ? 'highlighted' : ''}`}><div><span>{section.anchor}</span><h3>{section.title}</h3></div><blockquote>{section.text}</blockquote><div className="source-linked">引用此片段的当前记忆 {memories.filter((memory) => memory.versions[0]!.sourceIds.includes(section.anchor)).map((memory) => <button key={memory.id} onClick={() => openMemory(memory)}>{memory.topic} ↗</button>)}{!memories.some((memory) => memory.versions[0]!.sourceIds.includes(section.anchor)) && <span>当前无引用，可用于历史回溯</span>}</div></article>)}</section></div>
+        </>}
+        <footer className="page-footer"><span>Northstar · 企业长期记忆系统</span><span>虚构案例 · 演示资料不代表真实企业信息</span></footer>
+      </div>
+    </main>
+
+    {selected && viewedVersion && <div className="backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setSelected(null); }}><aside className="drawer" ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby="memory-title" tabIndex={-1} onKeyDown={(event) => {
+      if (event.key === 'Escape') setSelected(null);
+      if (event.key === 'Tab') {
+        const controls = Array.from(dialogRef.current?.querySelectorAll<HTMLElement>('button, a[href], select, input, [tabindex="0"]') ?? []);
+        const first = controls[0]; const last = controls[controls.length - 1];
+        if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) { event.preventDefault(); last?.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
+      }
+    }}><header><div><small>{selected.id} · MEMORY DETAIL</small><h3 id="memory-title">{selected.title}</h3></div><button aria-label="关闭记忆详情" onClick={() => setSelected(null)}>×</button></header><div className="drawer-content"><div className="drawer-pills"><span>{selected.topic}</span><i>{versionIndex === 0 ? selected.status : '历史版本 · 核验状态未记录'}</i></div><p className="drawer-body-copy">{viewedVersion.body}</p><div className="meta-cards"><div><small>查看版本</small><b>v{viewedVersion.version}{versionIndex > 0 ? ' · 历史' : ' · 当前'}</b></div><div><small>发布时间</small><b>{viewedVersion.date}</b></div><div><small>数据性质</small><b>虚构案例</b></div></div><div className="drawer-section"><div className="drawer-section-head"><b>这个版本的来源证据</b><small>{viewedVersion.sourceIds.length} 处引用</small></div>{viewedVersion.sourceIds.map((id) => { const evidence = sourceFor(id)!; return <button className="evidence-row" key={id} onClick={() => openSource(evidence.source, id)}><i className="source-type report">{evidence.source.kind}</i><span><b>{evidence.source.title}</b><small>{id} · {evidence.section.title}</small></span><em>↗</em></button>; })}</div><div className="drawer-section"><div className="drawer-section-head"><b>版本历史</b><small>点击查看对应正文与证据</small></div>{selected.versions.map((version, i) => <button className={`history-button ${i === versionIndex ? 'is-selected' : ''}`} key={version.version} onClick={() => setVersionIndex(i)}><b>v{version.version}{i === 0 ? ' · 当前' : ' · 历史'}</b><small>{version.date}</small><p>{version.reason}</p></button>)}</div></div><div className="drawer-footer"><span>演示快照 · 可查看各版本依据</span>{selected.versions.length > 1 && <button onClick={() => { setActiveChangeId(selected.id); setSelected(null); navigate('更新对比'); }}>对比版本 ↗</button>}</div></aside></div>}
+  </div>;
+}
+
+export default App;

@@ -1,39 +1,30 @@
-import type { HistoricalSnapshot, MemoryHit, RetrievalResult, SourceRef, Subject } from './contracts.js';
+import type { z } from 'zod';
+import type * as c from './contracts.js';
+export type { AuthContext, RetrievalFilter, CommitMemoryInput, CommitMemoryResult } from './contracts.js';
 
-export type AuthContext = { principalId: string; authorizedCompanyIds: readonly string[] };
-export type RetrievalFilter = {
-  mode: 'read' | 'update';
-  company_id: string;
-  query_text?: string;
-  hard_filters: { company_id: string };
-  conditional_filters?: Record<string, readonly unknown[]>;
-  soft_filters?: Record<string, readonly unknown[]>;
-  as_of?: string | null;
-  read_scope?: 'focused' | 'profile' | 'history';
-};
+type Input<T extends z.ZodType> = z.infer<T>;
 
-export type CommitMemoryInput = {
-  proposal: unknown;
-  expected_version: number | null;
-  auth: AuthContext;
-};
-export type CommitMemoryResult = {
-  status: 'OK' | 'PARTIAL' | 'ERROR' | 'INVALID_INPUT' | 'FORBIDDEN';
-  memory_id?: string;
-  version?: number;
-  operation_id?: string;
-  reason?: string;
-};
-
+/** Contracts only: implementations must validate input and enforce trusted auth before IO. */
 export interface MemoryStorage {
-  commitMemory(input: CommitMemoryInput): Promise<CommitMemoryResult>;
-  getMemory(subject: Subject, memoryId: string, version: number | undefined, auth: AuthContext): Promise<MemoryHit | HistoricalSnapshot | null>;
-  resolveSources(subject: Subject, sourceRefs: readonly SourceRef[], asOf: string | undefined, auth: AuthContext): Promise<unknown[]>;
-  rebuildIndexes(subject: Subject, scope: string, auth: AuthContext): Promise<{ status: 'OK' | 'PARTIAL' | 'ERROR'; warnings: string[] }>;
+  ingestDocument(input: Input<typeof c.ingestDocumentInputSchema>): Promise<Input<typeof c.ingestDocumentResultSchema>>;
+  appendContext(input: Input<typeof c.appendContextInputSchema>): Promise<Input<typeof c.appendContextResultSchema>>;
+  commitMemory(input: c.CommitMemoryInput): Promise<c.CommitMemoryResult>;
+  getMemory(input: Input<typeof c.getMemoryInputSchema>): Promise<Input<typeof c.getMemoryResultSchema>>;
+  resolveSources(input: Input<typeof c.resolveSourcesInputSchema>): Promise<Input<typeof c.resolveSourcesResultSchema>>;
+  rebuildIndexes(input: Input<typeof c.rebuildIndexesInputSchema>): Promise<Input<typeof c.rebuildIndexesResultSchema>>;
 }
-
 export interface MemoryRetrieval {
-  retrieveForRead(subject: Subject, query: string, filter: RetrievalFilter, auth: AuthContext): Promise<RetrievalResult>;
-  retrieveForUpdate(subject: Subject, candidate: unknown, auth: AuthContext): Promise<RetrievalResult>;
+  buildRetrievalFilter(input: Input<typeof c.buildRetrievalFilterInputSchema>): Promise<Input<typeof c.buildRetrievalFilterResultSchema>>;
+  retrieveForRead(input: Input<typeof c.retrieveForReadInputSchema>): Promise<c.RetrievalResult>;
+  retrieveForUpdate(input: Input<typeof c.retrieveForUpdateInputSchema>): Promise<c.RetrievalResult>;
 }
-
+export interface MemoryExtraction {
+  extractCandidates(input: Input<typeof c.extractCandidatesInputSchema>): Promise<Input<typeof c.extractCandidatesResultSchema>>;
+}
+export interface MemoryUpdate {
+  proposeUpdate(input: Input<typeof c.proposeUpdateInputSchema>): Promise<Input<typeof c.proposeUpdateResultSchema>>;
+}
+export interface CompanyProfile {
+  getCompanyProfile(input: Input<typeof c.getCompanyProfileInputSchema>): Promise<c.CompanyProfileResult>;
+  generateCompanySynthesis(input: Input<typeof c.generateCompanySynthesisInputSchema>): Promise<c.CompanySynthesisResult>;
+}
