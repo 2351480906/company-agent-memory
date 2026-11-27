@@ -115,3 +115,9 @@ RetrievalFilterBuilder实现buildRetrievalFilter；Storage新增非公共selectR
 ## R2内部适配状态
 
 只新增SourceStorage.recallCurrentCandidates，输入沿用内部R1 SelectionInput；公共domain及13端口签名不变，正式retrieveForRead/retrieveForUpdate仍未实现。门禁内选择同一合法候选集并执行FTS/BM25、query向量/Exact Search、RRF；IndexManager只增加只读适配方法。当前版本绑定及摘要完整检查不变。内部OK空候选/PARTIAL/ERROR不能直接当Update无旧记忆结论；R4负责完整封套、模式与诊断映射。R2历史请求拒绝，R3另行实现。真实Qwen与可选BGE验收没有因工程测试而完成。
+
+## R3 内部历史路径（不变更冻结端口）
+
+`SourceStorage.recallHistoricalCandidates` 在同一可信read授权、恢复及串行门禁内，复用R1历史版本选择与不可变快照校验，按所选快照元数据先过滤。`src/retrieval/history.ts` 使用R1/R2共享的相关性文本和Storage的fts-zh-v2企业词典扫描该版本 `title + topic label + body`；按真实词项计数及稳定ID排序，单词法分支RRF后保留合法精确ID。`term_frequency`明确不是SQLite BM25；历史Embedding未持久化，本路径不读取当前FTS/向量或调用Provider。无语义文本的完整元数据结果路由留R4，不伪造排名。
+
+每个命中按所选版本有序source_refs生成 `[S1]` 等标记，并使用Storage与公共resolveSources一致的私有source验证原始Document Chunk或Context Message、企业归属和相同 `as_of` 可用时间。来源缺失保留逐项MISSING/UNAVAILABLE_AS_OF并标PARTIAL；损坏为ERROR，跨公司拒绝。不在Storage门禁内调用公共端口，避免重入死锁。该内部结果不替代正式RetrievalResult，不授权Update判断ADD；完整Read/Update结果及资料兜底仍留R4。公共domain、Writer、历史快照、迁移和当前索引均不变。

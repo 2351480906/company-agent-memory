@@ -1,4 +1,5 @@
 import { hybridRecall, recallConfigSchema, recallResultSchema, type RecallConfig, type RecallResult } from '../retrieval/hybrid.js';
+import {historicalRecall,historicalRecallResultSchema,type HistoricalRecallResult} from '../retrieval/history.js';
 import { selectionInputSchema, selectionResultSchema, type SelectionInput, type SelectionResult } from '../retrieval/metadata-sql.js';
 import { selectRetrievalMetadata } from './retrieval-reader.js';
 import { randomUUID } from 'node:crypto';
@@ -124,6 +125,23 @@ export class SourceStorage implements MemoryStorage {
         if(error instanceof MemoryError&&error.status==='NO_MATCH')throw new MemoryError('ERROR','INCONSISTENT_STORAGE','Previously selected authority is no longer available');
         throw error;
       }
+    });
+  }
+
+  /** Internal R3 path; snapshot selection, lexical scan and evidence stay in one read gate. */
+  recallHistoricalCandidates(input:SelectionInput):Promise<HistoricalRecallResult> {
+    return this.invoke(input,selectionInputSchema,historicalRecallResultSchema,'read',async value=>{
+      if(value.filter.as_of===null)return {request_id:value.request_id,status:'INVALID_INPUT',error:{code:'INVALID_INPUT',message:'Historical recall requires as_of',retryable:false}};
+      const selection=await selectRetrievalMetadata(this.db,this.memories,value);
+      if(selection.status!=='OK')throw new MemoryError('ERROR','INCONSISTENT_STORAGE','Historical candidate selection incomplete');
+      const result=await historicalRecall(value,selection.data.snapshots,this.indexes.historicalLexicon(value.subject.id),this.retrieval,(ref,asOf)=>this.source(value.subject.id,ref,asOf));
+      for(const snapshot of selection.data.snapshots){
+        let checked:c.GetMemoryResult;
+        try{checked=await this.memories.get({request_id:value.request_id,subject:value.subject,auth:value.auth,memory_id:snapshot.memory_id,as_of:value.filter.as_of});}
+        catch(error){if(error instanceof MemoryError&&error.status==='NO_MATCH')throw new MemoryError('ERROR','INCONSISTENT_STORAGE','Historical authority disappeared during evidence lookup');throw error;}
+        if(checked.status!=='OK'||canonical(checked.data.snapshot)!==canonical(snapshot))throw new MemoryError('ERROR','INCONSISTENT_STORAGE','Historical authority changed during evidence lookup');
+      }
+      return result;
     });
   }
 

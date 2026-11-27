@@ -8,7 +8,7 @@
 
 ## 开发状态
 
-当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 已实现全部 6 个端口，包括当前版本 FTS/Embedding 同步、rebuildIndexes 和发布后的幂等恢复；正式 Extraction/Update/Retrieval 尚未实现。PR #1/#2/#3 已合并 develop，本阶段在 feature/storage 继续开发。前端仍使用旧版画像虚构案例，未接入正式记忆库。
+当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 六个端口已实现；Retrieval R1 元数据筛选、R2 当前版本混合召回及 R3 内部历史快照召回与证据回溯已实现，正式 Read/Update 检索端口留待 R4。Extraction/Update 正式业务逻辑由协作者负责。前端仍使用虚构演示案例，未接入正式记忆库。
 
 D01–D13 已按最终技术复审和维护者授权冻结；默认 formalPolicy 启用五类 41 主题、七个跟踪状态、四个风险状态及独立 risk。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
 
@@ -185,7 +185,7 @@ PR #4第二轮限定整改：Memory/Chunk统一在INSERT前用可信Float32字�
 
 内部检查发现同企业Memory事件按实际提交顺序出现系统时钟回退时，as_of请求保守返回ERROR/INCONSISTENT_STORAGE；当前读取不依赖该历史时间顺序。没有增加持久化全局时间水位，不保证检测已被外部删除的事件或跨进程墙钟精确性。旧legacy历史仍按Storage规则拒绝。全公司权威核验优先保证正确性，未宣称大规模性能目标；真实SQLite EXPLAIN验证使用既有公司复合索引。
 
-R2–R4尚未实现：两路召回/RRF/可选reranker、真实query向量、完整双模式结果与来源联调。R2索引读取必须继续扩展Storage内部串行边界，不得在本次候选返回释放锁后直接读取IndexManager。Read的资料兜底仍为独立Agent路径，不把资料包装为Memory。真实Qwen/LLM/BGE及T01–T21仍待相应阶段验收；本轮无新依赖、迁移或模型调用。
+R1阶段后续计划中的R2两路召回和R3历史快照回溯现已实现为内部能力；可选reranker、完整双模式结果及Agent资料兜底仍待后续。索引读取始终须在Storage串行边界内。真实Qwen/LLM/BGE及T01–T21仍待相应阶段验收。
 
 R1交付检查：typecheck、test、build和git diff --check均通过；265项通过、1项真实Qwen烟测未配置跳过（17个测试文件通过、1个跳过），其中R1新增25项。
 
@@ -216,8 +216,16 @@ IndexManager只扩展只读rankCurrentFts/explainUnavailableEmbedding适配器�
 
 内部封套的hits包含完整已验证snapshot、exact标记和真实scores；diagnostics包含候选数及两路state/missing/code/reason。单路故障或覆盖不全为PARTIAL，保留真实结果，即使hits为空也不解释为NO_MATCH。两路全不可用且无精确命中为ERROR；有权威精确命中可PARTIAL，不能伪造关键词或向量分数。空候选OK只表示内部完整元数据筛选，不能授权ADD。空查询不伪造排名；as_of/history索引召回明确ERROR/SOURCE_UNAVAILABLE，即使目标仍是当前版本也不借用当前索引，留R3处理。
 
-R2未实现正式retrieveForRead/retrieveForUpdate、历史安全召回、来源组装和Agent资料兜底。排序模块独立，后续可接可选Reranker，本轮未部署或启用BGE。无新增依赖/迁移，真实Qwen烟测仍未配置待验收；可控Provider/HTTP夹具仅供测试。R1已通过的解析、SQL、日期边界及Writer发布协议保持不变。
+R2阶段未实现正式retrieveForRead/retrieveForUpdate、历史安全召回、来源组装和Agent资料兜底；其中历史快照与来源的内部路径由R3补齐。排序模块独立，后续可接可选Reranker，尚未部署或启用BGE。无新增依赖/迁移，真实Qwen烟测仍未配置待验收；可控Provider/HTTP夹具仅供测试。R1已通过的解析、SQL、日期边界及Writer发布协议保持不变。
 
 R2实际检查：typecheck、test、build、git diff --check通过；355项通过、1项真实Qwen烟测未配置跳过（19文件通过、1跳过），新增39项。独立复核无剩余阻断；模型IO期间权威消失的NO_MATCH误传播已以失败回归复现并修复。
 
 PR #6 限定整改：R1 有限语法解析同时提供 R2 内部相关性文本；原始 `query_text`、明确条件及来源保持不变。已解析的字段、报告期、状态和 ID 不作为 FTS/Embedding 查询词；自由问题保留原文本，纯单主题可用标准主题标签。只有报告期/状态或多个主题而无可用语义文本时，R2 不伪造排名，完整元数据路由留 R4。手工构造的 Filter 若缺失查询中明确限制则返回 INVALID_INPUT。整改后实测 typecheck、test（360通过、1真实Qwen烟测跳过）、build、diff check 均通过。P2 待 R4 处理精确 ID 部分未命中的诊断；向量容差一致性、共享 BM25 统计及规模性能另行评估。
+
+## Retrieval R3（内部历史召回与证据回溯）
+
+从合并基线7112b721启动，计划见 `docs/superpowers/plans/2026-11-27-retrieval-r3.md`。`SourceStorage.recallHistoricalCandidates` 在同一可信read门禁内复用R1的as_of版本选择与权威校验，然后对目标快照正文做确定性词法扫描；先选版本及按其元数据过滤，再执行词法排名和Top-K。扫描使用现有fts-zh-v2企业词典、标准主题标签和R1/R2共用相关性文本；排序以实际词项计数和稳定身份为依据，分数字段为`term_frequency`，**不是BM25**。历史向量不持久化，明确标为不可用；不借用当前FTS/Embedding、不调用模型、不改变当前索引。
+
+命中从目标快照的有序source_refs生成`[Sn]`，直接复用Storage的来源解析逻辑并传入相同as_of，验证Document Chunk/Context Message归属、文件和可用时间；缺失证据逐项标记并返回PARTIAL，损坏或跨公司来源拒绝。此路径仍是内部结果，纯元数据完整结果路由、精确ID部分未命中诊断及正式retrieveForRead/retrieveForUpdate留R4。Exact Search现在按Storage同一范数容差接受近似单位向量，并在内积前安全归一化、限制余弦范围；摘要、维度和非有限值检查不变。无新依赖或迁移，真实Qwen烟测仍待配置验收。
+
+R3交付前全量检查：typecheck、test（375通过、1真实Qwen烟测未配置跳过）、build、git diff --check均通过；相对R2基线新增14项历史集成回归和1项向量容差回归，含截止后来源直接返回UNAVAILABLE_AS_OF。当前仅支持同宿主串行门禁，历史快照词法扫描需要逐条读取权威内容，未作大规模性能承诺；真实Qwen、可选BGE及完整R4端口仍未验收。

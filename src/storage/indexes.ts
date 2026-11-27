@@ -246,6 +246,9 @@ export class IndexManager {
     return { words, descriptor: lexicalDescriptor(words) };
   }
 
+  /** Internal authorized caller only; historical snapshots use the same lexical policy without reading current indexes. */
+  historicalLexicon(company: string): readonly string[] { return this.dictionary(company).words; }
+
   private async memory(company: string, id: string, version: number): Promise<IndexedMemory> {
     const value = memorySchema.parse(await this.readMemory(company, id, version));
     const snapshot = value.snapshot;
