@@ -94,7 +94,9 @@ export class RetrievalService implements MemoryRetrieval {
   if(listing){
    const requestedTopic=listing[1]!.trim().replace(/(?:的)?(?:记忆|记录)$/u,'');
    const topic=Object.entries(topicLabels).find(([,label])=>label===requestedTopic)?.[0];
-   if((requestedTopic&&!topic)||(topic&&!filter.conditional_filters.topic_keys?.includes(topic))||!original.condition_origins.some(origin=>origin.explicit))return this.fail(request_id,'INVALID_INPUT','INVALID_INPUT','Complete listing requires an unambiguous structured scope');
+   const topics=filter.conditional_filters.topic_keys;
+   const alignedTopic=topic!==undefined&&topics?.length===1&&topics[0]===topic&&original.condition_origins.some(origin=>origin.field==='topic_keys'&&origin.explicit&&origin.origin!=='model');
+   if((requestedTopic&&!topic)||(topic&&!alignedTopic)||!original.condition_origins.some(origin=>origin.explicit))return this.fail(request_id,'INVALID_INPUT','INVALID_INPUT','Complete listing requires an unambiguous structured scope');
   }
   const selectionInput:SelectionInput={request_id,subject:input.subject,auth:input.auth,filter};
   try{

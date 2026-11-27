@@ -271,16 +271,24 @@ it('does not omit a zero-weight cross-topic old Memory when Update returns OK',a
 });
 
 it('routes finite full-list wording to all filtered current and historical snapshots',async()=>{
- const f=await setup();await f.add('one','cash_flow','经营净流入改善 [S1]');await f.add('two','cash_flow','经营净流入稳定 [S1]');
+ const f=await setup();await f.add('one','cash_flow','经营净流入改善 [S1]');await f.add('two','cash_flow','经营净流入稳定 [S1]');await f.add('three','main_business','主营高端装备 [S1]');
  const options={explicit_conditions:{topic_keys:['cash_flow' as const]}};
  const current=await f.read('列出全部现金流',options);
  expect(current).toMatchObject({status:'OK',data:{hits:[{},{}]}});
  if(current.status==='OK')expect(current.data.hits.every(hit=>hit.scores===undefined)).toBe(true);
  const historical=await f.read('列出全部现金流',{...options,as_of:'2026-03-01T00:00:00.000Z'});
  expect(historical).toMatchObject({status:'OK',data:{hits:[{},{}]}});
+ expect(await f.read('主题:现金流,主营业务')).toMatchObject({status:'OK',data:{hits:[{},{},{}]}});
  expect(await f.read('列出全部现金流')).toMatchObject({status:'INVALID_INPUT'});
  const focused=await f.read('经营净流入',options);
  expect(focused).toMatchObject({status:'PARTIAL',data:{hits:[{}]}});
+});
+
+it('rejects a single-topic full listing whose trusted structured scope contains another topic',async()=>{
+ const f=await setup();await f.add('cash','cash_flow','经营现金流 [S1]');await f.add('business','main_business','高端装备业务 [S1]');
+ const conflicting={explicit_conditions:{topic_keys:['cash_flow' as const,'main_business' as const]}};
+ expect(await f.read('列出全部现金流',conflicting)).toMatchObject({status:'INVALID_INPUT'});
+ expect(await f.read('列出全部现金流',{...conflicting,as_of:'2026-03-01T00:00:00.000Z'})).toMatchObject({status:'INVALID_INPUT'});
 });
 
 it('preserves FORBIDDEN for a Candidate citing another company source',async()=>{

@@ -232,7 +232,7 @@ R3交付前全量检查：typecheck、test（375通过、1真实Qwen烟测未配
 
 ## Retrieval R4（正式双模式端口）
 
-`RetrievalService` 实现三个 Retrieval 公共端口。Read 先复用 R1 权威候选选择：纯元数据、精确 ID、profile/synthesis 完整读取不受普通 Top-K 截断；有限语法“列出/展示/显示/查看全部或所有…”仅在主题等范围已明确结构化时走完整读取，否则要求结构化输入并返回 INVALID_INPUT。普通 focused 语义查询仍复用 R2，历史语义查询复用 R3。直接传入合法 Filter 时，当前 Read 仍默认只读 active；历史查询按所选快照元数据和同一 as_of 取证。来源由 Storage 验证，缺失证据返回 PARTIAL，跨企业来源返回 FORBIDDEN，损坏权威返回 ERROR。多 ID 部分未命中只报告请求 ID 在本企业及条件范围未返回，不透露其他企业归属。
+`RetrievalService` 实现三个 Retrieval 公共端口。Read 先复用 R1 权威候选选择：纯元数据、精确 ID、profile/synthesis 完整读取不受普通 Top-K 截断；有限语法“列出/展示/显示/查看全部或所有…”仅在主题等范围已明确结构化时走完整读取，其中明确的单主题要求可信 topic_keys 恰为该主题；范围不一致或未结构化时返回 INVALID_INPUT。普通 focused 语义查询仍复用 R2，历史语义查询复用 R3。直接传入合法 Filter 时，当前 Read 仍默认只读 active；历史查询按所选快照元数据和同一 as_of 取证。来源由 Storage 验证，缺失证据返回 PARTIAL，跨企业来源返回 FORBIDDEN，损坏权威返回 ERROR。多 ID 部分未命中只报告请求 ID 在本企业及条件范围未返回，不透露其他企业归属。
 
 Update 验证候选来源在操作截止时间可用，再读并保留全部合法历史候选。可信目标 ID、同主题、关联 ID、来源、主体、报告期及 R3 历史词法命中只决定排序；零权重旧记忆仍作为完整确定性比较范围返回，并注明历史向量不可用、排序不是事实等同判定。它不生成提案、不执行 ADD。明确目标缺失、候选标题不适用有限词法语法或历史通道故障时仍安全降级。读取前后复核 Storage 候选身份，避免跨门禁 Writer 变更混入结果。Document/Context 证据保持独立来源，不包装成正式 Memory。
 
@@ -241,3 +241,5 @@ R4 仍没有真实 Qwen 服务验收、可选 BGE 重排序、Agent 的 D12 资�
 R4 本地完整验证：`pnpm typecheck`、`pnpm test`（398通过、1项真实Qwen烟测因未配置跳过）、`pnpm build` 和 `git diff --check` 均通过。新增23项真实SQLite、文件与Writer集成回归；可控测试Provider不代表真实模型验收。无新增依赖或迁移。
 
 PR #8 限定整改：Update 返回全部已验证合法旧快照，匹配线索只决定顺序；有限且明确的完整列举语句在结构化范围下走全量读取，否则返回 INVALID_INPUT；来源授权拒绝保持 FORBIDDEN。整改后本地测试 402 通过、1 项真实 Qwen 烟测跳过，新增 4 项 R4 回归。未改冻结契约、迁移或依赖。
+
+PR #8 最后限定整改：单主题完整列举要求可信结构化 topic_keys 只有对应主题；额外主题返回 INVALID_INPUT，保持原明确条件不变。新增当前及历史真实 SQLite 回归；普通 focused 和合法结构化多主题读取保持原行为。

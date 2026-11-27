@@ -126,7 +126,7 @@ RetrievalFilterBuilder实现buildRetrievalFilter；Storage新增非公共selectR
 
 `RetrievalService` 实现 `buildRetrievalFilter`、`retrieveForRead`、`retrieveForUpdate`，均返回冻结的 1.3.0 封套。入口依次执行最小头、User、可信授权、完整 Schema；Read 还检查有限语法中的明确限制与结构化 Filter 一致。当前 Read 没有显式生命周期条件时，服务内部补充 active，原 Filter 对象不变；软生命周期偏好不能覆盖默认规则。`history` scope 需要 as_of。
 
-Read 先用 R1 获取完整权威候选。纯元数据、显式 ID、profile/synthesis 及有限明确完整列举直接读取全部合法快照，不用 Top-K，也不生成 BM25/余弦分数。完整列举要求结构化范围；若仅有“列出全部…”而无法确定主题等范围，返回 INVALID_INPUT，不进入普通语义 Top-K。语义当前走 R2，语义历史走 R3，后者标明历史向量不可用且词法扫描不能证明语义完整。部分精确 ID 缺失仅以原请求 ID 报告在本企业与条件内未返回，不披露其他企业记录。历史正文、状态和来源均取同一截止时点的版本。NO_MATCH 仅在完整权威候选范围确实为空时使用；召回或证据不全为 PARTIAL，跨企业来源为 FORBIDDEN，权威损坏为 ERROR。
+Read 先用 R1 获取完整权威候选。纯元数据、显式 ID、profile/synthesis 及有限明确完整列举直接读取全部合法快照，不用 Top-K，也不生成 BM25/余弦分数。完整列举要求结构化范围；若文本明确单一主题，则可信明确的 topic_keys 必须恰为该主题，含额外主题或未结构化时返回 INVALID_INPUT，不进入普通语义 Top-K。无单主题文本的合法结构化多主题列举继续读取全部合法候选。语义当前走 R2，语义历史走 R3，后者标明历史向量不可用且词法扫描不能证明语义完整。部分精确 ID 缺失仅以原请求 ID 报告在本企业与条件内未返回，不披露其他企业记录。历史正文、状态和来源均取同一截止时点的版本。NO_MATCH 仅在完整权威候选范围确实为空时使用；召回或证据不全为 PARTIAL，跨企业来源为 FORBIDDEN，权威损坏为 ERROR。
 
 Update 先验证 CandidateMemory 的来源在 as_of 可用，再选该时点全部合法旧 Memory，不筛除 invalidated 或 disputed。可信目标 ID、同主题、关联、来源/主体/报告期交集与 R3 历史词法结果仅用于排序；零权重旧快照也完整保留，原因标为 complete_scope，不推断事实等同。返回真实正文、所选版本来源及较早版本快照，并注明历史向量不可用。明确目标 ID 在截止时点未命中时返回 PARTIAL，不能作为 ADD 许可；真正空旧范围且无明确目标才可 NO_MATCH。候选标题不适用有限词法语法或历史通道不完整时也返回 PARTIAL。该端口只读，不生成 UpdateProposal 或调用 commitMemory。
 
