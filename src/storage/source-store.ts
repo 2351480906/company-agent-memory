@@ -1,3 +1,5 @@
+import { selectionInputSchema, selectionResultSchema, type SelectionInput, type SelectionResult } from '../retrieval/metadata-sql.js';
+import { selectRetrievalMetadata } from './retrieval-reader.js';
 import { randomUUID } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
@@ -95,6 +97,11 @@ export class SourceStorage implements MemoryStorage {
     const next = this.tail.then(execute, execute);
     this.tail = next.catch(() => undefined);
     return next;
+  }
+
+  /** Internal R1 candidate selection; not a complete Retrieval result. */
+  selectRetrievalCandidates(input:SelectionInput):Promise<SelectionResult> {
+    return this.invoke(input,selectionInputSchema,selectionResultSchema,'read',value=>selectRetrievalMetadata(this.db,this.memories,value));
   }
 
   private async replay(company: string, principal: string, operation: string, kind: string, payload: unknown): Promise<unknown | undefined> {

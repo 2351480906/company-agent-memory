@@ -172,3 +172,19 @@ IndexManager.readBoundEmbedding及readCurrentFts为内部、当前版本专用�
 
 
 PR #4第二轮限定整改：Memory/Chunk统一在INSERT前用可信Float32字节及完整预期绑定计算vector_digest，随行写入；同一事务内回读并逐字段核对预期绑定、字节与摘要，checkedVector仅验证真实持久化记录，失配回滚。新增两项真实SQLite AFTER INSERT替换合法单位向量回归：修复前均错误返回ready，修复后拒绝并回滚，移除触发器可正常重建。继续使用008，无新迁移；不改正式正文/事件/版本及此前已通过功能。实际typecheck/test/build/diff检查通过：240项通过、1项真实Qwen烟测未配置跳过。
+
+
+## Retrieval R1（元数据阶段）
+
+公共基线cc12ab9，实施路线见docs/superpowers/plans/2026-11-27-retrieval.md。
+`RetrievalFilterBuilder`（src/retrieval/filter-builder.ts）已实现buildRetrievalFilter，输入/输出沿用冻结1.3.0。支持业务明确条件和受控查询，例如`主题:主营业务 报告期:2025Q1`、`生命周期:invalidated`、`事件起:2025年2月 事件止:2025-03`；值列表用逗号分隔，字段子句用空白或分号分隔。查询中的日期是业务时间，系统截止as_of由可信调用方显式提供UTC毫秒时间；不自行猜测用户时区。业务参数与查询条件矛盾返回INVALID_INPUT；无法确定的明确限制（含否定、历史截止语句、空条件）要求改为明确参数，不静默执行另一查询。
+
+普通话题词仅为soft主题偏好。当前Read默认active；history/as_of及Update不预先排除invalidated。Update复用同公司Candidate主题作soft偏好，不匹配或修改旧记忆。复杂语义/LLM辅助解析尚未接入，不生成模型结果。
+
+`SourceStorage.selectRetrievalCandidates({request_id,subject,auth,filter})`是兼容内部读取能力，不增加公共Storage端口。结果OK/data.snapshots可为空，只表达元数据筛选，不能用作完整Retrieve结果或更新提案依据。该方法复用Storage授权、恢复与串行门禁；先通过原getMemory验证该公司权威文件/历史链，再执行白名单参数化SQL。历史先选截止时点最后版本，再按快照元数据筛选；报告期按规范编码集合精确相交，事件时间按年/月/日区间重叠，不宣称命中的跨期Memory全文均属于一个报告期。soft不进入WHERE，没有Top-K截断。
+
+内部检查发现同企业Memory事件按实际提交顺序出现系统时钟回退时，as_of请求保守返回ERROR/INCONSISTENT_STORAGE；当前读取不依赖该历史时间顺序。没有增加持久化全局时间水位，不保证检测已被外部删除的事件或跨进程墙钟精确性。旧legacy历史仍按Storage规则拒绝。全公司权威核验优先保证正确性，未宣称大规模性能目标；真实SQLite EXPLAIN验证使用既有公司复合索引。
+
+R2–R4尚未实现：两路召回/RRF/可选reranker、真实query向量、完整双模式结果与来源联调。R2索引读取必须继续扩展Storage内部串行边界，不得在本次候选返回释放锁后直接读取IndexManager。Read的资料兜底仍为独立Agent路径，不把资料包装为Memory。真实Qwen/LLM/BGE及T01–T21仍待相应阶段验收；本轮无新依赖、迁移或模型调用。
+
+R1交付检查：typecheck、test、build和git diff --check均通过；265项通过、1项真实Qwen烟测未配置跳过（17个测试文件通过、1个跳过），其中R1新增25项。
