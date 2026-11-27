@@ -88,6 +88,12 @@ export class MemoryPersistence {
     return history;
   }
 
+  async readCurrentSnapshot(company:string,id:string,version:number):Promise<c.HistoricalSnapshot> {
+    const history=await this.current(company,id);
+    if(history.current.version!==version)throw inconsistent('Index request is not bound to the current Memory version');
+    return structuredClone(history.current);
+  }
+
   async get(input:c.GetMemoryInput):Promise<c.GetMemoryResult> {
     const history=this.chain(input.subject.id,input.memory_id);
     const selected=input.version!==undefined?history.snapshots.find(s=>s.version===input.version):input.as_of?history.snapshots.filter(s=>s.changed_at<=input.as_of!).at(-1):history.current;

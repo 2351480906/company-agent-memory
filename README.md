@@ -8,7 +8,7 @@
 
 ## 开发状态
 
-当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 已实现基础设施及 5/6 端口（来源三端口、commitMemory、getMemory）；rebuildIndexes 及正式 Extraction/Update/Retrieval 尚未实现。PR #1/#2 已合并 develop，本阶段在 feature/storage 继续开发。前端仍使用旧版画像虚构案例，未接入正式记忆库。
+当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 已实现全部 6 个端口，包括当前版本 FTS/Embedding 同步、rebuildIndexes 和发布后的幂等恢复；正式 Extraction/Update/Retrieval 尚未实现。PR #1/#2/#3 已合并 develop，本阶段在 feature/storage 继续开发。前端仍使用旧版画像虚构案例，未接入正式记忆库。
 
 D01–D13 已按最终技术复审和维护者授权冻结；默认 formalPolicy 启用五类 41 主题、七个跟踪状态、四个风险状态及独立 risk。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
 
@@ -31,7 +31,7 @@ pnpm build
 
 `pnpm-workspace.yaml` 为当前单包项目固定 hoisted 安装布局，以避免本机 pnpm 默认链接布局与已安装依赖不一致，便于 Windows 和 CI 使用相同命令。新增 `@testing-library/react`、`@testing-library/user-event`、`jsdom` 为开发依赖：挂载真实 React 组件并验证过滤、历史和导出交互，不用于正式模块。
 
-SQLite 驱动、模型推理运行时与中文分词器将在实际运行环境验证后单独确定。Embedding、LLM 与可选 reranker 必须通过 provider 边界接入。
+SQLite 使用 Node 24 内置 `node:sqlite`，中文索引使用运行时 `Intl.Segmenter` 配合确定性领域/企业词典；Embedding 通过 provider 边界接入，已提供本机/内网 Qwen3-Embedding-0.6B HTTP 适配器。LLM 与可选 reranker 尚未接入，真实 Qwen 服务需在目标环境另行实测。
 
 ## 前端演示
 
@@ -71,7 +71,7 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 数据库包括六张业务表、两张当前向量表、双 FTS5 及 schema_migrations 工程表。迁移默认读取仓库 migrations 目录；打包部署需连同该目录分发。按版本记录 SQL 校验和，换行统一为 LF，已执行迁移不可修改。未知旧库/未知版本拒绝自动接管，需要备份及单独迁移方案。
 
-基础 API 位于 src/storage，仅内部使用，不代表已实现六个 Storage 端口。阶段1–2时尚无正式Writer；当前已有来源与Memory发布恢复及权限检查，自动索引同步仍未实现。临时数据库直接 SQL 的测试只是结构验证，当前Writer已执行domain和实际来源/关联查询校验。
+基础 API 位于 src/storage。阶段1–2时尚无正式Writer；当前已有来源、Memory发布恢复、权限检查及自动索引同步。临时数据库直接 SQL 的测试只是结构与故障验证，当前Writer已执行domain和实际来源/关联查询校验。
 
 路径检查假设 data 根目录由可信进程独占管理，拒绝已有符号链接/junction，不能防御本机恶意进程并发替换路径；后续 Writer 必须结合锁与原子写入，不能把本组件单独视为完整安全落盘协议。
 
@@ -81,14 +81,14 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 ### Storage 来源端口（阶段 3）
 
-SourceStorage 实现 ingestDocument、appendContext、resolveSources，当前另已实现 commitMemory/getMemory，尚未实现 rebuildIndexes。通过 SourceStorage.open(root, db) 打开（db 必须来自 root/memory.db），所有请求结束后 close() 关闭，db 所有权交给服务；Company 需可信管理流程预先登记。AuthContext 由可信编排注入，不得从网页客户端直接采信。
+SourceStorage 实现 ingestDocument、appendContext、resolveSources、commitMemory、getMemory 与 rebuildIndexes。通过 SourceStorage.open(root, db, options) 打开（db 必须来自 root/memory.db），所有请求结束后 close() 关闭，db 所有权交给服务；Company 需可信管理流程预先登记。AuthContext 由可信编排注入，不得从网页客户端直接采信。
 
 - txt/md 严格 UTF-8 解析，按1600个 Unicode码点顺序分块；保存真实原件及完整解析文本，来源页码/章节未知为 null。其他格式保持原件并返回 PARTIAL/pending，未配置 PDF/DOCX 解析器。无模拟解析数据。
 - Context 采用 YAML Frontmatter 保存完整消息/角色/来源、occurred_at 与系统 available_at，消息 ID 只追加、同 ID 异内容拒绝；不靠正文标题猜测消息边界。旧消息的回溯不因后续追加而改变。
 - source_operations 为工程幂等/恢复日志，第二个版本迁移不修改001。规范摘要包含主体、操作者身份、业务输入，排除 request_id/授权列表；同操作重放原ID，不覆盖后续追加内容。成功物化后清除日志中的待写文件字节，保留操作摘要及回执。
 - 文件物化异常返回 ERROR/INCONSISTENT_STORAGE；启动或后续请求先恢复日志，再开放来源读取。部分缺引用为 PARTIAL，全部不存在/时间不可用为 NO_MATCH；原件/解析文件/Context 哈希异常不能当 NO_MATCH。
 
-运行限制：单宿主独占数据目录、同进程单实例串行请求；宿主须防止多进程同时使用同一 root。本阶段没有提供跨进程锁或完整电源故障恢复保证；Windows 文件替换使用同目录临时文件、文件 fsync 与 rename，不能宣称目录 fsync 已验证。不要在请求执行期间 close，不要通过外部 db handle 并发修改资料。索引同步及PDF/DOCX provider接入仍待后续，Memory发布/恢复见下节。
+运行限制：单宿主独占数据目录、同进程单实例串行请求；宿主须防止多进程同时使用同一 root。本阶段没有提供跨进程锁或完整电源故障恢复保证；Windows 文件替换使用同目录临时文件、文件 fsync 与 rename，不能宣称目录 fsync 已验证。不要在请求执行期间 close，不要通过外部 db handle 并发修改资料。PDF/DOCX provider 接入仍待后续，Memory发布/恢复及索引同步见后续章节。
 
 验证：typecheck、110项测试（含24项 Storage，其中9项来源端口实际文件/DB测试）、build 通过；不等于端到端模型或 T01–T21 验收。初版已推送 PR #2，本轮为其限定审阅整改。
 
@@ -118,7 +118,7 @@ SourceStorage.open(root,db,{approveStates}) 可注入可信状态确认器，类
 
 getMemory支持当前、精确version或系统as_of。完整验证事件链、snapshot/事件身份、原文件字节hash及SQL投影；当前读取另验证实际Markdown文件。历史从对应快照读取，不用当前版本替代，历史缺失MISSING_SNAPSHOT；当前文件损坏INCONSISTENT_STORAGE。旧操作重放验证原事件与最新文件，不覆盖后续正式版本。
 
-当前仍采用单可信宿主独占/进程内串行边界；跨进程锁和完整电源故障保证、真实索引/模型/T01–T21未完成。getMemory不自动回溯证据正文，调用方用snapshot.source_refs走resolveSources；work_time保存在Frontmatter/快照及本次新增SQL投影。
+当前仍采用单可信宿主独占/进程内串行边界；跨进程锁、完整电源故障保证、真实模型实测及T01–T21未完成。getMemory不自动回溯证据正文，调用方用snapshot.source_refs走resolveSources；work_time保存在Frontmatter/快照及SQL投影。
 
 阶段4验证：锁定依赖安装、typecheck、138项测试（11文件，52 Storage，含14 Writer）、build及diff检查通过。没有新增依赖。独立复核的重放证据边界已加失败回归并修复；独立risk重分类也需可信准入。尚未推送本阶段。
 
@@ -132,10 +132,43 @@ status_change只允许实际tracking/risk值变化，或跟踪状态相同而sta
 
 重放绑定完整业务字段（含省略可选字段）、actor/action/subtype/版本/证据/原因。SKIP还须原操作确为SKIP、published=1、无待写文件且无对应正式事件，不能用伪造skipped回执掩盖ADD。恢复重新验证待发布业务字段及强制批准，不重复调用确认器。
 
-兼容风险：旧004已发布历史保持不变，当前/精确版本可读，但旧as_of时间未经证明时明确报错；旧未发布行需人工审计。新协议遵循单宿主逻辑串行线性化，不提供文件系统+SQLite物理原子事务；时钟回拨暂停而非生成未来时间。同一毫秒事件按版本排序。未实现rebuildIndexes/检索等其他模块。
+兼容风险：旧004已发布历史保持不变，当前/精确版本可读，但旧as_of时间未经证明时明确报错；旧未发布行需人工审计。新协议遵循单宿主逻辑串行线性化，不提供文件系统+SQLite物理原子事务；时钟回拨暂停而非生成未来时间。同一毫秒事件按版本排序。该阶段尚未实现rebuildIndexes/检索；索引当前状态见下节。
 
 本轮实际验证：typecheck、158/158项测试（11文件、72 Storage、34 Writer）、build、git diff --check 成功。首次6项失败及独立复核新增3项失败均已复现并修复。发布协议调整由维护者明确批准，未修改公共契约。整改推送后暂停复审。
 
 ### PR #3 第二轮：连续失败恢复
 
 仅新增006 retained_candidate_hash及候选身份切换修正。记录新候选时同时保留本次核验到的实际文件hash，直到后续替换完成；成功发布后清空。ADD/UPDATE均覆盖“rename A后失败→记录B后rename前失败→重开成功”，验证旧历史、截止时间、固定操作/event/version及幂等重放；未知文件仍拒绝。001–005、冻结契约与既有通过规则不改。旧版若已丢失候选证明仍需显式审计，不能自动认定未知文件合法。
+
+### Storage 索引管理与重建（阶段5）
+
+SourceStorage 已实现第六端口 rebuildIndexes，并在 Memory 正式发布及 Document 完成解析后同步当前派生索引。FTS5 使用 NFKC、运行时 ICU `Intl.Segmenter`、领域/企业名称及别名词典；真实 SQLite 测试已验证中文 MATCH 与 BM25 技术可行性，但不代表检索排序质量或业务验收。安全查询入口逐 token 引用并使用 AND，不把用户输入作为原始 FTS 表达式执行。
+
+Memory FTS/向量绑定 company、memory_id、version、content_hash、input_hash、recipe；Chunk 绑定 company、document/chunk ID、index、chunk/input hash 和 recipe。向量另绑定模型不可变 revision、runtime 和实际维度，L2 归一化后保存 Float32LE BLOB。仅索引当前版本；相同输入及完全一致的编码条件可复用向量并重绑新版本，旧版本/哈希不能读取新绑定。历史正文仍来自不可变 snapshot，本阶段没有实现 Retrieval 排序或历史向量检索。
+
+- commitMemory 只有在当前 FTS 与向量均验证可用后才对外返回 OK/recovery=none；已发布但任一索引未完成时为 PARTIAL/indexes_pending。原 Writer 操作日志和回执不改写，同 operation 重放在故障排除后可派生为 OK/replayed，不新增事件或版本。
+- 未配置模型时 FTS 可独立 OK；all 部分可用为 PARTIAL，embeddings 全不可用为 ERROR/MODEL_UNAVAILABLE。Document 的解析回执不因索引或模型故障改变。SKIP 不调用模型。
+- rebuildIndexes 需要 rebuild_indexes capability，按单企业 scope=fts/embeddings/all 检查并修复。共享 FTS integrity-check 失败、权威文件/来源损坏或跨企业绑定异常时停止相应修复，不从索引覆盖正文。孤立派生行只报告并排除，不擅自清理未知归属。
+- 新迁移 007 隔离旧无绑定 FTS/向量并建立完整绑定列；001–006 未修改。索引重建及稍后完成不改变 Markdown 字节、版本、正式事件、snapshot_json、发布时间或历史 as_of。
+
+真实 Provider 使用 Node 内置 HTTP/HTTPS 直连（agent:false），仅允许显式本机/私网 HTTP(S) 地址，拒绝公共端点、URL 凭据及重定向，并校验模型、revision、维度、响应 index 和有限非零向量。本阶段无新增依赖。通过 `SourceStorage.open(root, db, { embeddingProvider })` 注入；open 不自动联网，网络调用不置于 SQL 事务或 Writer 最终发布临界区。
+
+真实模型烟测为 tests/providers/qwen-live.test.ts，只有同时设置 `QWEN_EMBEDDING_ENDPOINT`、`QWEN_EMBEDDING_REVISION`、`QWEN_EMBEDDING_DIMENSIONS`、`QWEN_EMBEDDING_RUNTIME` 才执行；可选 `QWEN_EMBEDDING_API_KEY` 不得提交。测试发送固定非敏感虚构样例并验证真实响应落盘及版本/模型绑定。本次环境未配置该服务，烟测明确跳过，HTTP 夹具和 ControlledProvider 仅证明适配/故障逻辑，不能记为真实模型验收。
+
+本次完整工程验证：typecheck、build、git diff --check 通过；16 个测试文件中 15 个通过、1 个真实模型文件按配置跳过，共 207 项通过、1 项跳过。独立审阅发现的向量孤立/跨企业错绑报告、orphan-only 状态、失败检查计数及 live 烟测 SQL 均已补充回归并修复；未知派生行仍只报告、不删除。冻结 src/domain、REQUIREMENTS.md 与迁移 001–006 相对 PR #3 基线 diff 为空，main 未修改，Storage stash 仍为原 `storage-wip-before-demo-ui`。以上不是 T01–T21 或真实模型服务验收。
+
+
+## PR #4 限定审阅整改
+
+端点只允许明确的本机/私有IP字面量；DNS名称（含localhost/internal/local）、公网IPv6、IPv4-mapped IPv6均拒绝。禁止重定向，直连不使用环境代理或全局fetch dispatcher。保留超时及凭据保护，不输出正文/密钥/原始响应。
+
+迁移008为Memory/Chunk向量增加可空vector_digest，摘要绑定float32原始字节、对象身份、规范input_hash、模型revision/runtime/维度及编码recipe。exact读取、旧向量复用、新向量落盘和重建统一验证；NULL旧记录须由Provider重新生成，不能直接补签。摘要只检测普通损坏/错绑，不抵御同时篡改数据及摘要，也不能证明模型语义。
+
+IndexManager.readBoundEmbedding及readCurrentFts为内部、当前版本专用入口；调用方仍须经过可信授权/串行门禁。二者核验可信当前Snapshot、SQL head、content_hash和规范input_hash；历史请求返回不可用，不借用当前索引。权威损坏抛错，索引缺失/损坏返回null。词法recipe升级fts-zh-v2，词典与正文统一小写，旧FTS需要重建。
+
+真实Qwen烟测仍待部署后验收，本地HTTP夹具和ControlledProvider仅为工程测试。
+
+本轮实际验证：typecheck、build、git diff --check通过；238项测试通过、1项真实Qwen烟测因未配置跳过（15个文件通过、1个跳过）。
+
+
+PR #4第二轮限定整改：Memory/Chunk统一在INSERT前用可信Float32字节及完整预期绑定计算vector_digest，随行写入；同一事务内回读并逐字段核对预期绑定、字节与摘要，checkedVector仅验证真实持久化记录，失配回滚。新增两项真实SQLite AFTER INSERT替换合法单位向量回归：修复前均错误返回ready，修复后拒绝并回滚，移除触发器可正常重建。继续使用008，无新迁移；不改正式正文/事件/版本及此前已通过功能。实际typecheck/test/build/diff检查通过：240项通过、1项真实Qwen烟测未配置跳过。

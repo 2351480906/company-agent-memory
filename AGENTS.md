@@ -69,7 +69,9 @@
 ## Storage 基础实现状态
 
 - 已有内部 Markdown codec、路径校验、Node 24 node:sqlite 初始化/迁移；六业务表、两向量表、双 FTS5 和 schema_migrations 工程表。yaml 为安全 Frontmatter codec 直接依赖。
-- SourceStorage 已实现 ingestDocument/appendContext/resolveSources，含真实来源/企业校验、来源写入日志和启动补写门禁；另已实现 commitMemory/getMemory 与Memory发布日志/恢复；rebuildIndexes和自动索引同步未实现。openStorageDatabase 只是基础 DB 初始化，不代表恢复完成。来源服务仅支持可信宿主独占 root，不支持多进程共享写入；不得绕过服务修改来源表或文件。
+- SourceStorage 已实现全部六端口，含真实来源/企业校验、来源与Memory发布日志/恢复、当前版本FTS/Embedding同步和rebuildIndexes。openStorageDatabase 只是基础 DB 初始化，不代表恢复完成。索引绑定已发布version/hash/输入与模型或分词版本，旧版本不能借用当前索引；真实模型未配置时必须明确MODEL_UNAVAILABLE。来源服务仅支持可信宿主独占 root，不支持多进程共享写入；不得绕过服务修改来源表或文件。
+
+- 阶段5：迁移007隔离旧无绑定索引并补充完整身份列，001–006及冻结公共契约不变。Qwen HTTP Provider 仅允许显式本机/私网端点；open不自动联网。真实模型烟测须显式环境配置，ControlledProvider和HTTP夹具不能作为真实模型验收。
 
 - PR #2 来源规则：区分 operation_id 请求幂等与同公司原件 hash 去重；重放必须验证真实来源。跨平台大小写路径冲突拒绝，不静默合并ID。迁移003仅在原件/原回执/分块身份完整验证后补齐旧hash/manifest；001/002不可改写。正式Writer/索引须绑定已发布版本和hash，禁止当前索引冒充历史。
 
@@ -77,3 +79,5 @@
 
 - PR #3整改：内容/证据变化不得静默继承verified及风险/跟踪结论，确认器须按reconfirmation_required明确批准。来源只支持旧顺序保留+新追加，争议必须含双方来源。
 - 005协议经维护者批准：待发布区与同步最终发布临界区区分prepared_at和正式时间，恢复只重定时未发布意图，不改已发布历史。旧004未发布隔离，旧时间不可信的as_of明确错误；墙钟回退暂停发布。公共domain及001–004不可改写。详见docs/architecture/PR3-publication-proposal.md。
+
+- PR #4整改：008向量摘要统一绑定字节/对象/规范输入/模型；NULL旧行不可补签，须真实Provider重新生成。当前向量/FTS读取须校验可信当前Snapshot与head，不接受旧版残留行；fts-zh-v2规范化大小写。HTTP只允许私有IP字面量并直连，拒绝DNS及公网/mapped IPv6；真实模型仍待验收。

@@ -12,14 +12,14 @@ describe('real SQLite foundation, not Writer integration', () => {
     let db = openStorageDatabase(file);
     try {
       expect(db.prepare('PRAGMA foreign_keys').get()?.foreign_keys).toBe(1);
-      for (const name of ['companies', 'documents', 'document_chunks', 'contexts', 'memories', 'memory_events', 'document_chunk_embeddings', 'memory_embeddings', 'memory_fts', 'document_fts']) expect(db.prepare('SELECT name FROM sqlite_master WHERE name=?').get(name)).toBeDefined();
+      for (const name of ['companies', 'documents', 'document_chunks', 'contexts', 'memories', 'memory_events', 'document_chunk_embeddings', 'memory_embeddings', 'memory_fts', 'document_fts', 'legacy_memory_fts', 'legacy_document_fts']) expect(db.prepare('SELECT name FROM sqlite_master WHERE name=?').get(name)).toBeDefined();
       db.prepare('INSERT INTO memory_fts(memory_id,title,body) VALUES(?,?,?)').run('mem', 'robot', 'synthetic robot');
       expect(db.prepare("SELECT memory_id FROM memory_fts WHERE memory_fts MATCH ?").get('robot')?.memory_id).toBe('mem');
       const plan = db.prepare("EXPLAIN QUERY PLAN SELECT memory_id FROM memories WHERE company_id=? AND lifecycle_status='active' AND memory_category=? AND topic_key=?").all('cmp', 'company_profile', 'identity');
       expect(JSON.stringify(plan)).toContain('idx_memories_company_category_topic');
     } finally { db.close(); }
     db = openStorageDatabase(file);
-    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(6); } finally { db.close(); }
+    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(8); } finally { db.close(); }
   });
   it('enforces basic identity, metadata combinations and event version constraints', () => {
     const db = openStorageDatabase(':memory:');
@@ -31,7 +31,7 @@ describe('real SQLite foundation, not Writer integration', () => {
       expect(() => insert.run('bad', 'cmp', 'company_profile', 'event', 'identity')).toThrow();
       expect(() => insert.run('bad', 'cmp', 'company_profile', 'company_fact', 'profitability')).toThrow();
       for (const sql of ["UPDATE memories SET source_refs_json='[]'", "UPDATE memories SET related_memory_ids_json='{}'", "UPDATE memories SET risk_status='resolved'", "UPDATE memories SET tracking_status='waiting'", "UPDATE memories SET version=0"]) expect(() => db.exec(sql)).toThrow();
-      const embedding = db.prepare('INSERT INTO memory_embeddings VALUES(?,?,?,?,?,?,?)');
+      const embedding = db.prepare('INSERT INTO memory_embeddings(embedding_id,memory_id,embedding_model,embedding_dim,embedding_vector,input_hash,created_at) VALUES(?,?,?,?,?,?,?)');
       expect(() => embedding.run('emb', 'mem', 'synthetic', 2, new Uint8Array(4), 'a'.repeat(64), '2026')).toThrow();
       expect(() => embedding.run('emb', 'mem', 'synthetic', 2, new Uint8Array(8), 'bad_hash', '2026')).toThrow();
       embedding.run('emb', 'mem', 'synthetic', 2, new Uint8Array(8), 'a'.repeat(64), '2026');
@@ -55,7 +55,7 @@ describe('real SQLite foundation, not Writer integration', () => {
       db.exec('BEGIN');
       expect(() => applyMigrations(db, [first])).toThrow();
       db.exec('ROLLBACK');
-      expect(loadMigrations()).toHaveLength(6);
+      expect(loadMigrations()).toHaveLength(8);
     } finally { db.close(); }
   });
   it('does not silently adopt an unmanaged pre-existing database', () => {
@@ -65,6 +65,39 @@ describe('real SQLite foundation, not Writer integration', () => {
       expect(() => applyMigrations(db, loadMigrations())).toThrow(/unmanaged/i);
       expect(db.prepare("SELECT name FROM sqlite_master WHERE name='schema_migrations'").get()).toBeUndefined();
     } finally { db.close(); }
+  });
+  it('upgrades 006 without blessing legacy indexes or changing authoritative history', async () => {
+    const file = join(await temporaryDirectory('memory-index-migration-'), 'memory.db');
+    const legacy = new DatabaseSync(file, { enableForeignKeyConstraints: true });
+    applyMigrations(legacy, loadMigrations().slice(0, 6));
+    legacy.exec("INSERT INTO companies VALUES('cmp','synthetic','[]','2026','2026')");
+    legacy.prepare(`INSERT INTO memories(memory_id,company_id,memory_category,memory_type,topic_key,title,file_path,source_refs_json,created_at,updated_at,content_hash)
+      VALUES('mem','cmp','company_profile','company_fact','identity','Synthetic','companies/cmp/memories/mem.md','[{}]','2026','2026',?)`).run('a'.repeat(64));
+    legacy.prepare(`INSERT INTO memory_events(event_id,operation_id,company_id,memory_id,action,subtype,from_version,to_version,snapshot_json,change_reason,evidence_refs_json,actor_type,principal_id,changed_at)
+      VALUES('evt','op','cmp','mem','ADD','new',NULL,1,'{}','synthetic','[{}]','human','principal','2026')`).run();
+    legacy.prepare(`INSERT INTO memory_operations(company_id,principal_id,operation_id,payload_hash,receipt_json,published)
+      VALUES('cmp','principal','op',?,'{}',1)`).run('b'.repeat(64));
+    legacy.prepare(`INSERT INTO memory_embeddings(embedding_id,memory_id,embedding_model,embedding_dim,embedding_vector,input_hash,created_at)
+      VALUES('emb','mem','legacy',2,? ,?,'2026')`).run(new Uint8Array(8), 'c'.repeat(64));
+    legacy.prepare('INSERT INTO memory_fts(memory_id,title,body) VALUES(?,?,?)').run('mem', 'legacy', 'legacy');
+    const before = {
+      memory: legacy.prepare('SELECT * FROM memories').get(), event: legacy.prepare('SELECT * FROM memory_events').get(), operation: legacy.prepare('SELECT * FROM memory_operations').get(),
+    };
+    legacy.close();
+
+    let db = openStorageDatabase(file);
+    try {
+      expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(8);
+      expect(db.prepare('SELECT * FROM memories').get()).toEqual(before.memory);
+      expect(db.prepare('SELECT * FROM memory_events').get()).toEqual(before.event);
+      expect(db.prepare('SELECT * FROM memory_operations').get()).toEqual(before.operation);
+      expect(db.prepare('SELECT count(*) AS n FROM memory_fts').get()?.n).toBe(0);
+      expect(db.prepare('SELECT count(*) AS n FROM legacy_memory_fts').get()?.n).toBe(1);
+      const binding = db.prepare('SELECT memory_version,content_hash,recipe_version,company_id,model_revision,runtime_config FROM memory_embeddings').get();
+      expect(binding).toMatchObject({ memory_version: null, content_hash: null, recipe_version: null, company_id: null, model_revision: null, runtime_config: null });
+    } finally { db.close(); }
+    db = openStorageDatabase(file);
+    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(8); } finally { db.close(); }
   });
   it('keeps all 41 frozen topics and five object types compatible with the SQL projection', () => {
     const db = openStorageDatabase(':memory:');
