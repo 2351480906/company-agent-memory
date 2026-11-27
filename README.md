@@ -172,3 +172,33 @@ IndexManager.readBoundEmbedding及readCurrentFts为内部、当前版本专用�
 
 
 PR #4第二轮限定整改：Memory/Chunk统一在INSERT前用可信Float32字节及完整预期绑定计算vector_digest，随行写入；同一事务内回读并逐字段核对预期绑定、字节与摘要，checkedVector仅验证真实持久化记录，失配回滚。新增两项真实SQLite AFTER INSERT替换合法单位向量回归：修复前均错误返回ready，修复后拒绝并回滚，移除触发器可正常重建。继续使用008，无新迁移；不改正式正文/事件/版本及此前已通过功能。实际typecheck/test/build/diff检查通过：240项通过、1项真实Qwen烟测未配置跳过。
+
+
+## Retrieval R1（元数据阶段）
+
+公共基线cc12ab9，实施路线见docs/superpowers/plans/2026-11-27-retrieval.md。
+`RetrievalFilterBuilder`（src/retrieval/filter-builder.ts）已实现buildRetrievalFilter，输入/输出沿用冻结1.3.0。支持业务明确条件和受控查询，例如`主题:主营业务 报告期:2025Q1`、`生命周期:invalidated`、`事件起:2025年2月 事件止:2025-03`；值列表用逗号分隔，字段子句用空白或分号分隔。查询中的日期是业务时间，系统截止as_of由可信调用方显式提供UTC毫秒时间；不自行猜测用户时区。业务参数与查询条件矛盾返回INVALID_INPUT；无法确定的明确限制（含否定、历史截止语句、空条件）要求改为明确参数，不静默执行另一查询。
+
+普通话题词仅为soft主题偏好。当前Read默认active；history/as_of及Update不预先排除invalidated。Update复用同公司Candidate主题作soft偏好，不匹配或修改旧记忆。复杂语义/LLM辅助解析尚未接入，不生成模型结果。
+
+`SourceStorage.selectRetrievalCandidates({request_id,subject,auth,filter})`是兼容内部读取能力，不增加公共Storage端口。结果OK/data.snapshots可为空，只表达元数据筛选，不能用作完整Retrieve结果或更新提案依据。该方法复用Storage授权、恢复与串行门禁；先通过原getMemory验证该公司权威文件/历史链，再执行白名单参数化SQL。历史先选截止时点最后版本，再按快照元数据筛选；报告期按规范编码集合精确相交，事件时间按年/月/日区间重叠，不宣称命中的跨期Memory全文均属于一个报告期。soft不进入WHERE，没有Top-K截断。
+
+内部检查发现同企业Memory事件按实际提交顺序出现系统时钟回退时，as_of请求保守返回ERROR/INCONSISTENT_STORAGE；当前读取不依赖该历史时间顺序。没有增加持久化全局时间水位，不保证检测已被外部删除的事件或跨进程墙钟精确性。旧legacy历史仍按Storage规则拒绝。全公司权威核验优先保证正确性，未宣称大规模性能目标；真实SQLite EXPLAIN验证使用既有公司复合索引。
+
+R2–R4尚未实现：两路召回/RRF/可选reranker、真实query向量、完整双模式结果与来源联调。R2索引读取必须继续扩展Storage内部串行边界，不得在本次候选返回释放锁后直接读取IndexManager。Read的资料兜底仍为独立Agent路径，不把资料包装为Memory。真实Qwen/LLM/BGE及T01–T21仍待相应阶段验收；本轮无新依赖、迁移或模型调用。
+
+R1交付检查：typecheck、test、build和git diff --check均通过；265项通过、1项真实Qwen烟测未配置跳过（17个测试文件通过、1个跳过），其中R1新增25项。
+
+
+PR #5限定审阅整改：R1增加有限自然语句规则，例如“2024年度现金流”“2025Q1营业收入”“2024H1/2024年上半年现金流”“已验证的现金流”“只看已失效记忆”，以及“不包括争议记录”（只排除disputed，不提升其余记录核验状态）。自然明确条件进入conditional_filters并标user/explicit，与可信业务或受控语法矛盾时INVALID_INPUT；相同条件保留原业务顺序和来源。普通主题/任意数字/纯偏好不被强制为硬条件。
+
+这不是通用自然语言理解：不支持的日期/状态表达、复杂期间范围、多期间组合、否定或偏好混合范围明确拒绝，要求结构化输入；例如“2025年现金流”“核验通过的现金流”暂不猜测。解析在消费正向条件前检查否定，防止“不需要已验证记忆”反向变成verified；未接入LLM。
+
+事件筛选改为数值Julian日半开区间：合法四位年/月/日转起点，并按公历闰年规则计算长度，避免SQLite date()生成10000年返回NULL及ISO扩展年份字符串错误排序。真实SQLite覆盖9999年/12月/12月31日、跨年及闰日，当前与历史快照过滤使用同一规则。两条不同年度的真实Memory已验证自然年份在SQL候选范围生效。
+
+本轮实际验证：typecheck、test（304通过、1真实Qwen未配置跳过）、build、git diff --check；没有更改冻结日期Schema或Storage/Writer/索引架构，没有新增依赖/迁移。R2–R4和真实模型验收仍未实现。
+
+
+PR #5第二轮限定收口：自然语句仅支持单个标准报告期及此前已支持的独立状态短语，不支持自由语句事件日期、开放时间范围或并列/备选状态条件。受控field:value先完整解析；在消费任何自然正向短语之前检查这些超范围结构并返回INVALID_INPUT，不能截断后返回OK。小写q/h报告期也要求显式改为标准大写或结构化参数。例如“2024-02-01发生的重大事件”“2024年度及以后现金流”“只看已验证或待核验记录”“2025q1营业收入”均明确拒绝；事件起/止字段和verification_status结构化列表仍可完整表达需求。本轮不扩大到通用自然语言理解；单年度/单状态/普通主题/普通数字/纯偏好保持原行为，复杂范围由调用方澄清并结构化。
+
+本轮实际检查：typecheck、test、build及git diff --check通过；316项通过、1项真实Qwen未配置跳过。新增12项回归，其中11个反例在修复前实际返回OK而失败；结构化日期和多状态对照保持通过。

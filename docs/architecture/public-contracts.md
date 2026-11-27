@@ -1,6 +1,6 @@
 # V1.3 公共契约（1.3.0，已冻结）
 
-依据 REQUIREMENTS.md §2、4–10。原文保持不变，工程决议见 [V1.3-contract-decisions.md](./V1.3-contract-decisions.md)。当前已提供类型、Zod 运行时校验与 13 个接口声明；Storage 六个端口已实现，Extraction/Update/Retrieval 仍未实现正式业务。按最终技术复审及维护者冻结授权启用 formalPolicy；审批来源见决议文档。
+依据 REQUIREMENTS.md §2、4–10。原文保持不变，工程决议见 [V1.3-contract-decisions.md](./V1.3-contract-decisions.md)。当前已提供类型、Zod 运行时校验与 13 个接口声明；Storage 六个端口已实现，Extraction/Update仍未实现正式业务；Retrieval仅R1 buildRetrievalFilter已实现，完整检索端口尚未实现。按最终技术复审及维护者冻结授权启用 formalPolicy；审批来源见决议文档。
 
 ## 代码入口与验证方式
 
@@ -105,3 +105,8 @@ checked 包含无需重建的已检查项目，rebuilt 仅计本次修复；零 
 ## Read 无 Memory 命中的资料兜底
 
 NO_MATCH 保留 Memory 检索语义。Agent 独立资料路径定位可信 SourceRef 后，可调用 resolveSources 获取同企业/权限/as_of 内的 Documents/Context 证据，明确展示为资料而非正式 Memory。resolveSources 不负责发现未知来源，定位与编排尚未实现；缺引用时报告信息缺口。不得向 Update 注入伪造 hit，或用资料兜底覆盖原 ERROR/PARTIAL 检索状态。
+
+
+## R1实际适配状态（2026-11-27）
+
+RetrievalFilterBuilder实现buildRetrievalFilter；Storage新增非公共selectRetrievalCandidates，完整Schema、User→Auth→Input和恢复/串行门禁不变，返回已验证snapshot列表。内部结果不代替RetrievalResult，不支持提案决策。参数化SQL只执行conditional；soft保留待后续召回/排序。历史先选最后已发布版本，再筛快照；真实未创建版本跳过，错误不得当空。没有修改冻结Schema或13端口签名。完整retrieveForRead/retrieveForUpdate及来源/模型联调留R2–R4。

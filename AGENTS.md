@@ -57,7 +57,7 @@
 - 各端口成功/部分/失败与 data 内容联合校验。Retrieval NO_MATCH 保留诊断；ERROR/PARTIAL 不授权 ADD。commit PARTIAL 仅为已发布但索引待恢复；不确定发布须保留同 operation_id 恢复，禁止重复 ADD。SKIP 重放无版本/事件。
 - [Sn] 对应该版本 source_refs[n-1]；重排/去重同步重写正文，保留不可变历史。结构验证不等于来源真实性/权限验证。
 - 全部端口的可信入口先验证最小请求头，识别 User 后返回 UNSUPPORTED_SUBJECT，再授权 FORBIDDEN，再完整 Schema 验证 INVALID_INPUT；不得把这三种状态混淆。
-- PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 启动；Extraction/Update/Retrieval 仍只保留接口，Storage stash 不得恢复或改写。
+- PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 启动；Extraction/Update 仍只保留接口；Retrieval已启动R1，Storage stash 不得恢复或改写。
 
 - Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位/Agent 编排尚未实现。
 
@@ -81,3 +81,9 @@
 - 005协议经维护者批准：待发布区与同步最终发布临界区区分prepared_at和正式时间，恢复只重定时未发布意图，不改已发布历史。旧004未发布隔离，旧时间不可信的as_of明确错误；墙钟回退暂停发布。公共domain及001–004不可改写。详见docs/architecture/PR3-publication-proposal.md。
 
 - PR #4整改：008向量摘要统一绑定字节/对象/规范输入/模型；NULL旧行不可补签，须真实Provider重新生成。当前向量/FTS读取须校验可信当前Snapshot与head，不接受旧版残留行；fts-zh-v2规范化大小写。HTTP只允许私有IP字面量并直连，拒绝DNS及公网/mapped IPv6；真实模型仍待验收。
+
+## Retrieval阶段边界
+
+- R1已实现buildRetrievalFilter及Storage兼容内部selectRetrievalCandidates；内部空候选不是完整Retrieval NO_MATCH，不授权ADD。
+- 筛选复用Storage授权/串行/恢复/getMemory；先验证权威再SQL，历史先选版本再按snapshot筛选，禁止当前active裁剪历史。as_of时同企业提交序出现跨Memory时钟回退则保守报错，不改Writer时间语义。
+- R1解析为受控字段语法与soft主题；不确定明确限制拒绝，不默认调用或模拟模型。R2/R3/R4未实现，不宣称完整检索。后续索引读取必须在Storage串行边界内，不得绕过摘要/权威校验。
