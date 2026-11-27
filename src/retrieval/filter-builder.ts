@@ -50,6 +50,14 @@ export class RetrievalFilterBuilder implements Pick<MemoryRetrieval, 'buildRetri
       addClause(field, next);
       return '';
     });
+    // Finite natural grammar: one report period and individual state restrictions.
+    // Free-form calendar dates, open ranges and state alternatives require structured
+    // fields. Check their syntax before consuming a supported positive fragment.
+    const explicitDate = /\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?|\d{4}[qh]\d+/.test(residual);
+    const openPeriod = /(?:年度|半年|[QH]\d+)\s*(?:及|以及)?(?:以前|以后|之前|之后|以来|起)/.test(residual);
+    const stateTerms = residual.match(/已验证|已核实|待核验|失效|有效|争议/g) ?? [];
+    const compoundState = stateTerms.length > 0 && (/(或|以及|、)/.test(residual) || (stateTerms.length > 1 && /[和及与,，]/.test(residual)));
+    if (explicitDate || openPeriod || compoundState) return failure(request_id, 'INVALID_INPUT', 'Unsupported explicit date, range or state combination; use structured conditions');
     // A narrow natural grammar recognizes explicit periods and state restrictions.
     // Reject ranges/negations before removing recognized phrases, so a surviving
     // positive phrase cannot reverse a negative or silently truncate a range.

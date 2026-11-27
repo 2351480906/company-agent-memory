@@ -102,3 +102,18 @@ describe('natural explicit restrictions', () => {
 });
 
 
+
+describe('finite grammar rejects partial explicit restrictions',()=>{
+  it.each([
+    '2024-02-01发生的重大事件','2024-02发生的重大事件','2024/02/01发生的重大事件',
+    '2024年度及以后现金流','2024年度以前现金流','2024年度以来现金流',
+    '只看已验证或待核验记录','只看已验证以及待核验记录','只看已验证、待核验记录',
+    '2025q1营业收入','2025h1现金流',
+  ])('rejects unsupported restriction before consuming any positive fragment: %s',async query_text=>{
+    expect(await builder.buildRetrievalFilter({...input,query_text})).toMatchObject({status:'INVALID_INPUT'});
+  });
+  it('keeps structured date and multi-status values intact',async()=>{
+    const f=await ok({query_text:'事件起:2024-02-01 事件止:2024-02-01 核验状态:verified,pending'});
+    expect(f.conditional_filters).toMatchObject({event_from:'2024-02-01',event_to:'2024-02-01',verification_status:['verified','pending']});
+  });
+});
