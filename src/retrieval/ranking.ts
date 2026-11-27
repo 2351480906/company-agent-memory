@@ -10,7 +10,7 @@ function compareRank(a: RankedRef, b: RankedRef): number {
     || a.version - b.version;
 }
 
-function validateUnitVector(vector: readonly number[], dimensions: number): void {
+function validateUnitVector(vector: readonly number[], dimensions: number): number {
   if (vector.length === 0 || vector.length !== dimensions) {
     throw new Error('Embedding dimensions must be nonempty and match');
   }
@@ -19,23 +19,25 @@ function validateUnitVector(vector: readonly number[], dimensions: number): void
     if (!Number.isFinite(value)) throw new Error('Embedding values must be finite');
     squaredNorm += value * value;
   }
-  if (!Number.isFinite(squaredNorm) || Math.abs(squaredNorm - 1) > 1e-6) {
+  const norm = Math.sqrt(squaredNorm);
+  if (!Number.isFinite(norm) || Math.abs(norm - 1) > 1e-3) {
     throw new Error('Embedding must be a normalized unit vector');
   }
+  return norm;
 }
 
 export function exactSearch(
   query: readonly number[],
   candidates: readonly { memory_id: string; version: number; vector: readonly number[] }[],
 ): RankedRef[] {
-  validateUnitVector(query, query.length);
+  const queryNorm = validateUnitVector(query, query.length);
   return candidates.map(({ memory_id, version, vector }) => {
-    validateUnitVector(vector, query.length);
+    const candidateNorm = validateUnitVector(vector, query.length);
     let score = 0;
     for (let index = 0; index < query.length; index++) {
-      score += query[index]! * vector[index]!;
+      score += (query[index]! / queryNorm) * (vector[index]! / candidateNorm);
     }
-    return { memory_id, version, score };
+    return { memory_id, version, score: Math.max(-1,Math.min(1,score)) };
   }).sort(compareRank);
 }
 

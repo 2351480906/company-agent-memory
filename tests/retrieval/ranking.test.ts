@@ -37,6 +37,14 @@ describe('exactSearch', () => {
   it('returns no hits for valid query without candidates', () => {
     expect(exactSearch([0.6, 0.8], [])).toEqual([]);
   });
+
+  it('accepts Storage-valid near-unit Float32 vectors and computes bounded cosine', () => {
+    const near = Math.fround(1.0004);
+    const result = exactSearch([1, 0], [{ memory_id: 'a', version: 1, vector: [near, 0] }]);
+    expect(result[0]?.score).toBeCloseTo(1, 12);
+    expect(result[0]?.score).toBeLessThanOrEqual(1);
+    expect(() => exactSearch([1, 0], [{ memory_id: 'bad', version: 1, vector: [1.002, 0] }])).toThrow();
+  });
 });
 
 describe('reciprocalRankFusion', () => {
