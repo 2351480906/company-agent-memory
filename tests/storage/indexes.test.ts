@@ -320,3 +320,49 @@ describe('version-bound SQLite index manager', () => {
   });
 
 });
+
+describe('authorized FTS ranking adapter', () => {
+  it('returns actual SQLite scores within verified candidate rows using company aliases', async () => {
+    const { db, saveMemory } = setup();
+    const a = memory(1, '示例机器人股份有限公司 alpha alpha。[S1]');
+    const b = memory(1, '示例机器人股份有限公司 beta。[S1]');
+    b.snapshot.memory_id = b.snapshot.metadata.memory_id = 'memB';
+    saveMemory(a); saveMemory(b);
+    const indexes = new IndexManager({ db, provider: undefined, readMemory: async (_, id) => structuredClone(id === 'mem' ? a : b), readDocument: async () => document() });
+    await indexes.syncMemory('cmp', 'mem', 1, 'fts');
+    await indexes.syncMemory('cmp', 'memB', 1, 'fts');
+    db.prepare("INSERT INTO memory_fts SELECT 'other',memory_id,memory_version,content_hash,input_hash,recipe_version,title,topic_label,body FROM memory_fts WHERE memory_id='mem'").run();
+    const query = safeMatch('示例机器人股份有限公司', ['示例机器人股份有限公司']);
+    const expected = db.prepare('SELECT memory_id,memory_version AS version,bm25(memory_fts) AS score FROM memory_fts WHERE company_id=? AND memory_fts MATCH ? ORDER BY score,memory_id COLLATE BINARY,version').all('cmp',query).map(row => ({...row}));
+    expect(await indexes.rankCurrentFts('cmp', [b.snapshot,a.snapshot], '示例机器人股份有限公司')).toEqual({ matches: expected, missing: [] });
+    expect((await indexes.rankCurrentFts('cmp', [b.snapshot], '示例机器人股份有限公司')).matches).toEqual(expected.filter(row => row.memory_id === 'memB'));
+    expect(await indexes.rankCurrentFts('cmp', [a.snapshot], '!!')).toEqual({matches: [], missing: []});
+    db.prepare("UPDATE memory_fts SET body='damaged' WHERE company_id='cmp' AND memory_id='mem'").run();
+    expect(await indexes.rankCurrentFts('cmp', [a.snapshot], 'alpha')).toEqual({matches: [],missing: ['mem']});
+  });
+
+  it('rejects mismatched authority and never borrows a current row for historical candidates', async () => {
+    const { db, saveMemory } = setup(); const current = memory(2); saveMemory(current);
+    const indexes = manager(db, undefined, current);
+    await indexes.syncMemory('cmp','mem',2,'fts');
+    expect(await indexes.rankCurrentFts('cmp',[memory().snapshot],'机器人')).toEqual({matches: [],missing: ['mem']});
+    await expect(indexes.rankCurrentFts('other',[current.snapshot],'机器人')).rejects.toThrow();
+    await expect(indexes.rankCurrentFts('cmp',[{...current.snapshot,body:'forged'}],'机器人')).rejects.toThrow();
+  });
+
+  it('explains unavailable vector bindings without returning unverified vectors', async () => {
+    const { db } = setup(); const provider = new ControlledProvider(descriptor); const indexes = manager(db,provider);
+    const value = binding(memory(),provider);
+    expect(indexes.explainUnavailableEmbedding(value)).toBe('missing');
+    await indexes.syncMemory('cmp','mem',1,'embeddings');
+    expect(indexes.explainUnavailableEmbedding({...value,descriptor:{...descriptor,revision:'b'.repeat(40)}})).toBe('binding_mismatch');
+    db.prepare('UPDATE memory_embeddings SET vector_digest=?').run('f'.repeat(64));
+    expect(indexes.explainUnavailableEmbedding(value)).toBe('integrity_failure');
+  });
+
+  it('propagates FTS SQL failures rather than reporting missing candidate indexes', async () => {
+    const { db } = setup(); const indexes = manager(db,undefined);
+    db.exec('DROP TABLE memory_fts');
+    await expect(indexes.rankCurrentFts('cmp',[memory().snapshot],'机器人')).rejects.toThrow();
+  });
+});

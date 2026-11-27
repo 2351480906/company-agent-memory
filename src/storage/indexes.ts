@@ -4,7 +4,7 @@ import { z } from 'zod';
 import * as c from '../domain/contracts.js';
 import type { EmbeddingDescriptor, EmbeddingProvider } from '../providers/embedding.js';
 import { decodeEmbedding, encodeEmbedding, indexInputHash, normalizeEmbedding } from './embeddings.js';
-import { domainLexicon, lexicalDescriptor, memoryIndexText, normalizeIndexText, tokenize, topicLabels, type LexicalDescriptor } from './index-text.js';
+import { domainLexicon, lexicalDescriptor, memoryIndexText, normalizeIndexText, safeMatch, tokenize, topicLabels, type LexicalDescriptor } from './index-text.js';
 import { canonical } from './source-files.js';
 
 export type IndexScope = 'fts' | 'embeddings' | 'all';
@@ -193,6 +193,39 @@ export class IndexManager {
     const title=tokenize(snapshot.metadata.title,dictionary.words).join(' '), body=tokenize(snapshot.body,dictionary.words).join(' ');
     if(row.title!==title || row.body!==body || row.topic_label!==tokenize(topicLabels[snapshot.metadata.topic_key as c.TopicKey],dictionary.words).join(' ')) return null;
     return {title,body};
+  }
+
+  /** Caller holds the SourceStorage authorization/recovery/serial gate throughout this read. */
+  async rankCurrentFts(company: string, candidates: readonly c.HistoricalSnapshot[], query: string): Promise<{ matches: { memory_id: string; version: number; score: number }[]; missing: string[] }> {
+    const missing: string[] = [];
+    const rowids: number[] = [];
+    const match = safeMatch(query,this.dictionary(company).words);
+    if (this.preflight('fts','memory')) throw new Error('Shared FTS integrity check failed');
+    for (const candidate of candidates) {
+      const snapshot = c.historicalSnapshotSchema.parse(candidate);
+      if (snapshot.metadata.company_id !== company) throw new Error('Candidate company mismatch');
+      const head = this.db.prepare('SELECT version FROM memories WHERE company_id=? AND memory_id=?').get(company,snapshot.memory_id);
+      if (!head || head.version !== snapshot.version) { missing.push(snapshot.memory_id); continue; }
+      const current = await this.memory(company,snapshot.memory_id,snapshot.version);
+      if (canonical(current.snapshot) !== canonical(snapshot)) throw new Error('Candidate differs from trusted current snapshot');
+      if (!await this.readCurrentFts(company,snapshot.memory_id,snapshot.version)) { missing.push(snapshot.memory_id); continue; }
+      const row = this.db.prepare('SELECT rowid FROM memory_fts WHERE company_id=? AND memory_id=?').get(company,snapshot.memory_id);
+      rowids.push(z.number().int().parse(row?.rowid));
+    }
+    if (!match || rowids.length === 0) return { matches: [], missing };
+    const rows = this.db.prepare(`SELECT memory_id,memory_version AS version,bm25(memory_fts) AS score FROM memory_fts
+      WHERE company_id=? AND rowid IN (SELECT value FROM json_each(?)) AND memory_fts MATCH ?
+      ORDER BY score ASC,memory_id COLLATE BINARY ASC,memory_version ASC`).all(company,JSON.stringify(rowids),match);
+    return { matches: rows.map(row => ({ memory_id: z.string().parse(row.memory_id), version: z.number().int().positive().parse(row.version), score: z.number().finite().parse(row.score) })), missing };
+  }
+
+  /** Diagnostic only, after readBoundEmbedding returned null within the authorized caller gate. */
+  explainUnavailableEmbedding(binding: MemoryEmbeddingBinding): 'missing' | 'binding_mismatch' | 'integrity_failure' {
+    const row = this.db.prepare('SELECT * FROM memory_embeddings WHERE company_id=? AND memory_id=?').get(binding.company_id,binding.memory_id);
+    if (!row) return 'missing';
+    try { checkedVector(row,z.number().int().positive().parse(row.embedding_dim)); }
+    catch { return 'integrity_failure'; }
+    return 'binding_mismatch';
   }
 
   private preflight(scope: IndexScope, table: 'memory' | 'document' | 'both'): IndexReport | null {

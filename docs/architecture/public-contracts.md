@@ -110,3 +110,8 @@ NO_MATCH 保留 Memory 检索语义。Agent 独立资料路径定位可信 Sourc
 ## R1实际适配状态（2026-11-27）
 
 RetrievalFilterBuilder实现buildRetrievalFilter；Storage新增非公共selectRetrievalCandidates，完整Schema、User→Auth→Input和恢复/串行门禁不变，返回已验证snapshot列表。内部结果不代替RetrievalResult，不支持提案决策。参数化SQL只执行conditional；soft保留待后续召回/排序。历史先选最后已发布版本，再筛快照；真实未创建版本跳过，错误不得当空。没有修改冻结Schema或13端口签名。完整retrieveForRead/retrieveForUpdate及来源/模型联调留R2–R4。
+
+
+## R2内部适配状态
+
+只新增SourceStorage.recallCurrentCandidates，输入沿用内部R1 SelectionInput；公共domain及13端口签名不变，正式retrieveForRead/retrieveForUpdate仍未实现。门禁内选择同一合法候选集并执行FTS/BM25、query向量/Exact Search、RRF；IndexManager只增加只读适配方法。当前版本绑定及摘要完整检查不变。内部OK空候选/PARTIAL/ERROR不能直接当Update无旧记忆结论；R4负责完整封套、模式与诊断映射。R2历史请求拒绝，R3另行实现。真实Qwen与可选BGE验收没有因工程测试而完成。

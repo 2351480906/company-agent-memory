@@ -202,3 +202,22 @@ PR #5限定审阅整改：R1增加有限自然语句规则，例如“2024年度
 PR #5第二轮限定收口：自然语句仅支持单个标准报告期及此前已支持的独立状态短语，不支持自由语句事件日期、开放时间范围或并列/备选状态条件。受控field:value先完整解析；在消费任何自然正向短语之前检查这些超范围结构并返回INVALID_INPUT，不能截断后返回OK。小写q/h报告期也要求显式改为标准大写或结构化参数。例如“2024-02-01发生的重大事件”“2024年度及以后现金流”“只看已验证或待核验记录”“2025q1营业收入”均明确拒绝；事件起/止字段和verification_status结构化列表仍可完整表达需求。本轮不扩大到通用自然语言理解；单年度/单状态/普通主题/普通数字/纯偏好保持原行为，复杂范围由调用方澄清并结构化。
 
 本轮实际检查：typecheck、test、build及git diff --check通过；316项通过、1项真实Qwen未配置跳过。新增12项回归，其中11个反例在修复前实际返回OK而失败；结构化日期和多状态对照保持通过。
+
+
+## Retrieval R2（内部混合召回）
+
+基线d4562c4，计划见docs/superpowers/plans/2026-11-27-retrieval-r2.md。`SourceStorage.recallCurrentCandidates`接受R1同形输入，在同一可信read授权、恢复及串行门禁内完成R1筛选→FTS与向量验证/读取→查询编码→两路排名→RRF；不能在候选释放锁后直接访问IndexManager。Provider网络等待期间Writer也排队，返回前再校验全部候选权威，防止通道失败掩盖正文损坏。
+
+IndexManager只扩展只读rankCurrentFts/explainUnavailableEmbedding适配器，不改变已审阅的索引写入/摘要/迁移。FTS复用fts-zh-v2、企业名/别名/领域词典及safeMatch；有效rowid白名单和企业条件绑定在MATCH SQL内，真实bm25升序。BM25使用SQLite共享FTS表的全表语料统计，未承诺企业独立统计；候选与结果仍严格企业隔离。
+
+只调用既有Qwen Provider编码本次query，复用qwenQueryText及固定英文研究检索instruction，L2归一化后对readBoundEmbedding验证通过的合法向量进行真实内积Exact Search。不重新编码Memory，不写入/重建任何索引。模型revision/runtime/dim/recipe、版本及content/input/digest失配均拒绝；诊断区分missing、binding_mismatch、integrity_failure。查询instruction/recipe为当前实现，不声称已由真实模型效果验收。
+
+两路先过滤、后按各自Top-K截断，RRF以(memory_id,version)融合真实排名，默认k=60；ASCII ID/version稳定平局，soft主题只辅助RRF同分。显式可信memory_ids在合法候选内优先保留，可超过普通Top-K；RRF贡献为0时也不伪造通道得分。分数是相关性信号，不是事实置信度。宿主可通过`SourceStorage.open(root, db, {embeddingProvider,retrieval:{keyword_top_k:30,vector_top_k:30,top_k:10,rrf_k:60}})`配置，模型不由客户端或LLM选择。
+
+内部封套的hits包含完整已验证snapshot、exact标记和真实scores；diagnostics包含候选数及两路state/missing/code/reason。单路故障或覆盖不全为PARTIAL，保留真实结果，即使hits为空也不解释为NO_MATCH。两路全不可用且无精确命中为ERROR；有权威精确命中可PARTIAL，不能伪造关键词或向量分数。空候选OK只表示内部完整元数据筛选，不能授权ADD。空查询不伪造排名；as_of/history索引召回明确ERROR/SOURCE_UNAVAILABLE，即使目标仍是当前版本也不借用当前索引，留R3处理。
+
+R2未实现正式retrieveForRead/retrieveForUpdate、历史安全召回、来源组装和Agent资料兜底。排序模块独立，后续可接可选Reranker，本轮未部署或启用BGE。无新增依赖/迁移，真实Qwen烟测仍未配置待验收；可控Provider/HTTP夹具仅供测试。R1已通过的解析、SQL、日期边界及Writer发布协议保持不变。
+
+R2实际检查：typecheck、test、build、git diff --check通过；355项通过、1项真实Qwen烟测未配置跳过（19文件通过、1跳过），新增39项。独立复核无剩余阻断；模型IO期间权威消失的NO_MATCH误传播已以失败回归复现并修复。
+
+PR #6 限定整改：R1 有限语法解析同时提供 R2 内部相关性文本；原始 `query_text`、明确条件及来源保持不变。已解析的字段、报告期、状态和 ID 不作为 FTS/Embedding 查询词；自由问题保留原文本，纯单主题可用标准主题标签。只有报告期/状态或多个主题而无可用语义文本时，R2 不伪造排名，完整元数据路由留 R4。手工构造的 Filter 若缺失查询中明确限制则返回 INVALID_INPUT。整改后实测 typecheck、test（360通过、1真实Qwen烟测跳过）、build、diff check 均通过。P2 待 R4 处理精确 ID 部分未命中的诊断；向量容差一致性、共享 BM25 统计及规模性能另行评估。
