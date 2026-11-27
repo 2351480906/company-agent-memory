@@ -23,7 +23,7 @@ describe('explicit live Qwen embedding smoke test', () => {
     const db = openStorageDatabase(join(root, 'memory.db'));
     const store = await SourceStorage.open(root, db, { embeddingProvider: provider });
     try {
-      db.prepare('INSERT INTO companies VALUES(?,?,?,?,?,?)').run('cmp_live', 'Synthetic Live Example', '[]', '2026', '2026');
+      db.prepare('INSERT INTO companies VALUES(?,?,?,?,?)').run('cmp_live', 'Synthetic Live Example', '[]', '2026', '2026');
       const auth = { principal_id: 'live_smoke', actor_type: 'system' as const, authorized_company_ids: ['cmp_live'], capabilities: ['read' as const, 'write' as const] };
       const header = { request_id: 'req_live', subject: { type: 'company' as const, id: 'cmp_live' }, auth };
       const context = await store.appendContext({ ...header, operation_id: 'op_live_context', session_id: 'session_live', source_type: 'research_record', messages: [{ message_id: 'msg_live', role: 'user', body: 'Synthetic non-sensitive robotics embedding sample.', occurred_at: '2026-01-01T00:00:00.000Z', source_refs: [] }] });

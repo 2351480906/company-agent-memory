@@ -96,7 +96,7 @@ export class IndexManager {
       if (scope === 'embeddings') return await this.syncMemoryEmbedding(company, id, version);
       const fts = await this.syncMemoryFts(company, id, version);
       try { return combine(fts, await this.syncMemoryEmbedding(company, id, version)); }
-      catch { return combine(fts, unavailable('INCONSISTENT_STORAGE', `Memory ${id} embedding binding verification failed`)); }
+      catch { return combine(fts, unavailableWithCheck('INCONSISTENT_STORAGE', `Memory ${id} embedding binding verification failed`)); }
     } catch {
       return unavailable('INCONSISTENT_STORAGE', `Memory ${id} authority or binding verification failed`);
     }
@@ -327,12 +327,19 @@ export class IndexManager {
   }
 
   private orphanWarnings(company: string, scope: IndexScope): string[] {
-    if (scope === 'embeddings') return [];
     const warnings: string[] = [];
-    const memories = this.db.prepare(`SELECT f.memory_id FROM memory_fts f WHERE f.company_id=? AND NOT EXISTS(SELECT 1 FROM memories m WHERE m.company_id=f.company_id AND m.memory_id=f.memory_id)`).all(company);
-    const chunks = this.db.prepare(`SELECT f.chunk_id FROM document_fts f WHERE f.company_id=? AND NOT EXISTS(SELECT 1 FROM document_chunks c JOIN documents d ON d.document_id=c.document_id WHERE d.company_id=f.company_id AND c.chunk_id=f.chunk_id)`).all(company);
-    for (const row of memories) warnings.push(`orphan Memory FTS row excluded: ${String(row.memory_id)}`);
-    for (const row of chunks) warnings.push(`orphan Chunk FTS row excluded: ${String(row.chunk_id)}`);
+    if (scope !== 'embeddings') {
+      const memories = this.db.prepare(`SELECT f.memory_id FROM memory_fts f WHERE f.company_id=? AND NOT EXISTS(SELECT 1 FROM memories m WHERE m.company_id=f.company_id AND m.memory_id=f.memory_id)`).all(company);
+      const chunks = this.db.prepare(`SELECT f.chunk_id FROM document_fts f WHERE f.company_id=? AND NOT EXISTS(SELECT 1 FROM document_chunks c JOIN documents d ON d.document_id=c.document_id WHERE d.company_id=f.company_id AND c.chunk_id=f.chunk_id)`).all(company);
+      for (const row of memories) warnings.push(`orphan Memory FTS row excluded: ${String(row.memory_id)}`);
+      for (const row of chunks) warnings.push(`orphan Chunk FTS row excluded: ${String(row.chunk_id)}`);
+    }
+    if (scope !== 'fts') {
+      const memories = this.db.prepare(`SELECT e.memory_id FROM memory_embeddings e WHERE e.company_id=? AND NOT EXISTS(SELECT 1 FROM memories m WHERE m.company_id=e.company_id AND m.memory_id=e.memory_id)`).all(company);
+      const chunks = this.db.prepare(`SELECT e.chunk_id FROM document_chunk_embeddings e WHERE e.company_id=? AND NOT EXISTS(SELECT 1 FROM document_chunks c JOIN documents d ON d.document_id=c.document_id WHERE d.company_id=e.company_id AND c.chunk_id=e.chunk_id)`).all(company);
+      for (const row of memories) warnings.push(`orphan Memory embedding row excluded: ${String(row.memory_id)}`);
+      for (const row of chunks) warnings.push(`orphan Chunk embedding row excluded: ${String(row.chunk_id)}`);
+    }
     return warnings;
   }
 }

@@ -155,4 +155,4 @@ Memory FTS/向量绑定 company、memory_id、version、content_hash、input_has
 
 真实模型烟测为 tests/providers/qwen-live.test.ts，只有同时设置 `QWEN_EMBEDDING_ENDPOINT`、`QWEN_EMBEDDING_REVISION`、`QWEN_EMBEDDING_DIMENSIONS`、`QWEN_EMBEDDING_RUNTIME` 才执行；可选 `QWEN_EMBEDDING_API_KEY` 不得提交。测试发送固定非敏感虚构样例并验证真实响应落盘及版本/模型绑定。本次环境未配置该服务，烟测明确跳过，HTTP 夹具和 ControlledProvider 仅证明适配/故障逻辑，不能记为真实模型验收。
 
-本次完整工程验证：typecheck、build、git diff --check 通过；16 个测试文件中 15 个通过、1 个真实模型文件按配置跳过，共 203 项通过、1 项跳过。冻结 src/domain、REQUIREMENTS.md 与迁移 001–006 相对 PR #3 基线 diff 为空，main 未修改，Storage stash 仍为原 `storage-wip-before-demo-ui`。以上不是 T01–T21 或真实模型服务验收。
+本次完整工程验证：typecheck、build、git diff --check 通过；16 个测试文件中 15 个通过、1 个真实模型文件按配置跳过，共 207 项通过、1 项跳过。独立审阅发现的向量孤立/跨企业错绑报告、orphan-only 状态、失败检查计数及 live 烟测 SQL 均已补充回归并修复；未知派生行仍只报告、不删除。冻结 src/domain、REQUIREMENTS.md 与迁移 001–006 相对 PR #3 基线 diff 为空，main 未修改，Storage stash 仍为原 `storage-wip-before-demo-ui`。以上不是 T01–T21 或真实模型服务验收。

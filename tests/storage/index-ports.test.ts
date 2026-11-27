@@ -179,7 +179,7 @@ describe('Storage index ports and publication completion', () => {
     expect(await store.commitMemory(input)).toMatchObject({ status: 'PARTIAL', data: { recovery: 'indexes_pending' }, error: { code: 'INCONSISTENT_STORAGE' } });
     expect(db.prepare('SELECT count(*) AS n FROM memory_fts').get()?.n).toBe(1);
     expect(db.prepare('SELECT count(*) AS n FROM memory_embeddings').get()?.n).toBe(0);
-    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'PARTIAL', data: { checked: 1, rebuilt: 0 } });
+    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'PARTIAL', data: { checked: 2, rebuilt: 0 } });
     const event = db.prepare('SELECT * FROM memory_events').get();
     db.exec('DROP TRIGGER fail_memory_embedding');
     expect(await store.commitMemory(input)).toMatchObject({ status: 'OK', data: { outcome: 'replayed', recovery: 'none' } });
@@ -217,5 +217,13 @@ describe('Storage index ports and publication completion', () => {
     expect(await readFile(join(root, 'companies/cmp_001/documents/unknown.txt'), 'utf8')).toBe('unregistered bytes');
     expect(db.prepare('SELECT count(*) AS n FROM document_fts').get()?.n).toBe(0);
     expect(db.prepare('SELECT count(*) AS n FROM document_chunk_embeddings').get()?.n).toBe(0);
+  });
+
+  it('returns ERROR rather than a usable partial result for an orphan-only company rebuild', async () => {
+    const { db, store } = await setup(new ControlledProvider());
+    db.prepare(`INSERT INTO memory_fts(company_id,memory_id,memory_version,content_hash,input_hash,recipe_version,title,topic_label,body)
+      VALUES('cmp_001','orphan_memory',1,?,?,'unknown','orphan','orphan','orphan')`).run('a'.repeat(64), 'b'.repeat(64));
+    expect(await store.rebuildIndexes({ ...rebuild, scope: 'fts' })).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE' } });
+    expect(db.prepare("SELECT count(*) AS n FROM memory_fts WHERE memory_id='orphan_memory'").get()?.n).toBe(1);
   });
 });

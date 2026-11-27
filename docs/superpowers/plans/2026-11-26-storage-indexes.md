@@ -8,7 +8,7 @@
 
 **Tech Stack:** TypeScript、Node24内置fetch/Intl.Segmenter/node:sqlite、现有Zod/Vitest；计划无新增依赖。
 
-**Spec:** [storage-indexes-design](../specs/2026-11-26-storage-indexes-design.md)。状态：Task 1–3 已实施并通过定向回归；Task 4 故障测试、文档和完整工程检查已完成，独立审阅及PR交付进行中。
+**Spec:** [storage-indexes-design](../specs/2026-11-26-storage-indexes-design.md)。状态：Task 1–4 已实施，故障测试、文档、独立审阅整改和完整工程检查已完成；PR交付进行中。
 
 ## Global Constraints
 
@@ -74,7 +74,7 @@
 - [x] 真实模型烟测入口需显式端点/模型修订版/维度，未配置跳过并记录原因；真实配置时发送固定非敏感样例，校验真实响应及落盘。禁止用HTTP夹具替代此记录。
 - [x] README记录本地/内网服务配置、状态矩阵、重建调用、中文实测、当前版本限制及尚未验证项；说明无新增依赖及Node内置能力用途。
 - [x] 执行pnpm typecheck、pnpm test、pnpm build、git diff --check；记录实际数量和烟测执行/跳过状态。
-- [ ] 读取冻结domain/需求/旧迁移diff为空，核验main和stash未变；完成独立代码审阅并处理本轮问题。
+- [x] 读取冻结domain/需求/旧迁移diff为空，核验main和stash未变；完成独立代码审阅并处理本轮问题。
 - [ ] 提交推送feature/storage，创建新的PR→develop，核验最新CI，报告SHA、测试、迁移影响和风险；暂停等待审阅，不合并。
 
 ## 计划自检

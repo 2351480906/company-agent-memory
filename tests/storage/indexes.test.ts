@@ -194,6 +194,35 @@ describe('version-bound SQLite index manager', () => {
     expect(db.prepare("SELECT count(*) AS n FROM memory_fts WHERE memory_id='unknown'").get()?.n).toBe(1);
   });
 
+  it.each(['embeddings', 'all'] as const)('reports and retains Memory and Chunk vector cross-company bindings in %s scope', async scope => {
+    const { db } = setup(true); const provider = new ControlledProvider(descriptor); const indexes = manager(db, provider);
+    db.prepare('INSERT INTO companies VALUES(?,?,?,?,?)').run('other', 'Other Company', '[]', '2026', '2026');
+    db.prepare(`INSERT INTO memories(memory_id,company_id,memory_category,memory_type,topic_key,title,file_path,source_refs_json,version,created_at,updated_at,content_hash)
+      VALUES('other_mem','other','company_profile','company_fact','main_business','Other','companies/other/memories/other_mem.md','[{"type":"context_message","context_id":"other_ctx","message_id":"other_msg"}]',1,'2026','2026',?)`).run('e'.repeat(64));
+    db.prepare(`INSERT INTO documents(document_id,company_id,filename,document_type,original_path,file_sha256,parse_status,uploaded_at)
+      VALUES('other_doc','other','other.md','annual_report','companies/other/documents/originals/other_doc.bin',?,'completed','2026')`).run('f'.repeat(64));
+    db.prepare('INSERT INTO document_chunks(chunk_id,document_id,chunk_index,content,chunk_hash) VALUES(?,?,?,?,?)').run('other_chk', 'other_doc', 0, 'Other content', 'a'.repeat(64));
+    const runtime = JSON.stringify({ runtime: descriptor.runtime, dimensions: descriptor.dimensions, document_recipe: descriptor.document_recipe, query_recipe: descriptor.query_recipe });
+    db.prepare(`INSERT INTO memory_embeddings(embedding_id,memory_id,embedding_model,embedding_dim,embedding_vector,input_hash,created_at,company_id,memory_version,content_hash,recipe_version,model_revision,runtime_config)
+      VALUES('orphan_memory_vector','other_mem',?,?,?,?,'2026','cmp',1,?,'test',?,?)`).run(descriptor.model, 2, encodeEmbedding([0.6, 0.8]), 'b'.repeat(64), 'c'.repeat(64), descriptor.revision, runtime);
+    db.prepare(`INSERT INTO document_chunk_embeddings(embedding_id,chunk_id,embedding_model,embedding_dim,embedding_vector,input_hash,created_at,company_id,document_id,chunk_index,chunk_hash,recipe_version,model_revision,runtime_config)
+      VALUES('orphan_chunk_vector','other_chk',?,?,?,?,'2026','cmp','other_doc',0,?,'test',?,?)`).run(descriptor.model, 2, encodeEmbedding([0.6, 0.8]), 'b'.repeat(64), 'c'.repeat(64), descriptor.revision, runtime);
+    const report = await indexes.rebuild('cmp', scope);
+    expect(report.warnings.join('\n')).toContain('other_mem');
+    expect(report.warnings.join('\n')).toContain('other_chk');
+    expect(report.available).toBe(scope === 'all' ? 4 : 2);
+    expect(db.prepare("SELECT count(*) AS n FROM memory_embeddings WHERE embedding_id='orphan_memory_vector'").get()?.n).toBe(1);
+    expect(db.prepare("SELECT count(*) AS n FROM document_chunk_embeddings WHERE embedding_id='orphan_chunk_vector'").get()?.n).toBe(1);
+  });
+
+  it('counts completed Document FTS separately from a failed vector transaction', async () => {
+    const { db } = setup(true); const provider = new ControlledProvider(descriptor); const indexes = manager(db, provider);
+    db.exec("CREATE TRIGGER fail_chunk_embedding BEFORE INSERT ON document_chunk_embeddings BEGIN SELECT RAISE(ABORT,'controlled chunk vector failure'); END");
+    expect(await indexes.syncDocument('cmp', 'doc', 'all')).toMatchObject({ checked: 2, rebuilt: 1, available: 1, error: { code: 'INCONSISTENT_STORAGE' } });
+    db.exec('DROP TRIGGER fail_chunk_embedding');
+    expect(await indexes.syncDocument('cmp', 'doc', 'all')).toMatchObject({ checked: 2, rebuilt: 1, available: 2, warnings: [] });
+  });
+
   it('stops on real shared FTS corruption instead of repairing other companies implicitly', async () => {
     const root = await temporaryDirectory('memory-fts-corruption-');
     const filename = join(root, 'memory.db');

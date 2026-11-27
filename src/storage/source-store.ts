@@ -165,7 +165,7 @@ export class SourceStorage implements MemoryStorage {
       const report=await this.indexes.rebuild(value.subject.id,value.scope);
       const data={checked:report.checked,rebuilt:report.rebuilt,warnings:report.warnings};
       if(!report.error&&report.available===report.checked&&report.warnings.length===0)return {request_id:value.request_id,status:'OK',data};
-      if(report.available===0&&report.error)return {request_id:value.request_id,status:'ERROR',error:{code:report.error.code,message:report.error.message,retryable:false}};
+      if(report.available===0&&(report.error||report.warnings.length>0))return {request_id:value.request_id,status:'ERROR',error:{code:report.error?.code??'INCONSISTENT_STORAGE',message:report.error?.message??report.warnings.join('; '),retryable:false}};
       return {request_id:value.request_id,status:'PARTIAL',data,error:{code:report.error?.code??'INCONSISTENT_STORAGE',message:report.error?.message??(report.warnings.join('; ')||'Index rebuild incomplete'),retryable:false}};
     });
   }
