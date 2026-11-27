@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import type { DatabaseSync } from 'node:sqlite';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
 import { z } from 'zod';
 import * as c from '../domain/contracts.js';
 import type { EmbeddingDescriptor, EmbeddingProvider } from '../providers/embedding.js';
@@ -84,6 +84,20 @@ function vectorDigest(row: { [key: string]: unknown }): string {
 function checkedVector(row: { [key: string]: unknown }, dimensions: number): number[] {
   if (typeof row.vector_digest !== 'string' || row.vector_digest !== vectorDigest(row)) throw new Error('Vector integrity mismatch');
   return decodeEmbedding(z.instanceof(Uint8Array).parse(row.embedding_vector), dimensions);
+}
+
+/** Called within the caller's transaction; never signs database readback bytes. */
+function insertCheckedVector(db: DatabaseSync, table: 'memory_embeddings' | 'document_chunk_embeddings', values: Record<string, SQLInputValue>): void {
+  const expected: Record<string, SQLInputValue> = {...values, vector_digest: vectorDigest(values)};
+  const columns = Object.keys(expected);
+  db.prepare(`INSERT INTO ${table}(${columns.join(',')}) VALUES(${columns.map(()=>'?').join(',')})`).run(...Object.values(expected));
+  const persisted = db.prepare(`SELECT * FROM ${table} WHERE embedding_id=?`).get(expected.embedding_id!);
+  if (!persisted) throw new Error('Persisted vector missing');
+  for (const [key,value] of Object.entries(expected)) {
+    const actual = persisted[key];
+    if (value instanceof Uint8Array ? !(actual instanceof Uint8Array) || !Buffer.from(value).equals(Buffer.from(actual)) : actual !== value) throw new Error('Persisted vector differs from trusted input');
+  }
+  checkedVector(persisted, z.number().int().positive().parse(expected.embedding_dim));
 }
 
 export class IndexManager {
@@ -295,11 +309,12 @@ export class IndexManager {
       const current = this.db.prepare('SELECT company_id,version,content_hash FROM memories WHERE memory_id=?').get(id);
       if (!current || current.company_id !== company || current.version !== version || current.content_hash !== snapshot.content_hash) throw new Error('Memory changed before vector commit');
       this.db.prepare('DELETE FROM memory_embeddings WHERE memory_id=?').run(id);
-      this.db.prepare(`INSERT INTO memory_embeddings(embedding_id,memory_id,embedding_model,embedding_dim,embedding_vector,input_hash,created_at,company_id,memory_version,content_hash,recipe_version,model_revision,runtime_config)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(`emb_${randomUUID().replaceAll('-', '')}`, id, this.provider.descriptor.model, this.provider.descriptor.dimensions, bytes, inputHash, new Date().toISOString(), company, version, snapshot.content_hash, memoryRecipe, this.provider.descriptor.revision, runtimeConfig(this.provider.descriptor));
-      const persisted = this.db.prepare('SELECT * FROM memory_embeddings WHERE memory_id=?').get(id)!;
-      this.db.prepare('UPDATE memory_embeddings SET vector_digest=? WHERE memory_id=?').run(vectorDigest(persisted),id);
-      checkedVector({...persisted,vector_digest:vectorDigest(persisted)}, this.provider.descriptor.dimensions);
+      insertCheckedVector(this.db,'memory_embeddings', {
+        embedding_id:`emb_${randomUUID().replaceAll('-', '')}`,memory_id:id,embedding_model:this.provider.descriptor.model,
+        embedding_dim:this.provider.descriptor.dimensions,embedding_vector:bytes,input_hash:inputHash,created_at:new Date().toISOString(),
+        company_id:company,memory_version:version,content_hash:snapshot.content_hash,recipe_version:memoryRecipe,
+        model_revision:this.provider.descriptor.revision,runtime_config:runtimeConfig(this.provider.descriptor),
+      });
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     checkedVector(this.db.prepare('SELECT * FROM memory_embeddings WHERE memory_id=? AND company_id=? AND memory_version=?').get(id,company,version)!,this.provider.descriptor.dimensions);
@@ -339,11 +354,12 @@ export class IndexManager {
       const current = this.db.prepare('SELECT d.company_id,c.chunk_index,c.chunk_hash FROM document_chunks c JOIN documents d ON d.document_id=c.document_id WHERE c.chunk_id=?').get(chunk.chunk_id);
       if (!current || current.company_id !== value.company_id || current.chunk_index !== chunk.chunk_index || current.chunk_hash !== chunk.chunk_hash) throw new Error('Chunk changed before vector commit');
       this.db.prepare('DELETE FROM document_chunk_embeddings WHERE chunk_id=?').run(chunk.chunk_id);
-      this.db.prepare(`INSERT INTO document_chunk_embeddings(embedding_id,chunk_id,embedding_model,embedding_dim,embedding_vector,input_hash,created_at,company_id,document_id,chunk_index,chunk_hash,recipe_version,model_revision,runtime_config)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(`emb_${randomUUID().replaceAll('-', '')}`, chunk.chunk_id, this.provider.descriptor.model, this.provider.descriptor.dimensions, bytes, inputHash, new Date().toISOString(), value.company_id, value.document_id, chunk.chunk_index, chunk.chunk_hash, documentRecipe, this.provider.descriptor.revision, runtimeConfig(this.provider.descriptor));
-      const persisted = this.db.prepare('SELECT * FROM document_chunk_embeddings WHERE chunk_id=?').get(chunk.chunk_id)!;
-      this.db.prepare('UPDATE document_chunk_embeddings SET vector_digest=? WHERE chunk_id=?').run(vectorDigest(persisted),chunk.chunk_id);
-      checkedVector({...persisted,vector_digest:vectorDigest(persisted)}, this.provider.descriptor.dimensions);
+      insertCheckedVector(this.db,'document_chunk_embeddings', {
+        embedding_id:`emb_${randomUUID().replaceAll('-', '')}`,chunk_id:chunk.chunk_id,embedding_model:this.provider.descriptor.model,
+        embedding_dim:this.provider.descriptor.dimensions,embedding_vector:bytes,input_hash:inputHash,created_at:new Date().toISOString(),
+        company_id:value.company_id,document_id:value.document_id,chunk_index:chunk.chunk_index,chunk_hash:chunk.chunk_hash,
+        recipe_version:documentRecipe,model_revision:this.provider.descriptor.revision,runtime_config:runtimeConfig(this.provider.descriptor),
+      });
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     return report(1, 1, 1);

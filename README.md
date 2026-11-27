@@ -169,3 +169,6 @@ IndexManager.readBoundEmbedding及readCurrentFts为内部、当前版本专用�
 真实Qwen烟测仍待部署后验收，本地HTTP夹具和ControlledProvider仅为工程测试。
 
 本轮实际验证：typecheck、build、git diff --check通过；238项测试通过、1项真实Qwen烟测因未配置跳过（15个文件通过、1个跳过）。
+
+
+PR #4第二轮限定整改：Memory/Chunk统一在INSERT前用可信Float32字节及完整预期绑定计算vector_digest，随行写入；同一事务内回读并逐字段核对预期绑定、字节与摘要，checkedVector仅验证真实持久化记录，失配回滚。新增两项真实SQLite AFTER INSERT替换合法单位向量回归：修复前均错误返回ready，修复后拒绝并回滚，移除触发器可正常重建。继续使用008，无新迁移；不改正式正文/事件/版本及此前已通过功能。实际typecheck/test/build/diff检查通过：240项通过、1项真实Qwen烟测未配置跳过。

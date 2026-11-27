@@ -300,4 +300,23 @@ describe('version-bound SQLite index manager', () => {
     provider.fail=false;await sync();expect(provider.calls).toBeGreaterThan(calls);
   });
 
+  it.each(['memory','chunk'] as const)('rolls back %s vector replacement during INSERT and rebuilds after fault removal', async kind => {
+    const {db}=setup(true); const provider=new ControlledProvider(descriptor); const authority=memory(); const indexes=manager(db,provider,authority);
+    const table=kind==='memory'?'memory_embeddings':'document_chunk_embeddings';
+    const before={memories:db.prepare('SELECT * FROM memories').all(),events:db.prepare('SELECT * FROM memory_events').all(),authority:structuredClone(authority)};
+    const wrong=encodeEmbedding([0.8,0.6]).toString('hex');
+    db.exec(`CREATE TRIGGER corrupt_vector AFTER INSERT ON ${table} BEGIN UPDATE ${table} SET embedding_vector=X'${wrong}' WHERE embedding_id=NEW.embedding_id; END`);
+    const sync=()=>kind==='memory'?indexes.syncMemory('cmp','mem',1,'embeddings'):indexes.syncDocument('cmp','doc','embeddings');
+    expect(await sync()).toMatchObject({available:0,rebuilt:0,error:{code:'INCONSISTENT_STORAGE'}});
+    expect(db.prepare(`SELECT count(*) AS n FROM ${table}`).get()?.n).toBe(0);
+    db.exec('DROP TRIGGER corrupt_vector');
+    expect(await sync()).toMatchObject({available:1,rebuilt:1,warnings:[]});
+    const row=db.prepare(`SELECT embedding_vector,vector_digest FROM ${table}`).get()!;
+    expect(Buffer.from(row.embedding_vector as Uint8Array)).toEqual(encodeEmbedding([0.6,0.8]));
+    expect(row.vector_digest).toMatch(/^[a-f0-9]{64}$/);
+    expect(db.prepare('SELECT * FROM memories').all()).toEqual(before.memories);
+    expect(db.prepare('SELECT * FROM memory_events').all()).toEqual(before.events);
+    expect(authority).toEqual(before.authority);
+  });
+
 });
