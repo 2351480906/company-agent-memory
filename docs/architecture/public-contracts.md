@@ -121,3 +121,13 @@ RetrievalFilterBuilder实现buildRetrievalFilter；Storage新增非公共selectR
 `SourceStorage.recallHistoricalCandidates` 在同一可信read授权、恢复及串行门禁内，复用R1历史版本选择与不可变快照校验，按所选快照元数据先过滤。`src/retrieval/history.ts` 使用R1/R2共享的相关性文本和Storage的fts-zh-v2企业词典扫描该版本 `title + topic label + body`；按真实词项计数及稳定ID排序，单词法分支RRF后保留合法精确ID。`term_frequency`明确不是SQLite BM25；历史Embedding未持久化，本路径不读取当前FTS/向量或调用Provider。无语义文本的完整元数据结果路由留R4，不伪造排名。
 
 每个命中按所选版本有序source_refs生成 `[S1]` 等标记，并使用Storage与公共resolveSources一致的私有source验证原始Document Chunk或Context Message、企业归属和相同 `as_of` 可用时间。来源缺失保留逐项MISSING/UNAVAILABLE_AS_OF并标PARTIAL；损坏为ERROR，跨公司拒绝。不在Storage门禁内调用公共端口，避免重入死锁。该内部结果不替代正式RetrievalResult，不授权Update判断ADD；完整Read/Update结果及资料兜底仍留R4。公共domain、Writer、历史快照、迁移和当前索引均不变。
+
+## R4 正式 Retrieval 端口实现
+
+`RetrievalService` 实现 `buildRetrievalFilter`、`retrieveForRead`、`retrieveForUpdate`，均返回冻结的 1.3.0 封套。入口依次执行最小头、User、可信授权、完整 Schema；Read 还检查有限语法中的明确限制与结构化 Filter 一致。当前 Read 没有显式生命周期条件时，服务内部补充 active，原 Filter 对象不变；软生命周期偏好不能覆盖默认规则。`history` scope 需要 as_of。
+
+Read 先用 R1 获取完整权威候选。纯元数据、显式 ID、profile/synthesis 直接读取全部合法快照，不用 Top-K，也不生成 BM25/余弦分数。语义当前走 R2，语义历史走 R3，后者标明历史向量不可用且词法扫描不能证明语义完整。部分精确 ID 缺失仅以原请求 ID 报告在本企业与条件内未返回，不披露其他企业记录。历史正文、状态和来源均取同一截止时点的版本。NO_MATCH 仅在完整权威候选范围确实为空时使用；召回或证据不全为 PARTIAL，权威损坏为 ERROR。
+
+Update 先验证 CandidateMemory 的来源在 as_of 可用，再选该时点全部合法旧 Memory，不筛除 invalidated 或 disputed。可信目标 ID、同主题、关联、来源/主体/报告期交集与 R3 历史词法结果用于排列可能的旧记忆；不推断事实等同。返回真实正文、所选版本来源及较早版本快照。已有旧记忆但无这些线索命中，或明确目标 ID 在截止时点未命中时，返回 PARTIAL 空 hits，不能作为 ADD 许可。候选标题不适用有限词法语法或历史通道不完整时也返回 PARTIAL。该端口只读，不生成 UpdateProposal 或调用 commitMemory。
+
+跨多个 Storage 门禁的操作既校验召回命中均属于最初验证的候选范围，也在返回前重新选择并比较候选身份、版本和内容哈希；期间 Writer 改变可见范围则返回 INCONSISTENT_STORAGE，调用方重试。当前实现只支持同宿主 SourceStorage 串行门禁，不承诺多进程共享数据库一致性。Agent 的 D12 独立资料兜底、画像/综合观察生成、真实模型和 T01–T21 场景验收不属于此端口实现。

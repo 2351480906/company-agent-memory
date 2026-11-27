@@ -8,7 +8,7 @@
 
 ## 开发状态
 
-当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 六个端口已实现；Retrieval R1 元数据筛选、R2 当前版本混合召回及 R3 内部历史快照召回与证据回溯已实现，正式 Read/Update 检索端口留待 R4。Extraction/Update 正式业务逻辑由协作者负责。前端仍使用虚构演示案例，未接入正式记忆库。
+当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 六个端口和 Retrieval 的 buildRetrievalFilter、retrieveForRead、retrieveForUpdate 三个端口已实现。Extraction/Update 正式业务逻辑由协作者负责。前端仍使用虚构演示案例，未接入正式记忆库。
 
 D01–D13 已按最终技术复审和维护者授权冻结；默认 formalPolicy 启用五类 41 主题、七个跟踪状态、四个风险状态及独立 risk。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
 
@@ -229,3 +229,13 @@ PR #6 限定整改：R1 有限语法解析同时提供 R2 内部相关性文本�
 命中从目标快照的有序source_refs生成`[Sn]`，直接复用Storage的来源解析逻辑并传入相同as_of，验证Document Chunk/Context Message归属、文件和可用时间；缺失证据逐项标记并返回PARTIAL，损坏或跨公司来源拒绝。此路径仍是内部结果，纯元数据完整结果路由、精确ID部分未命中诊断及正式retrieveForRead/retrieveForUpdate留R4。Exact Search现在按Storage同一范数容差接受近似单位向量，并在内积前安全归一化、限制余弦范围；摘要、维度和非有限值检查不变。无新依赖或迁移，真实Qwen烟测仍待配置验收。
 
 R3交付前全量检查：typecheck、test（375通过、1真实Qwen烟测未配置跳过）、build、git diff --check均通过；相对R2基线新增14项历史集成回归和1项向量容差回归，含截止后来源直接返回UNAVAILABLE_AS_OF。当前仅支持同宿主串行门禁，历史快照词法扫描需要逐条读取权威内容，未作大规模性能承诺；真实Qwen、可选BGE及完整R4端口仍未验收。
+
+## Retrieval R4（正式双模式端口）
+
+`RetrievalService` 实现三个 Retrieval 公共端口。Read 先复用 R1 权威候选选择：纯元数据、精确 ID、profile/synthesis 完整读取不受普通 Top-K 截断；当前语义查询复用 R2，历史语义查询复用 R3。直接传入合法 Filter 时，当前 Read 仍默认只读 active；历史查询按所选快照元数据和同一 as_of 取证。来源由 Storage 验证，缺失证据返回 PARTIAL，损坏权威返回 ERROR。多 ID 部分未命中只报告请求 ID 在本企业及条件范围未返回，不透露其他企业归属。
+
+Update 验证候选来源在操作截止时间可用，再读全部合法历史候选，以可信目标 ID、同主题、关联 ID、来源、主体、报告期及 R3 历史词法命中组织可能的旧记忆和旧版本；它不判断事实相同、不生成提案、不执行 ADD。旧记忆存在但未召回时只返回 PARTIAL，不能据此推断不存在。候选标题不适用有限词法语法或历史通道故障时也明确降级。读取前后复核 Storage 候选身份，避免跨门禁 Writer 变更混入结果。Document/Context 证据保持独立来源，不包装成正式 Memory。
+
+R4 仍没有真实 Qwen 服务验收、可选 BGE 重排序、Agent 的 D12 资料兜底、Profile/Synthesis 生成或 T01–T21 全场景验收。前端演示数据仍未接入正式 Memory 库。
+
+R4 本地完整验证：`pnpm typecheck`、`pnpm test`（398通过、1项真实Qwen烟测因未配置跳过）、`pnpm build` 和 `git diff --check` 均通过。新增23项真实SQLite、文件与Writer集成回归；可控测试Provider不代表真实模型验收。无新增依赖或迁移。
