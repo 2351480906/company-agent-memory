@@ -90,3 +90,4 @@
 
 - R2使用SourceStorage.recallCurrentCandidates同一read门禁完成筛选、索引验证、query embedding和RRF；禁止释放锁后绕过IndexManager。只读适配器复用现有绑定/摘要和fts-zh-v2。
 - R2仅内部结果，不是正式RetrievalResult或ADD依据；模型/索引故障PARTIAL/ERROR，历史索引借用拒绝。精确ID仅在合法候选内保留；软主题仅同分辅助。不得把分数当事实置信度。Reranker、R3历史和R4端口尚未实现，真实模型仍待验收。
+- R1受控语法与R2相关性文本复用同一有限解析；原始Filter不变。明确报告期、状态和ID只作为元数据条件，纯单主题可用标准主题标签。无语义文本时不伪造排名；R4需处理纯元数据路由及精确ID部分未命中诊断。

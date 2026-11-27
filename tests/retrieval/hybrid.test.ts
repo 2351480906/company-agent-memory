@@ -1,4 +1,5 @@
 import {IndexManager} from '../../src/storage/indexes.js';
+import {RetrievalFilterBuilder} from '../../src/retrieval/filter-builder.js';
 import {join} from 'node:path';
 import {readFile} from 'node:fs/promises';
 import {afterEach,expect,it,vi} from 'vitest';
@@ -21,8 +22,39 @@ async function setup(){const root=await temporaryDirectory('r2-');const db=openS
  const store=await SourceStorage.open(root,db,{embeddingProvider:provider,retrieval:{keyword_top_k:1,vector_top_k:1,top_k:1}});stores.push(store);
  const refs=new Map<string,c.SourceRef>();
  for(const company of ['cmp','other']){const res=await store.appendContext({...header,subject:{type:'company',id:company},operation_id:company+'ctx',session_id:'s',source_type:'research_record',messages:[{message_id:'m',role:'user',body:'synthetic evidence',occurred_at:'2026-01-01T00:00:00.000Z',source_refs:[]}]});if(res.status!=='OK')throw new Error('source');refs.set(company,{type:'context_message',context_id:res.data.context_id,message_id:'m'});}
- const add=async(op:string,body='机器人 horizontal [S1]',topic:c.TopicKey='main_business',company='cmp')=>{const ref=refs.get(company)!;const proposal:c.UpdateProposal={action:'ADD',subtype:'new',target_memory_id:null,expected_version:null,change_reason:'synthetic',evidence_refs:[ref],proposed_memory:{memory_category:'company_profile',memory_type:'company_fact',topic_key:topic,title:'机器人',body,source_refs:[ref],related_memory_ids:[]}};const res=await store.commitMemory({...header,subject:{type:'company',id:company},operation_id:op,retrieval_status:'NO_MATCH',proposal});if(res.status!=='OK'||res.data.outcome==='skipped')throw new Error(JSON.stringify(res));return {id:res.data.memory_id,proposal};};
+ const add=async(op:string,body='机器人 horizontal [S1]',topic:c.TopicKey='main_business',company='cmp',period?:string)=>{const ref=refs.get(company)!;const financial=topic==='cash_flow';const proposal:c.UpdateProposal={action:'ADD',subtype:'new',target_memory_id:null,expected_version:null,change_reason:'synthetic',evidence_refs:[ref],proposed_memory:{memory_category:financial?'financial_characteristics':'company_profile',memory_type:'company_fact',topic_key:topic,title:financial?'现金流':'机器人',body,source_refs:[ref],related_memory_ids:[],...(period?{report_periods:[period]}:{})}};const res=await store.commitMemory({...header,subject:{type:'company',id:company},operation_id:op,retrieval_status:'NO_MATCH',proposal});if(res.status!=='OK'||res.data.outcome==='skipped')throw new Error(JSON.stringify(res));return {id:res.data.memory_id,proposal};};
  return {root,db,provider,store,add};}
+async function parsedFilter(query_text:string):Promise<c.RetrievalFilter>{const result=await new RetrievalFilterBuilder().buildRetrievalFilter({...header,query_text,mode:'read',explicit_conditions:{},as_of:null,read_scope:'focused'});if(result.status!=='OK')throw new Error(JSON.stringify(result));return result.data;}
+it('recalls only the filtered cash-flow period using FTS when the Provider is unavailable',async()=>{
+ const {store,provider,add,db,root}=await setup();const old=await add('period-2024','资金净流入改善 [S1]','cash_flow','cmp','2024');await add('period-2025','资金净流入下降 [S1]','cash_flow','cmp','2025');
+ const selected=await parsedFilter('主题:现金流 报告期:2024');const original=structuredClone(selected);const events=db.prepare('SELECT * FROM memory_events ORDER BY rowid').all();const path=String(db.prepare('SELECT file_path FROM memories WHERE memory_id=?').get(old.id)?.file_path);const bytes=await readFile(join(root,path));provider.fail=true;
+ const result=await store.recallCurrentCandidates({...header,filter:selected});
+ expect(result).toMatchObject({status:'PARTIAL',data:{diagnostics:{candidate_count:1,keyword:{state:'complete'},vector:{code:'MODEL_UNAVAILABLE'}},hits:[{snapshot:{memory_id:old.id},scores:{bm25:expect.any(Number)}}]}});
+ expect(selected).toEqual(original);expect(selected.query_text).toBe('主题:现金流 报告期:2024');expect(db.prepare('SELECT * FROM memory_events ORDER BY rowid').all()).toEqual(events);expect(await readFile(join(root,path))).toEqual(bytes);
+});
+it('retains free prose beside controlled conditions for both recall routes without re-embedding Memories',async()=>{
+ const {store,provider,add}=await setup();const good=await add('mixed-2024','经营活动净流入改善 [S1]','cash_flow','cmp','2024');await add('mixed-2025','经营活动净流入改善 [S1]','cash_flow','cmp','2025');
+ const before=provider.calls.length;const selected=await parsedFilter('经营活动 主题:现金流 报告期:2024');const result=await store.recallCurrentCandidates({...header,filter:selected});
+ expect(result).toMatchObject({status:'OK',data:{diagnostics:{candidate_count:1},hits:[{snapshot:{memory_id:good.id},scores:{bm25:expect.any(Number)}}]}});
+ expect(provider.calls.slice(before)).toEqual([['<Instruct>: Given a company research query, retrieve relevant company memory passages that answer the query\n<Query>: 经营活动']]);
+});
+it('does not invent a ranking for period-only queries but retains a trusted exact ID',async()=>{
+ const {store,provider,add}=await setup();const good=await add('only-2024','经营活动净流入改善 [S1]','cash_flow','cmp','2024');const before=provider.calls.length;
+ const period=await parsedFilter('报告期:2024');expect(await store.recallCurrentCandidates({...header,filter:period})).toMatchObject({status:'ERROR',error:{code:'SOURCE_UNAVAILABLE'}});
+ const exact=await parsedFilter(`报告期:2024 记忆ID:${good.id}`);expect(await store.recallCurrentCandidates({...header,filter:exact})).toMatchObject({status:'PARTIAL',data:{hits:[{snapshot:{memory_id:good.id},exact:true,scores:{rrf:0}}],diagnostics:{keyword:{state:'unavailable'},vector:{state:'unavailable'}}}});
+ expect(provider.calls).toHaveLength(before);
+});
+it('preserves ordinary natural-query encoding and rejects a controlled clause absent from the filter',async()=>{
+ const {store,provider,add}=await setup();const good=await add('ordinary');const before=provider.calls.length;
+ const ordinary=await parsedFilter('机器人');expect(await store.recallCurrentCandidates({...header,filter:ordinary})).toMatchObject({status:'OK',data:{hits:[{snapshot:{memory_id:good.id}}]}});
+ expect(provider.calls.slice(before)).toEqual([['<Instruct>: Given a company research query, retrieve relevant company memory passages that answer the query\n<Query>: 机器人']]);
+ const inconsistent=filter({},'主题:现金流');expect(await store.recallCurrentCandidates({...header,filter:inconsistent})).toMatchObject({status:'INVALID_INPUT',error:{code:'INVALID_INPUT'}});
+});
+it('does not AND multiple exclusive topic labels into a fabricated pure-metadata rank',async()=>{
+ const {store,provider,add}=await setup();await add('multi','机器人 horizontal [S1]','main_business');const before=provider.calls.length;
+ const selected=await parsedFilter('主题:主营业务,现金流');expect(await store.recallCurrentCandidates({...header,filter:selected})).toMatchObject({status:'ERROR',error:{code:'SOURCE_UNAVAILABLE'}});
+ expect(provider.calls).toHaveLength(before);
+});
 it('filters before either Top-K, isolates companies and only embeds the query',async()=>{
  const {store,add,provider}=await setup();await add('wrong','机器人 horizontal [S1]','ownership');await add('other','机器人 horizontal [S1]','main_business','other');const good=await add('right','机器人 vertical [S1]');const before=provider.calls.length;
  const result=await store.recallCurrentCandidates({...header,filter:filter({topic_keys:['main_business']})});

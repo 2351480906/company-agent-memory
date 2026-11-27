@@ -219,3 +219,5 @@ IndexManager只扩展只读rankCurrentFts/explainUnavailableEmbedding适配器�
 R2未实现正式retrieveForRead/retrieveForUpdate、历史安全召回、来源组装和Agent资料兜底。排序模块独立，后续可接可选Reranker，本轮未部署或启用BGE。无新增依赖/迁移，真实Qwen烟测仍未配置待验收；可控Provider/HTTP夹具仅供测试。R1已通过的解析、SQL、日期边界及Writer发布协议保持不变。
 
 R2实际检查：typecheck、test、build、git diff --check通过；355项通过、1项真实Qwen烟测未配置跳过（19文件通过、1跳过），新增39项。独立复核无剩余阻断；模型IO期间权威消失的NO_MATCH误传播已以失败回归复现并修复。
+
+PR #6 限定整改：R1 有限语法解析同时提供 R2 内部相关性文本；原始 `query_text`、明确条件及来源保持不变。已解析的字段、报告期、状态和 ID 不作为 FTS/Embedding 查询词；自由问题保留原文本，纯单主题可用标准主题标签。只有报告期/状态或多个主题而无可用语义文本时，R2 不伪造排名，完整元数据路由留 R4。手工构造的 Filter 若缺失查询中明确限制则返回 INVALID_INPUT。整改后实测 typecheck、test（360通过、1真实Qwen烟测跳过）、build、diff check 均通过。P2 待 R4 处理精确 ID 部分未命中的诊断；向量容差一致性、共享 BM25 统计及规模性能另行评估。

@@ -7,6 +7,7 @@ import {memoryIndexText} from '../storage/index-text.js';
 import type {IndexManager} from '../storage/indexes.js';
 import {canonical} from '../storage/source-files.js';
 import {exactSearch,reciprocalRankFusion,type RankedRef} from './ranking.js';
+import {relevanceTextForFilter} from './filter-builder.js';
 import type {SelectionInput} from './metadata-sql.js';
 
 export const recallConfigSchema=z.object({keyword_top_k:z.number().int().positive().max(10000).default(30),vector_top_k:z.number().int().positive().max(10000).default(30),top_k:z.number().int().positive().max(10000).default(10),rrf_k:z.number().positive().default(60)}).strict();
@@ -25,13 +26,15 @@ export async function hybridRecall(input:SelectionInput,snapshots:readonly c.His
  const request_id=input.request_id,filter=input.filter,config=recallConfigSchema.parse(configuration);
  const error=(code:z.infer<typeof c.errorCodeSchema>,message:string):RecallResult=>({request_id,status:'ERROR',error:{code,message,retryable:false}});
  if(filter.as_of!==null||filter.read_scope==='history')return error('SOURCE_UNAVAILABLE','R2 does not use current indexes for historical recall; R3 required');
+ const relevanceText=relevanceTextForFilter(filter);
+ if(relevanceText===null)return {request_id,status:'INVALID_INPUT',error:{code:'INVALID_INPUT',message:'Query restrictions do not match the validated filter',retryable:false}};
  let keyword=complete(),vector=complete();let keywords:RankedRef[]=[],vectors:RankedRef[]=[];
  if(snapshots.length){
-  if(!filter.query_text.trim()){
-   keyword=unavailable('SOURCE_UNAVAILABLE','Empty query has no keyword ranking');vector=unavailable('SOURCE_UNAVAILABLE','Empty query has no vector ranking');
+  if(!relevanceText){
+   keyword=unavailable('SOURCE_UNAVAILABLE','Metadata-only query has no keyword ranking; R4 routing required');vector=unavailable('SOURCE_UNAVAILABLE','Metadata-only query has no vector ranking; R4 routing required');
   }else{
    try{
-    const found=await indexes.rankCurrentFts(filter.company_id,snapshots,filter.query_text);keywords=found.matches;
+    const found=await indexes.rankCurrentFts(filter.company_id,snapshots,relevanceText);keywords=found.matches;
     if(found.missing.length)keyword={state:found.missing.length===snapshots.length?'unavailable':'partial',missing:found.missing,code:'SOURCE_UNAVAILABLE',reason:'FTS indexes missing, stale or invalid'};
    }catch{keyword=unavailable('INCONSISTENT_STORAGE','FTS read or integrity failure');}
    if(!provider)vector=unavailable('MODEL_UNAVAILABLE','Query embedding Provider not configured');
@@ -39,7 +42,7 @@ export async function hybridRecall(input:SelectionInput,snapshots:readonly c.His
     const descriptor=structuredClone(provider.descriptor);
     let query:number[]|undefined;
     try{
-     const encoded=await provider.embed([qwenQueryText(filter.query_text,instruction)]);
+     const encoded=await provider.embed([qwenQueryText(relevanceText,instruction)]);
      if(encoded.length!==1||!encoded[0]||canonical(descriptor)!==canonical(provider.descriptor))throw new Error('Provider identity or query count changed');
      query=normalizeEmbedding(encoded[0],descriptor.dimensions);
     }catch{vector=unavailable('MODEL_UNAVAILABLE','Query embedding unavailable or invalid');}
