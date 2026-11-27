@@ -167,4 +167,5 @@ Memory FTS/向量绑定 company、memory_id、version、content_hash、input_has
 IndexManager.readBoundEmbedding及readCurrentFts为内部、当前版本专用入口；调用方仍须经过可信授权/串行门禁。二者核验可信当前Snapshot、SQL head、content_hash和规范input_hash；历史请求返回不可用，不借用当前索引。权威损坏抛错，索引缺失/损坏返回null。词法recipe升级fts-zh-v2，词典与正文统一小写，旧FTS需要重建。
 
 真实Qwen烟测仍待部署后验收，本地HTTP夹具和ControlledProvider仅为工程测试。
-`n本轮实际验证：typecheck、build、git diff --check通过；238项测试通过、1项真实Qwen烟测因未配置跳过（15个文件通过、1个跳过）。
+
+本轮实际验证：typecheck、build、git diff --check通过；238项测试通过、1项真实Qwen烟测因未配置跳过（15个文件通过、1个跳过）。
