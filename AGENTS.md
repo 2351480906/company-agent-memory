@@ -79,3 +79,5 @@
 
 - PR #3整改：内容/证据变化不得静默继承verified及风险/跟踪结论，确认器须按reconfirmation_required明确批准。来源只支持旧顺序保留+新追加，争议必须含双方来源。
 - 005协议经维护者批准：待发布区与同步最终发布临界区区分prepared_at和正式时间，恢复只重定时未发布意图，不改已发布历史。旧004未发布隔离，旧时间不可信的as_of明确错误；墙钟回退暂停发布。公共domain及001–004不可改写。详见docs/architecture/PR3-publication-proposal.md。
+
+- PR #4整改：008向量摘要统一绑定字节/对象/规范输入/模型；NULL旧行不可补签，须真实Provider重新生成。当前向量/FTS读取须校验可信当前Snapshot与head，不接受旧版残留行；fts-zh-v2规范化大小写。HTTP只允许私有IP字面量并直连，拒绝DNS及公网/mapped IPv6；真实模型仍待验收。

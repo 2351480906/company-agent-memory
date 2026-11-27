@@ -19,9 +19,11 @@ const descriptor: EmbeddingDescriptor = {
 };
 class ControlledProvider implements EmbeddingProvider {
   calls = 0;
+  fail = false;
   constructor(readonly descriptor: EmbeddingDescriptor) {}
   async embed(texts: readonly string[]): Promise<readonly number[][]> {
     this.calls++;
+    if(this.fail) throw new Error("controlled offline");
     return texts.map((_, index) => [index + 3, 4]);
   }
 }
@@ -248,4 +250,54 @@ describe('version-bound SQLite index manager', () => {
     if (!(persisted instanceof Uint8Array)) throw new Error('Missing corrupted segment');
     expect(Buffer.from(persisted).equals(damaged)).toBe(true);
   });
+  it.each(['memory', 'chunk'] as const)('rejects legal unit BLOB substitution and regenerates %s', async kind => {
+    const { db } = setup(true); const provider = new ControlledProvider(descriptor); const indexes = manager(db, provider);
+    const sync = () => kind === 'memory' ? indexes.syncMemory('cmp','mem',1,'embeddings') : indexes.syncDocument('cmp','doc','embeddings');
+    await sync(); const calls = provider.calls;
+    const table = kind === 'memory' ? 'memory_embeddings' : 'document_chunk_embeddings';
+    db.prepare(`UPDATE ${table} SET embedding_vector=?`).run(encodeEmbedding([0.8,0.6]));
+    if(kind === 'memory') expect(await indexes.readBoundEmbedding(binding(memory(),provider))).toBeNull();
+    provider.fail = true;
+    expect(await sync()).toMatchObject({available:0,error:{code:'MODEL_UNAVAILABLE'}});
+    provider.fail = false;
+    expect(await sync()).toMatchObject({rebuilt:1,available:1});
+    expect(provider.calls).toBeGreaterThan(calls);
+    expect(await sync()).toMatchObject({rebuilt:0,available:1});
+  });
+  it('rejects retained V1 after V2 publication and failed synchronization', async () => {
+    const {db,saveMemory}=setup(); const provider=new ControlledProvider(descriptor); let current=memory();
+    const indexes=new IndexManager({db,provider,readMemory:async()=>current,readDocument:async()=>document()});
+    await indexes.syncMemory('cmp','mem',1,'all');
+    expect(await indexes.readCurrentFts('cmp','mem',1)).not.toBeNull();
+    current=memory(2,'V2 changed content [S1]');saveMemory(current);provider.fail=true;
+    await indexes.syncMemory('cmp','mem',2,'embeddings');
+    expect(await indexes.readBoundEmbedding(binding(memory(),provider))).toBeNull();
+    expect(await indexes.readBoundEmbedding(binding(current,provider))).toBeNull();
+    expect(await indexes.readCurrentFts('cmp','mem',1)).toBeNull();
+    expect(await indexes.readCurrentFts('cmp','mem',2)).toBeNull();
+  });
+
+  it.each(['memory','chunk'] as const)('rejects swapped %s vectors and unsigned legacy rows', async kind => {
+    const {db,saveMemory}=setup(true); const first=memory(); const second=structuredClone(first);
+    second.snapshot.memory_id='mem2';second.snapshot.metadata.memory_id='mem2';second.snapshot.body='second [S1]';saveMemory(second);
+    const doc=document();doc.chunks.push({...doc.chunks[0]!,chunk_id:'chk2',chunk_index:1,content:'second'});
+    db.prepare('INSERT INTO document_chunks(chunk_id,document_id,chunk_index,content,chunk_hash) VALUES(?,?,?,?,?)').run('chk2','doc',1,'second',doc.chunks[1]!.chunk_hash);
+    const provider=new ControlledProvider(descriptor);
+    provider.embed=async texts=>{provider.calls++;if(provider.fail)throw new Error('offline');return texts.map(t=>t.includes('second')?[4,3]:[3,4]);};
+    const indexes=new IndexManager({db,provider,readMemory:async(_c,id)=>id==='mem'?first:second,readDocument:async()=>doc});
+    const sync=async()=>kind==='chunk'?indexes.syncDocument('cmp','doc','embeddings'):Promise.all(['mem','mem2'].map(id=>indexes.syncMemory('cmp',id,1,'embeddings')));
+    await sync();
+    const table=kind==='memory'?'memory_embeddings':'document_chunk_embeddings';
+    const rows=db.prepare(`SELECT embedding_id,embedding_vector FROM ${table} ORDER BY embedding_id`).all();
+    db.prepare(`UPDATE ${table} SET embedding_vector=? WHERE embedding_id=?`).run(rows[1]!.embedding_vector!,rows[0]!.embedding_id!);
+    db.prepare(`UPDATE ${table} SET embedding_vector=? WHERE embedding_id=?`).run(rows[0]!.embedding_vector!,rows[1]!.embedding_id!);
+    provider.fail=true;
+    for(const result of [await sync()].flat())expect(result).toMatchObject({available:0,error:{code:'MODEL_UNAVAILABLE'}});
+    provider.fail=false;await sync();const calls=provider.calls;await sync();expect(provider.calls).toBe(calls);
+    db.exec(`UPDATE ${table} SET vector_digest=NULL`);provider.fail=true;
+    for(const result of [await sync()].flat())expect(result.available).toBe(0);
+    expect(db.prepare(`SELECT vector_digest FROM ${table}`).get()?.vector_digest).toBeNull();
+    provider.fail=false;await sync();expect(provider.calls).toBeGreaterThan(calls);
+  });
+
 });

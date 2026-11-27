@@ -151,8 +151,20 @@ Memory FTS/向量绑定 company、memory_id、version、content_hash、input_has
 - rebuildIndexes 需要 rebuild_indexes capability，按单企业 scope=fts/embeddings/all 检查并修复。共享 FTS integrity-check 失败、权威文件/来源损坏或跨企业绑定异常时停止相应修复，不从索引覆盖正文。孤立派生行只报告并排除，不擅自清理未知归属。
 - 新迁移 007 隔离旧无绑定 FTS/向量并建立完整绑定列；001–006 未修改。索引重建及稍后完成不改变 Markdown 字节、版本、正式事件、snapshot_json、发布时间或历史 as_of。
 
-真实 Provider 使用 Node 内置 fetch，仅允许显式本机/私网 HTTP(S) 地址，拒绝公共端点、URL 凭据及重定向，并校验模型、revision、维度、响应 index 和有限非零向量。本阶段无新增依赖。通过 `SourceStorage.open(root, db, { embeddingProvider })` 注入；open 不自动联网，网络调用不置于 SQL 事务或 Writer 最终发布临界区。
+真实 Provider 使用 Node 内置 HTTP/HTTPS 直连（agent:false），仅允许显式本机/私网 HTTP(S) 地址，拒绝公共端点、URL 凭据及重定向，并校验模型、revision、维度、响应 index 和有限非零向量。本阶段无新增依赖。通过 `SourceStorage.open(root, db, { embeddingProvider })` 注入；open 不自动联网，网络调用不置于 SQL 事务或 Writer 最终发布临界区。
 
 真实模型烟测为 tests/providers/qwen-live.test.ts，只有同时设置 `QWEN_EMBEDDING_ENDPOINT`、`QWEN_EMBEDDING_REVISION`、`QWEN_EMBEDDING_DIMENSIONS`、`QWEN_EMBEDDING_RUNTIME` 才执行；可选 `QWEN_EMBEDDING_API_KEY` 不得提交。测试发送固定非敏感虚构样例并验证真实响应落盘及版本/模型绑定。本次环境未配置该服务，烟测明确跳过，HTTP 夹具和 ControlledProvider 仅证明适配/故障逻辑，不能记为真实模型验收。
 
 本次完整工程验证：typecheck、build、git diff --check 通过；16 个测试文件中 15 个通过、1 个真实模型文件按配置跳过，共 207 项通过、1 项跳过。独立审阅发现的向量孤立/跨企业错绑报告、orphan-only 状态、失败检查计数及 live 烟测 SQL 均已补充回归并修复；未知派生行仍只报告、不删除。冻结 src/domain、REQUIREMENTS.md 与迁移 001–006 相对 PR #3 基线 diff 为空，main 未修改，Storage stash 仍为原 `storage-wip-before-demo-ui`。以上不是 T01–T21 或真实模型服务验收。
+
+
+## PR #4 限定审阅整改
+
+端点只允许明确的本机/私有IP字面量；DNS名称（含localhost/internal/local）、公网IPv6、IPv4-mapped IPv6均拒绝。禁止重定向，直连不使用环境代理或全局fetch dispatcher。保留超时及凭据保护，不输出正文/密钥/原始响应。
+
+迁移008为Memory/Chunk向量增加可空vector_digest，摘要绑定float32原始字节、对象身份、规范input_hash、模型revision/runtime/维度及编码recipe。exact读取、旧向量复用、新向量落盘和重建统一验证；NULL旧记录须由Provider重新生成，不能直接补签。摘要只检测普通损坏/错绑，不抵御同时篡改数据及摘要，也不能证明模型语义。
+
+IndexManager.readBoundEmbedding及readCurrentFts为内部、当前版本专用入口；调用方仍须经过可信授权/串行门禁。二者核验可信当前Snapshot、SQL head、content_hash和规范input_hash；历史请求返回不可用，不借用当前索引。权威损坏抛错，索引缺失/损坏返回null。词法recipe升级fts-zh-v2，词典与正文统一小写，旧FTS需要重建。
+
+真实Qwen烟测仍待部署后验收，本地HTTP夹具和ControlledProvider仅为工程测试。
+`n本轮实际验证：typecheck、build、git diff --check通过；238项测试通过、1项真实Qwen烟测因未配置跳过（15个文件通过、1个跳过）。

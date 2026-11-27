@@ -19,7 +19,7 @@ describe('real SQLite foundation, not Writer integration', () => {
       expect(JSON.stringify(plan)).toContain('idx_memories_company_category_topic');
     } finally { db.close(); }
     db = openStorageDatabase(file);
-    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(7); } finally { db.close(); }
+    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(8); } finally { db.close(); }
   });
   it('enforces basic identity, metadata combinations and event version constraints', () => {
     const db = openStorageDatabase(':memory:');
@@ -55,7 +55,7 @@ describe('real SQLite foundation, not Writer integration', () => {
       db.exec('BEGIN');
       expect(() => applyMigrations(db, [first])).toThrow();
       db.exec('ROLLBACK');
-      expect(loadMigrations()).toHaveLength(7);
+      expect(loadMigrations()).toHaveLength(8);
     } finally { db.close(); }
   });
   it('does not silently adopt an unmanaged pre-existing database', () => {
@@ -87,7 +87,7 @@ describe('real SQLite foundation, not Writer integration', () => {
 
     let db = openStorageDatabase(file);
     try {
-      expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(7);
+      expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(8);
       expect(db.prepare('SELECT * FROM memories').get()).toEqual(before.memory);
       expect(db.prepare('SELECT * FROM memory_events').get()).toEqual(before.event);
       expect(db.prepare('SELECT * FROM memory_operations').get()).toEqual(before.operation);
@@ -97,7 +97,7 @@ describe('real SQLite foundation, not Writer integration', () => {
       expect(binding).toMatchObject({ memory_version: null, content_hash: null, recipe_version: null, company_id: null, model_revision: null, runtime_config: null });
     } finally { db.close(); }
     db = openStorageDatabase(file);
-    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(7); } finally { db.close(); }
+    try { expect(db.prepare('SELECT count(*) AS n FROM schema_migrations').get()?.n).toBe(8); } finally { db.close(); }
   });
   it('keeps all 41 frozen topics and five object types compatible with the SQL projection', () => {
     const db = openStorageDatabase(':memory:');

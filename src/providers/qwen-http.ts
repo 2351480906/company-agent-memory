@@ -1,3 +1,6 @@
+import { request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { isIP } from 'node:net';
 import { EmbeddingUnavailableError, type EmbeddingDescriptor, type EmbeddingProvider } from './embedding.js';
 
 export interface QwenHttpConfig {
@@ -24,9 +27,9 @@ function privateEndpoint(value: string): URL {
     ipv4[0] === 10 || ipv4[0] === 127 || (ipv4[0] === 192 && ipv4[1] === 168) ||
     (ipv4[0] === 172 && ipv4[1]! >= 16 && ipv4[1]! <= 31) || (ipv4[0] === 169 && ipv4[1] === 254)
   );
-  const privateIpv6 = hostname === '[::1]' || /^\[(?:fc|fd|fe8|fe9|fea|feb)/.test(hostname);
-  const privateName = hostname === 'localhost' || hostname.endsWith('.localhost') || !hostname.includes('.') || /\.(?:internal|local|lan)$/.test(hostname) || hostname.endsWith('.home.arpa');
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || (!privateIpv4 && !privateIpv6 && !privateName)) {
+  const ipv6 = hostname.startsWith('[') ? hostname.slice(1, -1) : '';
+  const privateIpv6 = isIP(ipv6) === 6 && (ipv6 === '::1' || /^f[cd][0-9a-f]{2}:/.test(ipv6));
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.hash || (!privateIpv4 && !privateIpv6)) {
     throw new Error('Embedding endpoint must be an explicit local/private HTTP URL without credentials');
   }
   return url;
@@ -66,13 +69,29 @@ export class QwenHttpEmbeddingProvider implements EmbeddingProvider {
 
   private async request(texts: readonly string[]): Promise<readonly number[][]> {
     try {
-      const response = await fetch(this.endpoint, {
-        method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(this.timeoutMs),
-        headers: { 'content-type': 'application/json', accept: 'application/json', ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}) },
-        body: JSON.stringify({ model, input: [...texts] }),
+      // A fresh direct agent avoids global fetch dispatchers and environment proxy agents.
+      // node:http does not follow redirects; the status check rejects them explicitly.
+      const payload: unknown = await new Promise((resolve, reject) => {
+        const request = (this.endpoint.protocol === 'https:' ? httpsRequest : httpRequest)(this.endpoint, {
+          method: 'POST', agent: false, signal: AbortSignal.timeout(this.timeoutMs),
+          headers: { 'content-type': 'application/json', accept: 'application/json', ...(this.apiKey ? { authorization: `Bearer ${this.apiKey}` } : {}) },
+        }, response => {
+          if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+            response.resume();
+            reject(new Error('Embedding endpoint returned non-success or redirect'));
+            return;
+          }
+          let body = '';
+          response.setEncoding('utf8');
+          response.on('data', chunk => { body += chunk; });
+          response.on('error', reject);
+          response.on('end', () => {
+            try { resolve(JSON.parse(body)); } catch (error) { reject(error); }
+          });
+        });
+        request.on('error', reject);
+        request.end(JSON.stringify({ model, input: [...texts] }));
       });
-      if (response.status < 200 || response.status >= 300) throw new Error('Embedding endpoint returned non-success or redirect');
-      const payload: unknown = await response.json();
       if (!payload || typeof payload !== 'object') throw new Error('Malformed embedding response');
       const envelope = payload as { model?: unknown; data?: unknown };
       if (envelope.model !== model || !Array.isArray(envelope.data) || envelope.data.length !== texts.length) throw new Error('Embedding model or response count mismatch');

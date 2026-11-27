@@ -1,3 +1,6 @@
+import { IndexManager } from '../../src/storage/indexes.js';
+import { indexInputHash } from '../../src/storage/embeddings.js';
+import { memoryIndexText } from '../../src/storage/index-text.js';
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -226,4 +229,24 @@ describe('Storage index ports and publication completion', () => {
     expect(await store.rebuildIndexes({ ...rebuild, scope: 'fts' })).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE' } });
     expect(db.prepare("SELECT count(*) AS n FROM memory_fts WHERE memory_id='orphan_memory'").get()?.n).toBe(1);
   });
+  it('withholds both V1 and V2 indexes after real V2 publication with synchronization failures', async () => {
+    const provider=new ControlledProvider(); const {store,db,input}=await setup(provider);
+    const first=await store.commitMemory(input);if(first.status!=='OK'||first.data.outcome==='skipped')throw new Error('ADD');
+    const id=first.data.memory_id;
+    const v1=await store.getMemory({...header,memory_id:id});if(v1.status!=='OK')throw new Error('snapshot');
+    // Force FTS preflight failure without changing authority or the retained V1 rows.
+    const indexes=Reflect.get(store,'indexes') as IndexManager;
+    const preflight=vi.spyOn(indexes,'syncMemory').mockResolvedValue({checked:0,available:0,rebuilt:0,warnings:['controlled'],error:{code:'INCONSISTENT_STORAGE',message:'controlled'}});
+    if(input.proposal.action!=='ADD')throw new Error('ADD fixture');
+    const update:c.CommitMemoryInput={...input,operation_id:'op_v2',retrieval_status:'OK',proposal:{...input.proposal,action:'UPDATE',subtype:'refine',target_memory_id:id,expected_version:1}};
+    expect(await store.commitMemory(update)).toMatchObject({status:'PARTIAL',data:{version:2}});
+    preflight.mockRestore();
+    const v2=await store.getMemory({...header,memory_id:id});if(v2.status!=='OK')throw new Error('snapshot');
+    for(const result of [v1,v2]){
+      const snap=result.data.snapshot;
+      expect(await indexes.readBoundEmbedding({company_id:'cmp_001',memory_id:id,version:snap.version,content_hash:snap.content_hash,input_hash:indexInputHash(memoryIndexText(snap.metadata,snap.body),'memory-title-topic-body-v1'),descriptor})).toBeNull();
+      expect(await indexes.readCurrentFts('cmp_001',id,snap.version)).toBeNull();
+    }
+  });
+
 });

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import * as c from '../domain/contracts.js';
@@ -75,6 +75,17 @@ function lexicalVersion(descriptor: LexicalDescriptor): string {
   return JSON.stringify(descriptor);
 }
 
+// Digest binds exact float32 bytes to the persisted object/input/model identity.
+function vectorDigest(row: { [key: string]: unknown }): string {
+  const keys = ['company_id','memory_id','memory_version','content_hash','document_id','chunk_id','chunk_index','chunk_hash','input_hash','recipe_version','embedding_model','model_revision','runtime_config','embedding_dim'];
+  const identity = keys.map(key => [key, row[key] ?? null]);
+  return createHash('sha256').update('company-vector-integrity-v1\0').update(canonical(identity)).update(z.instanceof(Uint8Array).parse(row.embedding_vector)).digest('hex');
+}
+function checkedVector(row: { [key: string]: unknown }, dimensions: number): number[] {
+  if (typeof row.vector_digest !== 'string' || row.vector_digest !== vectorDigest(row)) throw new Error('Vector integrity mismatch');
+  return decodeEmbedding(z.instanceof(Uint8Array).parse(row.embedding_vector), dimensions);
+}
+
 export class IndexManager {
   private readonly db: DatabaseSync;
   private readonly provider: EmbeddingProvider | undefined;
@@ -139,15 +150,35 @@ export class IndexManager {
   }
 
   async readBoundEmbedding(binding: MemoryEmbeddingBinding): Promise<number[] | null> {
-    const row = this.db.prepare(`SELECT embedding_vector,embedding_dim FROM memory_embeddings
+    // Safe current-only entry: the trusted reader verifies file/snapshot/SQL authority.
+    const head = this.db.prepare('SELECT version FROM memories WHERE company_id=? AND memory_id=?').get(binding.company_id,binding.memory_id);
+    if (!head || head.version !== binding.version) return null;
+    const current = await this.memory(binding.company_id,binding.memory_id,binding.version);
+    if (current.snapshot.content_hash !== binding.content_hash || indexInputHash(memoryIndexText(current.snapshot.metadata,current.snapshot.body),memoryRecipe) !== binding.input_hash) return null;
+    const row = this.db.prepare(`SELECT * FROM memory_embeddings
       WHERE company_id=? AND memory_id=? AND memory_version=? AND content_hash=? AND input_hash=? AND recipe_version=?
         AND embedding_model=? AND model_revision=? AND runtime_config=? AND embedding_dim=?`).get(
       binding.company_id, binding.memory_id, binding.version, binding.content_hash, binding.input_hash, memoryRecipe,
       binding.descriptor.model, binding.descriptor.revision, runtimeConfig(binding.descriptor), binding.descriptor.dimensions,
     );
     if (!row) return null;
-    try { return decodeEmbedding(z.instanceof(Uint8Array).parse(row.embedding_vector), binding.descriptor.dimensions); }
+    try { return checkedVector(row, binding.descriptor.dimensions); }
     catch { return null; }
+  }
+
+  /** Internal adapter for future authorized Retrieval; current authority is always verified. */
+  async readCurrentFts(company: string, id: string, version: number): Promise<{ title: string; body: string } | null> {
+    const head = this.db.prepare('SELECT version FROM memories WHERE company_id=? AND memory_id=?').get(company,id);
+    if (!head || head.version !== version) return null;
+    const {snapshot} = await this.memory(company,id,version);
+    if (this.preflight('fts','memory')) return null;
+    const dictionary = this.dictionary(company);
+    const rows=this.db.prepare('SELECT * FROM memory_fts WHERE company_id=? AND memory_id=?').all(company,id);
+    const row=rows[0];
+    if(rows.length!==1 || !row || row.memory_version!==version || row.content_hash!==snapshot.content_hash || row.input_hash!==indexInputHash(memoryIndexText(snapshot.metadata,snapshot.body),memoryRecipe) || row.recipe_version!==lexicalVersion(dictionary.descriptor)) return null;
+    const title=tokenize(snapshot.metadata.title,dictionary.words).join(' '), body=tokenize(snapshot.body,dictionary.words).join(' ');
+    if(row.title!==title || row.body!==body || row.topic_label!==tokenize(topicLabels[snapshot.metadata.topic_key as c.TopicKey],dictionary.words).join(' ')) return null;
+    return {title,body};
   }
 
   private preflight(scope: IndexScope, table: 'memory' | 'document' | 'both'): IndexReport | null {
@@ -266,9 +297,12 @@ export class IndexManager {
       this.db.prepare('DELETE FROM memory_embeddings WHERE memory_id=?').run(id);
       this.db.prepare(`INSERT INTO memory_embeddings(embedding_id,memory_id,embedding_model,embedding_dim,embedding_vector,input_hash,created_at,company_id,memory_version,content_hash,recipe_version,model_revision,runtime_config)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(`emb_${randomUUID().replaceAll('-', '')}`, id, this.provider.descriptor.model, this.provider.descriptor.dimensions, bytes, inputHash, new Date().toISOString(), company, version, snapshot.content_hash, memoryRecipe, this.provider.descriptor.revision, runtimeConfig(this.provider.descriptor));
+      const persisted = this.db.prepare('SELECT * FROM memory_embeddings WHERE memory_id=?').get(id)!;
+      this.db.prepare('UPDATE memory_embeddings SET vector_digest=? WHERE memory_id=?').run(vectorDigest(persisted),id);
+      checkedVector({...persisted,vector_digest:vectorDigest(persisted)}, this.provider.descriptor.dimensions);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
-    decodeEmbedding(z.instanceof(Uint8Array).parse(this.db.prepare('SELECT embedding_vector FROM memory_embeddings WHERE memory_id=? AND company_id=? AND memory_version=?').get(id, company, version)?.embedding_vector), this.provider.descriptor.dimensions);
+    checkedVector(this.db.prepare('SELECT * FROM memory_embeddings WHERE memory_id=? AND company_id=? AND memory_version=?').get(id,company,version)!,this.provider.descriptor.dimensions);
     return report(1, 1, 1);
   }
 
@@ -276,18 +310,18 @@ export class IndexManager {
     if (!this.provider) return unavailableWithCheck('MODEL_UNAVAILABLE', `Chunk ${chunk.chunk_id} embedding unavailable: model not configured`);
     const text = normalizeIndexText(chunk.content);
     const inputHash = indexInputHash(text, documentRecipe);
-    const exact = this.db.prepare(`SELECT embedding_vector FROM document_chunk_embeddings WHERE company_id=? AND chunk_id=? AND document_id=? AND chunk_index=? AND chunk_hash=? AND input_hash=? AND recipe_version=? AND embedding_model=? AND model_revision=? AND runtime_config=? AND embedding_dim=?`).get(
+    const exact = this.db.prepare(`SELECT * FROM document_chunk_embeddings WHERE company_id=? AND chunk_id=? AND document_id=? AND chunk_index=? AND chunk_hash=? AND input_hash=? AND recipe_version=? AND embedding_model=? AND model_revision=? AND runtime_config=? AND embedding_dim=?`).get(
       value.company_id, chunk.chunk_id, value.document_id, chunk.chunk_index, chunk.chunk_hash, inputHash, documentRecipe, this.provider.descriptor.model, this.provider.descriptor.revision, runtimeConfig(this.provider.descriptor), this.provider.descriptor.dimensions,
     );
     if (exact) {
-      try { decodeEmbedding(z.instanceof(Uint8Array).parse(exact.embedding_vector), this.provider.descriptor.dimensions); return report(1, 1, 0); } catch { /* regenerate below */ }
+      try { checkedVector(exact, this.provider.descriptor.dimensions); return report(1, 1, 0); } catch { /* regenerate below */ }
     }
     let vector: number[] | null = null;
-    const reusable = this.db.prepare(`SELECT embedding_vector FROM document_chunk_embeddings WHERE company_id=? AND chunk_id=? AND input_hash=? AND recipe_version=? AND embedding_model=? AND model_revision=? AND runtime_config=? AND embedding_dim=?`).get(
+    const reusable = this.db.prepare(`SELECT * FROM document_chunk_embeddings WHERE company_id=? AND chunk_id=? AND input_hash=? AND recipe_version=? AND embedding_model=? AND model_revision=? AND runtime_config=? AND embedding_dim=?`).get(
       value.company_id, chunk.chunk_id, inputHash, documentRecipe, this.provider.descriptor.model, this.provider.descriptor.revision, runtimeConfig(this.provider.descriptor), this.provider.descriptor.dimensions,
     );
     if (reusable) {
-      try { vector = decodeEmbedding(z.instanceof(Uint8Array).parse(reusable.embedding_vector), this.provider.descriptor.dimensions); } catch { /* regenerate below */ }
+      try { vector = checkedVector(reusable, this.provider.descriptor.dimensions); } catch { /* regenerate below */ }
     }
     if (!vector) {
       let embedded: readonly number[][];
@@ -307,17 +341,20 @@ export class IndexManager {
       this.db.prepare('DELETE FROM document_chunk_embeddings WHERE chunk_id=?').run(chunk.chunk_id);
       this.db.prepare(`INSERT INTO document_chunk_embeddings(embedding_id,chunk_id,embedding_model,embedding_dim,embedding_vector,input_hash,created_at,company_id,document_id,chunk_index,chunk_hash,recipe_version,model_revision,runtime_config)
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(`emb_${randomUUID().replaceAll('-', '')}`, chunk.chunk_id, this.provider.descriptor.model, this.provider.descriptor.dimensions, bytes, inputHash, new Date().toISOString(), value.company_id, value.document_id, chunk.chunk_index, chunk.chunk_hash, documentRecipe, this.provider.descriptor.revision, runtimeConfig(this.provider.descriptor));
+      const persisted = this.db.prepare('SELECT * FROM document_chunk_embeddings WHERE chunk_id=?').get(chunk.chunk_id)!;
+      this.db.prepare('UPDATE document_chunk_embeddings SET vector_digest=? WHERE chunk_id=?').run(vectorDigest(persisted),chunk.chunk_id);
+      checkedVector({...persisted,vector_digest:vectorDigest(persisted)}, this.provider.descriptor.dimensions);
       this.db.exec('COMMIT');
     } catch (error) { this.db.exec('ROLLBACK'); throw error; }
     return report(1, 1, 1);
   }
 
   private reusableMemoryVector(company: string, id: string, inputHash: string, descriptor: EmbeddingDescriptor): number[] | null {
-    const row = this.db.prepare(`SELECT embedding_vector FROM memory_embeddings WHERE company_id=? AND memory_id=? AND input_hash=? AND recipe_version=? AND embedding_model=? AND model_revision=? AND runtime_config=? AND embedding_dim=?`).get(
+    const row = this.db.prepare(`SELECT * FROM memory_embeddings WHERE company_id=? AND memory_id=? AND input_hash=? AND recipe_version=? AND embedding_model=? AND model_revision=? AND runtime_config=? AND embedding_dim=?`).get(
       company, id, inputHash, memoryRecipe, descriptor.model, descriptor.revision, runtimeConfig(descriptor), descriptor.dimensions,
     );
     if (!row) return null;
-    try { return decodeEmbedding(z.instanceof(Uint8Array).parse(row.embedding_vector), descriptor.dimensions); } catch { return null; }
+    try { return checkedVector(row, descriptor.dimensions); } catch { return null; }
   }
 
   private assertNoCrossCompanyVector(kind: 'memory' | 'chunk', id: string, company: string): void {

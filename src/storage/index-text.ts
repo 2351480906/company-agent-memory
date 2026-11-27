@@ -38,7 +38,7 @@ function normalizedDictionary(dictionary: readonly string[]): string[] {
 }
 
 export function tokenize(text: string, dictionary: readonly string[] = domainLexicon): string[] {
-  const normalized = normalizeIndexText(text);
+  const normalized = normalizeIndexText(text).toLowerCase();
   const words = normalizedDictionary(dictionary);
   const segments = Array.from(new Intl.Segmenter('zh-CN', { granularity: 'word' }).segment(normalized));
   const tokens: string[] = [];
@@ -59,7 +59,7 @@ export function safeMatch(text: string, dictionary: readonly string[] = domainLe
 }
 
 export interface LexicalDescriptor {
-  readonly recipe: 'fts-zh-v1';
+  readonly recipe: 'fts-zh-v2';
   readonly icu: string;
   readonly dictionary_sha256: string;
 }
@@ -67,7 +67,7 @@ export interface LexicalDescriptor {
 export function lexicalDescriptor(companyDictionary: readonly string[] = []): LexicalDescriptor {
   const dictionary = normalizedDictionary([...domainLexicon, ...companyDictionary]);
   return Object.freeze({
-    recipe: 'fts-zh-v1', icu: process.versions.icu ?? 'unknown',
+    recipe: 'fts-zh-v2', icu: process.versions.icu ?? 'unknown',
     dictionary_sha256: createHash('sha256').update(JSON.stringify(dictionary), 'utf8').digest('hex'),
   });
 }

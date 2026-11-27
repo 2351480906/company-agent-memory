@@ -29,11 +29,23 @@ describe('versioned index encoding', () => {
     expect(() => new Function(`return ${JSON.stringify(match)}`)()).not.toThrow();
   });
 
+  it.each(['Acme Holdings', '示例机器人股份有限公司', 'ABC科技股份有限公司'])(
+    'matches company alias %s across body and query casing', (alias) => {
+      const dictionary = [...domainLexicon, alias];
+      const expected = [alias.toLowerCase()];
+      expect(tokenize(alias, dictionary)).toEqual(expected);
+      expect(tokenize(alias.toLowerCase(), dictionary)).toEqual(expected);
+      expect(tokenize(alias.toUpperCase(), dictionary)).toEqual(expected);
+      expect(safeMatch(alias, dictionary)).toBe(safeMatch(alias.toLowerCase(), dictionary));
+      expect(lexicalDescriptor([alias])).toEqual(lexicalDescriptor([alias.toLowerCase()]));
+    },
+  );
+
   it('changes lexical identity with dictionary content', () => {
     const base = lexicalDescriptor(['甲公司']);
     expect(lexicalDescriptor(['甲公司', '乙公司'])).not.toEqual(base);
     expect(base.icu.length).toBeGreaterThan(0);
-    expect(base.recipe).toBe('fts-zh-v1');
+    expect(base.recipe).toBe('fts-zh-v2');
   });
 
   it('normalizes real vectors and rejects malformed or non-unit persisted data', () => {
