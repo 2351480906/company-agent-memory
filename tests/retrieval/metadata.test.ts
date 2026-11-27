@@ -103,3 +103,32 @@ it('skips genuinely not-yet-created memories at as_of without hiding earlier mat
  expect(await store.selectRetrievalCandidates({...header,filter:filter({},'2027-03-02T00:00:00.000Z')})).toMatchObject({status:'OK',data:{snapshots:[{memory_id:earlier}]}});
  expect(await store.selectRetrievalCandidates({...header,filter:filter({},'2027-02-28T00:00:00.000Z')})).toMatchObject({status:'OK',data:{snapshots:[]}});
 });
+
+it('preserves maximum-year, cross-year and leap-day half-open intervals in real SQLite',async()=>{
+ const {store,add}=await setup();
+ const event=(op:string,time:string)=>add(op,{memory_category:'major_event',memory_type:'event',topic_key:'major_contract_project',event_time:time});
+ const maximum=await Promise.all(['9999','9999-12','9999-12-31'].map((time,i)=>event('max'+i,time)));
+ const leap=await event('leap','2024-02');await event('prior','2023-12-31');const next=await event('next','2024-01-01');
+ const result=await store.selectRetrievalCandidates({...header,filter:filter({event_from:'9999-12-31',event_to:'9999-12-31'})});
+ if(result.status!=='OK')throw new Error('selection');
+ expect(result.data.snapshots.map(s=>s.memory_id).sort()).toEqual(maximum.sort());
+ const historic=await store.selectRetrievalCandidates({...header,filter:filter({event_from:'9999',event_to:'9999'},'2030-01-01T00:00:00.000Z')});
+ if(historic.status!=='OK')throw new Error('historical selection');
+ expect(historic.data.snapshots.map(s=>s.memory_id).sort()).toEqual(maximum.sort());
+ expect(await store.selectRetrievalCandidates({...header,filter:filter({event_from:'2024-02-29',event_to:'2024-02-29'})})).toMatchObject({status:'OK',data:{snapshots:[{memory_id:leap}]}});
+ expect(await store.selectRetrievalCandidates({...header,filter:filter({event_from:'2024-01-01',event_to:'2024-01-01'})})).toMatchObject({status:'OK',data:{snapshots:[{memory_id:next}]}});
+ expect(await store.selectRetrievalCandidates({...header,filter:filter({event_from:'2024-03-01',event_to:'2024-03-01'})})).toMatchObject({status:'OK',data:{snapshots:[]}});
+});
+
+it('applies explicit natural-language report periods to real Memory candidates',async()=>{
+ const {RetrievalFilterBuilder}=await import('../../src/retrieval/filter-builder.js');
+ const {store,add}=await setup();
+ const old=await add('cash2024',{memory_category:'financial_characteristics',topic_key:'cash_flow',report_periods:['2024']});
+ const recent=await add('cash2025',{memory_category:'financial_characteristics',topic_key:'cash_flow',report_periods:['2025']});
+ const builder=new RetrievalFilterBuilder();
+ for(const [query_text,id] of [['2024年度现金流',old],['2025年度现金流',recent]] as const){
+  const built=await builder.buildRetrievalFilter({...header,query_text,mode:'read',explicit_conditions:{},as_of:null,read_scope:'focused'});
+  if(built.status!=='OK')throw new Error('filter');
+  expect(await store.selectRetrievalCandidates({...header,filter:built.data})).toMatchObject({status:'OK',data:{snapshots:[{memory_id:id}]}});
+ }
+});

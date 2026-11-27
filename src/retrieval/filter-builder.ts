@@ -39,16 +39,52 @@ export class RetrievalFilterBuilder implements Pick<MemoryRetrieval, 'buildRetri
     // Clause values end at whitespace or a semicolon. Lists use commas or Chinese enumeration commas.
     const pattern = /([A-Za-z_\u4e00-\u9fff]+)\s*[:=]\s*([^\s;；]+)/g;
     let invalid = false;
+    const addClause = (field: Field, next: string[] | string) => {
+      if (clauses[field] !== undefined && JSON.stringify(clauses[field]) !== JSON.stringify(next)) invalid = true;
+      clauses[field] = next;
+    };
     residual = residual.replace(pattern, (whole: string, label: string, value: string) => {
       if (!Object.hasOwn(fields, label)) { invalid = true; return ''; }
       const field = fields[label as keyof typeof fields];
       const next = field === 'event_from' || field === 'event_to' ? date(value) : value.split(/[,、]/).map(v => field === 'topic_keys' ? topic(v) : v);
-      if (clauses[field] !== undefined && JSON.stringify(clauses[field]) !== JSON.stringify(next)) invalid = true;
-      clauses[field] = next;
+      addClause(field, next);
       return '';
     });
+    // A narrow natural grammar recognizes explicit periods and state restrictions.
+    // Reject ranges/negations before removing recognized phrases, so a surviving
+    // positive phrase cannot reverse a negative or silently truncate a range.
+    const preference = /^(?:优先|最好|尽量|偏好)/.test(residual.trim());
+    if (preference && /[，,;；]/.test(residual) && /(已验证|已核实|失效|有效|争议|\d{4}(?:年度|年|Q|H))/.test(residual)) invalid = true;
+    if (!preference) {
+      residual = residual.replace(/不包括争议记录/g, () => {
+        addClause('verification_status', ['unverified', 'pending', 'verified']);
+        return '';
+      });
+      if (/(不(?:包括|包含|看|要|含|是|限|只)|未(?:核实|验证)|非(?:已|失效|有效)|除外|以外|而非)/.test(residual)) invalid = true;
+      // Unsupported negation around a recognized restriction must be rejected
+      // before positive phrases or periods are consumed.
+      if (/(不|无需|无须|没有|避免|并非|未(?!来))/.test(residual) && /(已验证|已核实|失效|有效|争议|\d{4}(?:年度|Q|H|年?[上下]半年))/.test(residual)) invalid = true;
+      if (/\d{4}(?:年|年度|Q\d+|H\d+)?\s*(?:至|到|~|—|-)\s*\d{4}/.test(residual)) invalid = true;
+      let periods = 0;
+      residual = residual.replace(/(?<!\d)(\d{4})(年度|年?[上下]半年|Q\d+|H\d+)(?![A-Za-z0-9])/g, (_whole: string, year: string, suffix: string) => {
+        periods += 1;
+        const period = suffix === '年度' ? year : /上半年/.test(suffix) ? `${year}H1` : /下半年/.test(suffix) ? `${year}H2` : year + suffix;
+        addClause('report_periods', [period]);
+        return '';
+      });
+      if (periods > 1) invalid = true;
+      residual = residual.replace(/(?:仅限|只看|只要)?(?:已验证|已核实)(?:的)?(?:记忆|记录)?/g, () => {
+        addClause('verification_status', ['verified']);
+        return '';
+      });
+      residual = residual.replace(/(?:(?:仅限|只看|只要)(?:已)?(失效|有效|active|invalidated)(?:的)?(?:记忆|记录)?|(?:已)?(失效|有效|active|invalidated)(?:的)?(?:记忆|记录))/g, (_whole: string, restricted: string | undefined, bare: string | undefined) => {
+        const status = restricted ?? bare;
+        addClause('lifecycle_status', [status === '失效' || status === 'invalidated' ? 'invalidated' : 'active']);
+        return '';
+      });
+    }
     // Clear restrictions outside the supported grammar must never silently become soft hints.
-    if (/(仅限|只看|只要|限定|必须|排除|不含|不要|不看|失效记忆|已失效|已核实|未核实|截至|截止|之前|之后|[:=])/.test(residual)) invalid = true;
+    if (/(仅限|只看|只要|限定|必须|排除|不含|不包括|不要|不看|截至|截止|之前|之后|[:=])/.test(residual) || (!preference && /(失效记忆|已失效|已核实|未核实|核验通过|\d{4}年|\d{4}[QH])/.test(residual))) invalid = true;
     if (invalid) return failure(request_id, 'INVALID_INPUT', 'Ambiguous explicit restriction; use controlled field:value clauses');
     for (const field of Object.keys(clauses) as Field[]) {
       const value = clauses[field];
@@ -75,5 +111,3 @@ export class RetrievalFilterBuilder implements Pick<MemoryRetrieval, 'buildRetri
     return { request_id, status: 'OK', data: valid.data };
   }
 }
-
-

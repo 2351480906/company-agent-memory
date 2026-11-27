@@ -26,9 +26,15 @@ export function compileMetadataSelection(raw:c.RetrievalFilter):{sql:string;para
  }
  const event=field('event_time');
  const start=`CASE length(${event}) WHEN 4 THEN ${event}||'-01-01' WHEN 7 THEN ${event}||'-01' ELSE ${event} END`;
- const end=`date(${start},CASE length(${event}) WHEN 4 THEN '+1 year' WHEN 7 THEN '+1 month' ELSE '+1 day' END)`;
- if(f.event_from){clauses.push(`${end}>?`);params.push(new Date(c.businessTimeBounds(f.event_from).start).toISOString().slice(0,10));}
- if(f.event_to){clauses.push(`${start}<?`);params.push(new Date(c.businessTimeBounds(f.event_to).end).toISOString().slice(0,10));}
+ // Numeric Julian days avoid SQLite's NULL date() upper bound beyond year 9999.
+ const year=`CAST(substr(${event},1,4) AS INTEGER)`;
+ const leap=`(${year}%4=0 AND (${year}%100<>0 OR ${year}%400=0))`;
+ const month=`CAST(substr(${event},6,2) AS INTEGER)`;
+ const days=`CASE length(${event}) WHEN 4 THEN CASE WHEN ${leap} THEN 366 ELSE 365 END WHEN 7 THEN CASE WHEN ${month}=2 THEN CASE WHEN ${leap} THEN 29 ELSE 28 END WHEN ${month} IN (4,6,9,11) THEN 30 ELSE 31 END ELSE 1 END`;
+ const numericStart=`julianday(${start})`, end=`(${numericStart}+${days})`;
+ const julian=(millis:number)=>millis/86_400_000+2_440_587.5;
+ if(f.event_from){clauses.push(`${end}>?`);params.push(julian(c.businessTimeBounds(f.event_from).start));}
+ if(f.event_to){clauses.push(`${numericStart}<?`);params.push(julian(c.businessTimeBounds(f.event_to).end));}
  if(!historical)return {sql:`SELECT memory_id,version FROM memories WHERE ${clauses.join(' AND ')} ORDER BY memory_id`,params};
  // Snapshot selection precedes ALL metadata constraints, including lifecycle.
  params.unshift(filter.company_id,filter.as_of!);

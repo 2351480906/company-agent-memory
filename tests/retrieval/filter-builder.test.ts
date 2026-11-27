@@ -42,7 +42,7 @@ describe('RetrievalFilterBuilder', () => {
     expect(f.conditional_filters).toMatchObject({ topic_keys: ['cash_flow'], report_periods: ['2024Q1', '2023'], event_from: '2024-02', event_to: '2024-03', memory_ids: ['m1', 'm2'] });
     expect(f.as_of).toBe(null);
   });
-  it.each(['主题:', '不要现金流', '失效记忆', '主题:不存在', '报告期:明年', '状态:完成', '仅限现金流和其他', 'as_of:2024', '事件起:2024-02-30'])('rejects ambiguous or invalid explicit restriction %s', async query_text => {
+  it.each(['主题:', '不要现金流', '主题:不存在', '报告期:明年', '状态:完成', '仅限现金流和其他', 'as_of:2024', '事件起:2024-02-30'])('rejects ambiguous or invalid explicit restriction %s', async query_text => {
     expect((await builder.buildRetrievalFilter({ ...input, query_text })).status).toBe('INVALID_INPUT');
   });
   it('rejects conflicting explicit restrictions and discards incompatible inferred hints', async () => {
@@ -56,6 +56,48 @@ describe('RetrievalFilterBuilder', () => {
     expect((await builder.buildRetrievalFilter({ ...input, subject: { type: 'user', id: 'u1' }, query_text: 42 })).status).toBe('UNSUPPORTED_SUBJECT');
     expect((await builder.buildRetrievalFilter({ ...input, auth: { ...input.auth, authorized_company_ids: [] }, query_text: 42 })).status).toBe('FORBIDDEN');
     expect((await builder.buildRetrievalFilter({ ...input, query_text: 42 })).status).toBe('INVALID_INPUT');
+  });
+});
+
+
+
+describe('natural explicit restrictions', () => {
+  it.each([
+    ['2024年度现金流', '2024'], ['2025Q1营业收入', '2025Q1'],
+    ['2024H1现金流', '2024H1'], ['2024上半年现金流', '2024H1'], ['2024年下半年现金流', '2024H2'],
+  ])('preserves report period in %s', async (query_text, period) => {
+    const f = await ok({ query_text });
+    expect(f.conditional_filters.report_periods).toEqual([period]);
+    expect(f.condition_origins).toContainEqual({ field: 'report_periods', origin: 'user', explicit: true });
+    expect(f.as_of).toBe(null);
+  });
+  it.each(['只看已验证的现金流', '仅限已核实记忆'])('preserves verification restriction %s', async query_text => {
+    const f = await ok({ query_text });
+    expect(f.conditional_filters.verification_status).toEqual(['verified']);
+    expect(f.condition_origins).toContainEqual({ field: 'verification_status', origin: 'user', explicit: true });
+  });
+  it.each([['只看已失效的记忆', 'invalidated'], ['只看已失效', 'invalidated'], ['失效记忆', 'invalidated'], ['仅限有效记忆', 'active']])('preserves lifecycle restriction %s', async (query_text, status) => {
+    expect((await ok({ query_text })).conditional_filters.lifecycle_status).toEqual([status]);
+  });
+  it('preserves exclusion of disputed records without interpreting other negations as positive restrictions', async () => {
+    const f = await ok({ query_text: '2024年度现金流，不包括争议记录' });
+    expect(f.conditional_filters.verification_status).toEqual(['unverified', 'pending', 'verified']);
+    expect(f.condition_origins).toContainEqual({ field: 'verification_status', origin: 'user', explicit: true });
+  });
+  it.each(['优先现金流，不需要已验证记忆', '优先现金流，2024年度现金流', '不需要已验证记忆', '无需已验证记忆', '不需要2024年度现金流', '没有已验证记忆', '避免已失效记忆', '不看已验证记忆', '不要已失效记忆', '不包括未核实记录', '2023至2025年度现金流', '2023年到2025年度现金流', '2024年度和2025年度现金流', '2024H1至2025H2现金流', '2025Q5营业收入', '优先现金流，不包括争议记录', '2025年现金流', '2025年第一季度现金流', '核验通过的现金流'])('rejects unsupported or ambiguous restriction %s', async query_text => {
+    expect((await builder.buildRetrievalFilter({ ...input, query_text })).status).toBe('INVALID_INPUT');
+  });
+  it('rejects natural conditions conflicting with business or controlled conditions', async () => {
+    const requests: Partial<BuildRetrievalFilterInput>[] = [
+      { query_text: '2024年度现金流', explicit_conditions: { report_periods: ['2023'] } },
+      { query_text: '只看已验证记忆', explicit_conditions: { verification_status: ['pending'] } },
+      { query_text: '报告期:2023 2024年度现金流', explicit_conditions: {} },
+    ];
+    for (const request of requests) expect((await builder.buildRetrievalFilter({ ...input, ...request })).status).toBe('INVALID_INPUT');
+  });
+  it.each(['未来现金流', '非常关注现金流', '现金流', '有2024个客户的现金流', '优先已验证的现金流', '最好看2024年度现金流'])('does not harden ordinary topics, numbers or preferences in %s', async query_text => {
+    const f = await ok({ query_text });
+    expect(f.conditional_filters).toEqual({ lifecycle_status: ['active'] });
   });
 });
 
