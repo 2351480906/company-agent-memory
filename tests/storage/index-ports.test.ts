@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SourceStorage } from '../../src/storage/source-store.js';
 import { openStorageDatabase } from '../../src/storage/database.js';
 import type { EmbeddingDescriptor, EmbeddingProvider } from '../../src/providers/embedding.js';
@@ -9,7 +9,7 @@ import type * as c from '../../src/domain/contracts.js';
 import { temporaryDirectory } from './temp-dir.js';
 
 const stores: SourceStorage[] = [];
-afterEach(() => { for (const store of stores.splice(0)) store.close(); });
+afterEach(() => { for (const store of stores.splice(0)) store.close(); vi.useRealTimers(); });
 const descriptor: EmbeddingDescriptor = {
   model: 'Qwen/Qwen3-Embedding-0.6B', revision: 'c'.repeat(40), runtime: 'controlled-port-test-v1', dimensions: 2,
   document_recipe: 'qwen3-document-plain-v1', query_recipe: 'qwen3-query-instruct-v1',
@@ -156,5 +156,66 @@ describe('Storage index ports and publication completion', () => {
     expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE' } });
     expect(await readFile(join(root, path), 'utf8')).toBe('damaged authoritative bytes');
     expect(db.prepare('SELECT count(*) AS n FROM memory_fts').get()?.n).toBe(1);
+  });
+
+  it('keeps publication intact across an FTS schema fault and recovers the same operation', async () => {
+    const provider = new ControlledProvider(); const { root, db, store, input } = await setup(provider);
+    db.exec('ALTER TABLE memory_fts RENAME TO memory_fts_fault');
+    const first = await store.commitMemory(input);
+    expect(first).toMatchObject({ status: 'PARTIAL', data: { outcome: 'committed', recovery: 'indexes_pending' }, error: { code: 'INCONSISTENT_STORAGE' } });
+    expect(provider.calls).toBe(0);
+    const event = db.prepare('SELECT * FROM memory_events').get();
+    const path = String(db.prepare('SELECT file_path FROM memories').get()?.file_path);
+    const markdown = await readFile(join(root, path));
+    db.exec('ALTER TABLE memory_fts_fault RENAME TO memory_fts');
+    expect(await store.commitMemory(input)).toMatchObject({ status: 'OK', data: { outcome: 'replayed', version: 1, recovery: 'none' } });
+    expect(db.prepare('SELECT * FROM memory_events').get()).toEqual(event);
+    expect(await readFile(join(root, path))).toEqual(markdown);
+  });
+
+  it('preserves completed FTS counts when the vector transaction fails, then recovers idempotently', async () => {
+    const provider = new ControlledProvider(); const { db, store, input } = await setup(provider);
+    db.exec("CREATE TRIGGER fail_memory_embedding BEFORE INSERT ON memory_embeddings BEGIN SELECT RAISE(ABORT,'controlled vector failure'); END");
+    expect(await store.commitMemory(input)).toMatchObject({ status: 'PARTIAL', data: { recovery: 'indexes_pending' }, error: { code: 'INCONSISTENT_STORAGE' } });
+    expect(db.prepare('SELECT count(*) AS n FROM memory_fts').get()?.n).toBe(1);
+    expect(db.prepare('SELECT count(*) AS n FROM memory_embeddings').get()?.n).toBe(0);
+    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'PARTIAL', data: { checked: 1, rebuilt: 0 } });
+    const event = db.prepare('SELECT * FROM memory_events').get();
+    db.exec('DROP TRIGGER fail_memory_embedding');
+    expect(await store.commitMemory(input)).toMatchObject({ status: 'OK', data: { outcome: 'replayed', recovery: 'none' } });
+    expect(await store.commitMemory(input)).toMatchObject({ status: 'OK', data: { outcome: 'replayed', recovery: 'none' } });
+    expect(db.prepare('SELECT * FROM memory_events').get()).toEqual(event);
+    expect(provider.calls).toBe(3);
+  });
+
+  it('does not change historical as_of snapshots when indexes complete at a later controlled time', async () => {
+    vi.useFakeTimers(); vi.setSystemTime(new Date('2026-02-01T00:00:00.000Z'));
+    const provider = new ControlledProvider(); const { db, store, input } = await setup(provider);
+    const first = await store.commitMemory(input);
+    if (first.status !== 'OK' || first.data.outcome === 'skipped') throw new Error('Expected ADD');
+    const read = { ...header, memory_id: first.data.memory_id, as_of: '2026-02-01T00:00:00.000Z' };
+    const before = await store.getMemory(read);
+    const events = db.prepare('SELECT snapshot_json,changed_at FROM memory_events').all();
+    db.exec('DELETE FROM memory_fts; DELETE FROM memory_embeddings');
+    vi.setSystemTime(new Date('2026-03-01T00:00:00.000Z'));
+    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'OK', data: { rebuilt: 2 } });
+    expect(await store.getMemory(read)).toEqual(before);
+    expect(db.prepare('SELECT snapshot_json,changed_at FROM memory_events').all()).toEqual(events);
+  });
+
+  it('retains damaged sources and unknown files without indexing them as verified content', async () => {
+    const provider = new ControlledProvider(); const { root, db, store } = await setup(provider);
+    const content = new TextEncoder().encode('监管问询与机器人业务。');
+    const ingested = await store.ingestDocument({ ...header, operation_id: 'op_damage_doc', file: { filename: 'source.md', content, sha256: createHash('sha256').update(content).digest('hex') }, metadata: { document_type: 'inquiry_letter', published_at: null, report_period: null } });
+    if (ingested.status !== 'OK') throw new Error('Expected parsed Document');
+    const original = String(db.prepare('SELECT original_path FROM documents').get()?.original_path);
+    db.exec('DELETE FROM document_fts; DELETE FROM document_chunk_embeddings');
+    await writeFile(join(root, original), 'damaged source bytes');
+    await writeFile(join(root, 'companies/cmp_001/documents/unknown.txt'), 'unregistered bytes');
+    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE' } });
+    expect(await readFile(join(root, original), 'utf8')).toBe('damaged source bytes');
+    expect(await readFile(join(root, 'companies/cmp_001/documents/unknown.txt'), 'utf8')).toBe('unregistered bytes');
+    expect(db.prepare('SELECT count(*) AS n FROM document_fts').get()?.n).toBe(0);
+    expect(db.prepare('SELECT count(*) AS n FROM document_chunk_embeddings').get()?.n).toBe(0);
   });
 });

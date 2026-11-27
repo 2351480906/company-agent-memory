@@ -94,7 +94,9 @@ export class IndexManager {
     try {
       if (scope === 'fts') return await this.syncMemoryFts(company, id, version);
       if (scope === 'embeddings') return await this.syncMemoryEmbedding(company, id, version);
-      return combine(await this.syncMemoryFts(company, id, version), await this.syncMemoryEmbedding(company, id, version));
+      const fts = await this.syncMemoryFts(company, id, version);
+      try { return combine(fts, await this.syncMemoryEmbedding(company, id, version)); }
+      catch { return combine(fts, unavailable('INCONSISTENT_STORAGE', `Memory ${id} embedding binding verification failed`)); }
     } catch {
       return unavailable('INCONSISTENT_STORAGE', `Memory ${id} authority or binding verification failed`);
     }
@@ -103,17 +105,21 @@ export class IndexManager {
   async syncDocument(company: string, id: string, scope: IndexScope): Promise<IndexReport> {
     const preflight = this.preflight(scope, 'document');
     if (preflight) return preflight;
-    try {
-      const value = await this.document(company, id);
-      const reports: IndexReport[] = [];
-      for (const chunk of value.chunks) {
-        if (scope !== 'embeddings') reports.push(this.syncChunkFts(value, chunk));
-        if (scope !== 'fts') reports.push(await this.syncChunkEmbedding(value, chunk));
+    let value: IndexedDocument;
+    try { value = await this.document(company, id); }
+    catch { return unavailable('INCONSISTENT_STORAGE', `Document ${id} authority verification failed`); }
+    const reports: IndexReport[] = [];
+    for (const chunk of value.chunks) {
+      if (scope !== 'embeddings') {
+        try { reports.push(this.syncChunkFts(value, chunk)); }
+        catch { reports.push(unavailableWithCheck('INCONSISTENT_STORAGE', `Chunk ${chunk.chunk_id} FTS binding verification failed`)); }
       }
-      return combine(...reports);
-    } catch {
-      return unavailable('INCONSISTENT_STORAGE', `Document ${id} authority or chunk binding verification failed`);
+      if (scope !== 'fts') {
+        try { reports.push(await this.syncChunkEmbedding(value, chunk)); }
+        catch { reports.push(unavailableWithCheck('INCONSISTENT_STORAGE', `Chunk ${chunk.chunk_id} embedding binding verification failed`)); }
+      }
     }
+    return combine(...reports);
   }
 
   async rebuild(company: string, scope: IndexScope): Promise<IndexReport> {
@@ -331,7 +337,7 @@ export class IndexManager {
   }
 }
 
-function unavailableWithCheck(code: 'MODEL_UNAVAILABLE', message: string): IndexReport {
+function unavailableWithCheck(code: 'MODEL_UNAVAILABLE' | 'INCONSISTENT_STORAGE' | 'INTERNAL_ERROR', message: string): IndexReport {
   return { ...report(1, 0, 0), warnings: [message], error: { code, message } };
 }
 function mergeInto(target: IndexReport, item: IndexReport): void {

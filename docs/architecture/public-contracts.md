@@ -1,6 +1,6 @@
 # V1.3 公共契约（1.3.0，已冻结）
 
-依据 REQUIREMENTS.md §2、4–10。原文保持不变，工程决议见 [V1.3-contract-decisions.md](./V1.3-contract-decisions.md)。当前已提供类型、Zod 运行时校验与 13 个接口声明，未实现任何正式模块。按最终技术复审及维护者冻结授权启用 formalPolicy；审批来源见决议文档。
+依据 REQUIREMENTS.md §2、4–10。原文保持不变，工程决议见 [V1.3-contract-decisions.md](./V1.3-contract-decisions.md)。当前已提供类型、Zod 运行时校验与 13 个接口声明；Storage 六个端口已实现，Extraction/Update/Retrieval 仍未实现正式业务。按最终技术复审及维护者冻结授权启用 formalPolicy；审批来源见决议文档。
 
 ## 代码入口与验证方式
 
@@ -61,14 +61,14 @@
 - 输入非法或类别/主题冲突 → INVALID_INPUT。User 请求 → UNSUPPORTED_SUBJECT。公司/能力无权限 → FORBIDDEN，不返回正文/路径/证据。
 - 完整执行后无匹配 → NO_MATCH；数据库/文件/模型异常 → ERROR 或有标记的不完整 PARTIAL，不能伪装成 NO_MATCH。部分来源缺失需 PARTIAL，全部不可用按原因返回 ERROR/NO_MATCH，不把故障当不存在。
 - ERROR/code=VERSION_CONFLICT → 重新检索比较，再提出新版本提案，不盲目重放；IDEMPOTENCY_CONFLICT → 新操作 ID 或纠正请求，不覆盖旧操作。
-- operation_id + 同一可信公司/操作者 + 相同规范 payload → 重放原操作回执；正式提交 outcome=replayed，返回原 ID/version，SKIP 仍 outcome=skipped、replayed=true，无版本或事件；不同内容复用 operation_id → IDEMPOTENCY_CONFLICT。幂等日志实现不在本 PR，所有重试仍先授权。
+- operation_id + 同一可信公司/操作者 + 相同规范 payload → 重放原操作回执；正式提交 outcome=replayed，返回原 ID/version，SKIP 仍 outcome=skipped、replayed=true，无版本或事件；不同内容复用 operation_id → IDEMPOTENCY_CONFLICT。Storage 已持久化幂等日志，所有重试仍先授权。
 - 显式 pendingPolicy 受限模式仍拒绝禁用规则；默认 formalPolicy 启用已确认字典。未知值返回 INVALID_INPUT，不能按失败自动扩展规则。
 
 ## 测试边界
 
 Schema 测试覆盖结构、联合映射、action/subtype/版本、适用状态、快照一致性、错误及幂等回执结构。React/jsdom 组件测试覆盖快捷条件保留、画像全局入口、Markdown 导出字节、历史正文与证据跳转。它们不是数据库/模型集成测试，也不是 T01–T21 全量业务验收。
 
-真正的源 ID/关联授权、旧版本存在性、语义证据、幂等持久化与发布恢复仍由后续模块集成测试验证。默认正式策略与完整 after 快照协议见冻结决议文档；业务模块仍未实现。
+真实源 ID/关联授权、旧版本存在性、来源证据、幂等持久化、发布恢复及当前索引绑定已由 Storage 文件/SQLite 集成测试覆盖；语义提取、更新决策和检索仍待对应模块实现。默认正式策略与完整 after 快照协议见冻结决议文档。
 
 ## 冻结协议补充
 
@@ -98,7 +98,7 @@ Profile/Synthesis 的 information_gaps 是知识缺口，完整生成仍可 OK�
 
 ### commit 恢复与幂等
 
-published 表示 Markdown、正式快照/事件与元数据已一致；PARTIAL 仅允许派生索引未同步，recovery=indexes_pending，不能发起另一次 ADD。首次/重复 SKIP 分别 replayed=false/true，publication=not_applicable，无版本。发布不确定或传输超时保留原 operation_id/payload，先授权、查日志、恢复后返回原结果；不得更换 operation_id 重试 ADD。恢复完成前 ERROR/INCONSISTENT_STORAGE，retryable=false 表示不能盲重试；恢复后原已发布版本可由 PARTIAL 变为 OK/replayed，ID/version 不变。数据库日志/摘要计算/恢复未实现。
+published 表示 Markdown、正式快照/事件与元数据已一致；PARTIAL 仅允许派生索引未同步，recovery=indexes_pending，不能发起另一次 ADD。首次/重复 SKIP 分别 replayed=false/true，publication=not_applicable，无版本。发布不确定或传输超时保留原 operation_id/payload，先授权、查日志、恢复后返回原结果；不得更换 operation_id 重试 ADD。恢复完成前 ERROR/INCONSISTENT_STORAGE，retryable=false 表示不能盲重试；恢复后原已发布版本可由 PARTIAL 变为 OK/replayed，ID/version 不变。Storage 已实现数据库日志、规范摘要和恢复；原 Writer 回执不改写，对外完成状态由真实索引检查派生。
 
 checked 包含无需重建的已检查项目，rebuilt 仅计本次修复；零 rebuilt 不自动等于全失败，整体可用性由真实 Storage 检查。状态建议必须有非 null 观察，null 不作为清除指令；正式 metadata 的可空语义保留。
 

@@ -1,6 +1,6 @@
 # Storage 实施方案：V2.1 参考对齐
 
-日期：2026-11-26。状态：维护者已确认方案 A；阶段 1–2 基础组件及阶段 3 三个来源端口已实现；阶段4 Writer/getMemory已实现，索引待同步。
+日期：2026-11-26。状态：维护者已确认方案 A；阶段 1–4 基础组件、来源端口及 Writer/getMemory 已实现；阶段5六个Storage端口、当前版本FTS/Embedding同步与安全重建已实现，真实模型服务尚待目标环境实测。
 
 ## 依据与优先级
 
@@ -67,7 +67,7 @@ Snapshot.content_hash 是对应正式 Markdown 原始 UTF-8 字节的 SHA-256，
 
 已实现安全 Markdown/路径基础、node:sqlite 初始化与版本化迁移、yaml 依赖及 SourceStorage 三个真实来源端口；Storage stash 保持原样。
 
-方案经独立可实施性检查，补充了启动恢复读取门禁与原始文件哈希边界；来源端口实际落盘、SQLite 与来源写入恢复已有回归测试；正式Memory Writer/恢复已在阶段4实现，索引同步未实现。
+方案经独立可实施性检查，补充了启动恢复读取门禁与原始文件哈希边界；来源端口实际落盘、SQLite 与来源写入恢复已有回归测试；正式Memory Writer/恢复已在阶段4实现，索引同步已在阶段5实现。
 
 确认记录：2026-11-26（Asia/Shanghai），项目维护者本会话原话“确认方案A”。实施计划见 docs/superpowers/plans/2026-11-26-storage-foundations.md。阶段 3 已实现，PR #2 已复审合并；维护者已授权阶段4，并确认可信状态确认器。公共契约未改变。
 
@@ -95,3 +95,15 @@ SourceStorage通过共享授权/串行入口委托MemoryPersistence实现commitM
 ## PR #3 限定整改当前状态
 
 状态继承按维度显式再确认；跨版来源只允许旧前缀+追加，争议保留双方来源。已采用维护者批准的待发布区/同步最终发布临界区，新迁移005不改旧迁移与冻结domain；prepared_at不参与正式历史，changed_at/updated_at/hash在最终确认统一产生。中断只重定时未发布候选；旧published历史不可改写。旧未发布记录隔离，旧as_of时间不可信时明确拒绝。实现与精度/恢复限制见PR3-publication-proposal.md。
+
+## 阶段5索引实际状态
+
+SourceStorage 已实现全部六个端口。MemoryPersistence 继续只负责正式发布及原始 PARTIAL 回执；SourceStorage 在发布完成后调用 IndexManager，仅当当前版本 FTS 和 Embedding 都验证就绪时派生对外 OK/recovery=none。故障保留 published/indexes_pending，同 operation 重放只验证并补索引，不改原日志、事件、版本或历史时间。旧版本重放不能借用当前新版本索引。
+
+IndexManager 通过 SourceStorage 注入的权威读取回调获取已验证当前 Memory snapshot 和 Document/Chunk；另核对 SQL 当前投影。Memory 绑定 version/content_hash/input_hash/recipe，Chunk 绑定 document/chunk/index/hash/input/recipe，向量还绑定模型 revision/runtime/dim。只有完全匹配的 BLOB 可读；相同输入可复用并重绑当前版本，模型、词典或正文变化必须重新生成。历史快照不提供当前索引读取。
+
+中文 FTS 使用 NFKC、实际 ICU Intl.Segmenter、静态领域词典及企业名称/别名，索引与查询共用确定性分词。真实 MATCH/BM25 只证明技术可行，不实现 Retrieval 排序。scope=fts 可在无模型时独立成功；scope=all 部分可用为 PARTIAL，embeddings 全不可用为 ERROR/MODEL_UNAVAILABLE。
+
+共享 FTS 在对象修复前执行 integrity-check；真实磁盘损坏时拒绝按企业隐式重建共享结构。权威文件、原件/Chunk manifest、当前版本或归属不一致均拒绝索引，不反向覆盖正文。未知归属派生行只 warning 并排除。网络在 SQL 事务外执行，完成后重新读取完整权威对象再进入短事务；故障测试覆盖 FTS schema、向量事务、重开恢复、可控时钟和损坏来源保留。
+
+迁移007保留旧无绑定表为 legacy 并新建完整绑定结构，001–006及公共domain未改。Qwen HTTP Provider 只接受显式本机/私网端点和不可变revision，真实服务未配置时 live 测试明确跳过，不以ControlledProvider或HTTP夹具冒充模型验收。详细设计见 docs/superpowers/specs/2026-11-26-storage-indexes-design.md，实施计划见 docs/superpowers/plans/2026-11-26-storage-indexes.md。
