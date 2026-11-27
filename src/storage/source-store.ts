@@ -1,3 +1,4 @@
+import { hybridRecall, recallConfigSchema, recallResultSchema, type RecallConfig, type RecallResult } from '../retrieval/hybrid.js';
 import { selectionInputSchema, selectionResultSchema, type SelectionInput, type SelectionResult } from '../retrieval/metadata-sql.js';
 import { selectRetrievalMetadata } from './retrieval-reader.js';
 import { randomUUID } from 'node:crypto';
@@ -32,7 +33,7 @@ export class SourceStorage implements MemoryStorage {
   private closed = false;
   private readonly memories: MemoryPersistence;
   private readonly indexes: IndexManager;
-  private constructor(readonly root: string, readonly db: DatabaseSync, approver: StateApprover | undefined, provider: EmbeddingProvider | undefined) {
+  private constructor(readonly root: string, readonly db: DatabaseSync, approver: StateApprover | undefined, private readonly provider: EmbeddingProvider | undefined, private readonly retrieval:RecallConfig) {
     this.memories=new MemoryPersistence(root,db,(company,ref,asOf)=>this.source(company,ref,asOf),approver);
     this.indexes=new IndexManager({
       db,provider,
@@ -44,14 +45,15 @@ export class SourceStorage implements MemoryStorage {
     });
   }
 
-  static async open(root: string, db: DatabaseSync, options: { approveStates?: StateApprover; embeddingProvider?: EmbeddingProvider } = {}): Promise<SourceStorage> {
+  static async open(root: string, db: DatabaseSync, options: { approveStates?: StateApprover; embeddingProvider?: EmbeddingProvider; retrieval?:RecallConfig } = {}): Promise<SourceStorage> {
     const key = process.platform === 'win32' ? resolve(root).toLowerCase() : resolve(root);
     const databasePath = z.string().parse(db.prepare('PRAGMA database_list').all().find(row => row.name === 'main')?.file);
     const expectedPath = join(key, 'memory.db');
     if ((process.platform === 'win32' ? databasePath.toLowerCase() : databasePath) !== expectedPath) throw new Error('Source database must be root/memory.db');
     if (roots.has(key)) throw new Error('Source root already open in this process');
+    const retrieval=recallConfigSchema.parse(options.retrieval??{});
     roots.add(key);
-    const store = new SourceStorage(key, db, options.approveStates, options.embeddingProvider);
+    const store = new SourceStorage(key, db, options.approveStates, options.embeddingProvider, retrieval);
     try { await resolveDataPath(key, 'companies'); await store.recover(); return store; }
     catch (error) { store.close(); throw error; }
   }
@@ -102,6 +104,27 @@ export class SourceStorage implements MemoryStorage {
   /** Internal R1 candidate selection; not a complete Retrieval result. */
   selectRetrievalCandidates(input:SelectionInput):Promise<SelectionResult> {
     return this.invoke(input,selectionInputSchema,selectionResultSchema,'read',value=>selectRetrievalMetadata(this.db,this.memories,value));
+  }
+
+  /** Internal R2 recall: selection and all index IO stay inside the same gate. */
+  recallCurrentCandidates(input:SelectionInput):Promise<RecallResult> {
+    return this.invoke(input,selectionInputSchema,recallResultSchema,'read',async value=>{
+      try {
+      const selection=await selectRetrievalMetadata(this.db,this.memories,value);
+      if(selection.status!=='OK')throw new MemoryError('ERROR','INCONSISTENT_STORAGE','Candidate selection incomplete');
+      const result=await hybridRecall(value,selection.data.snapshots,this.indexes,this.provider,this.retrieval);
+      if(value.filter.as_of!==null||value.filter.read_scope==='history')return result;
+      // A channel failure must not mask authority changed externally during network IO.
+      for(const snapshot of selection.data.snapshots){
+        const current=await this.memories.readCurrentSnapshot(value.subject.id,snapshot.memory_id,snapshot.version);
+        if(canonical(current)!==canonical(snapshot))throw new MemoryError('ERROR','INCONSISTENT_STORAGE','Authority changed during recall');
+      }
+      return result;
+      }catch(error){
+        if(error instanceof MemoryError&&error.status==='NO_MATCH')throw new MemoryError('ERROR','INCONSISTENT_STORAGE','Previously selected authority is no longer available');
+        throw error;
+      }
+    });
   }
 
   private async replay(company: string, principal: string, operation: string, kind: string, payload: unknown): Promise<unknown | undefined> {
