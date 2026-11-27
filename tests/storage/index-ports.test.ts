@@ -1,0 +1,160 @@
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { SourceStorage } from '../../src/storage/source-store.js';
+import { openStorageDatabase } from '../../src/storage/database.js';
+import type { EmbeddingDescriptor, EmbeddingProvider } from '../../src/providers/embedding.js';
+import type * as c from '../../src/domain/contracts.js';
+import { temporaryDirectory } from './temp-dir.js';
+
+const stores: SourceStorage[] = [];
+afterEach(() => { for (const store of stores.splice(0)) store.close(); });
+const descriptor: EmbeddingDescriptor = {
+  model: 'Qwen/Qwen3-Embedding-0.6B', revision: 'c'.repeat(40), runtime: 'controlled-port-test-v1', dimensions: 2,
+  document_recipe: 'qwen3-document-plain-v1', query_recipe: 'qwen3-query-instruct-v1',
+};
+class ControlledProvider implements EmbeddingProvider {
+  calls = 0;
+  readonly descriptor = descriptor;
+  async embed(texts: readonly string[]): Promise<readonly number[][]> {
+    this.calls++;
+    return texts.map(() => [3, 4]);
+  }
+}
+const auth: c.AuthContext = { principal_id: 'agent_001', actor_type: 'system', authorized_company_ids: ['cmp_001'], capabilities: ['read', 'write', 'rebuild_indexes'] };
+const header = { request_id: 'req', subject: { type: 'company' as const, id: 'cmp_001' }, auth };
+
+async function setup(provider?: EmbeddingProvider) {
+  const root = await temporaryDirectory('memory-index-ports-');
+  const db = openStorageDatabase(join(root, 'memory.db'));
+  db.exec("INSERT INTO companies VALUES('cmp_001','示例公司','[\"示例机器人股份有限公司\"]','2026','2026'); INSERT INTO companies VALUES('cmp_002','other','[]','2026','2026')");
+  const store = await SourceStorage.open(root, db, provider ? { embeddingProvider: provider } : {}); stores.push(store);
+  const source = await store.appendContext({ ...header, operation_id: 'op_source', session_id: 'session', source_type: 'research_record', messages: [{ message_id: 'msg', role: 'user', body: 'synthetic robotics evidence', occurred_at: '2026-01-01T00:00:00.000Z', source_refs: [] }] });
+  if (source.status !== 'OK') throw new Error('Expected source');
+  const ref = { type: 'context_message' as const, context_id: source.data.context_id, message_id: 'msg' };
+  const input: c.CommitMemoryInput = {
+    ...header, operation_id: 'op_add', retrieval_status: 'NO_MATCH',
+    proposal: { action: 'ADD', subtype: 'new', target_memory_id: null, expected_version: null, change_reason: 'synthetic', evidence_refs: [ref], proposed_memory: { memory_category: 'company_profile', memory_type: 'company_fact', topic_key: 'main_business', title: '主营业务', body: '主营机器人业务。[S1]', source_refs: [ref], related_memory_ids: [] } },
+  };
+  return { root, db, store, input, ref };
+}
+const rebuild = { ...header, scope: 'all' as const };
+
+describe('Storage index ports and publication completion', () => {
+  it('enforces subject, company, capability and schema order with zero index writes', async () => {
+    const { store, db } = await setup(new ControlledProvider());
+    expect(await Reflect.apply(store.rebuildIndexes, store, [{ ...rebuild, subject: { type: 'user', id: 'usr' }, scope: 'invalid' }])).toMatchObject({ status: 'UNSUPPORTED_SUBJECT' });
+    expect(await store.rebuildIndexes({ ...rebuild, subject: { type: 'company', id: 'cmp_002' } })).toMatchObject({ status: 'FORBIDDEN' });
+    expect(await store.rebuildIndexes({ ...rebuild, auth: { ...auth, capabilities: ['read', 'write'] } })).toMatchObject({ status: 'FORBIDDEN' });
+    expect(await Reflect.apply(store.rebuildIndexes, store, [{ ...rebuild, scope: 'invalid' }])).toMatchObject({ status: 'INVALID_INPUT' });
+    expect(db.prepare('SELECT count(*) AS n FROM memory_fts').get()?.n).toBe(0);
+    expect(db.prepare('SELECT count(*) AS n FROM document_fts').get()?.n).toBe(0);
+  });
+
+  it('distinguishes empty, FTS-only, partial and model-unavailable rebuilds', async () => {
+    const { store, input } = await setup();
+    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'OK', data: { checked: 0, rebuilt: 0, warnings: [] } });
+    expect(await store.commitMemory(input)).toMatchObject({ status: 'PARTIAL', data: { recovery: 'indexes_pending' }, error: { code: 'MODEL_UNAVAILABLE' } });
+    expect(await store.rebuildIndexes({ ...rebuild, scope: 'fts' })).toMatchObject({ status: 'OK', data: { checked: 1, rebuilt: 0, warnings: [] } });
+    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'PARTIAL', data: { checked: 2, rebuilt: 0, warnings: [expect.stringContaining('model not configured')] } });
+    expect(await store.rebuildIndexes({ ...rebuild, scope: 'embeddings' })).toMatchObject({ status: 'ERROR', error: { code: 'MODEL_UNAVAILABLE' } });
+  });
+
+  it('derives OK only after current FTS and vector readiness without rewriting the Writer receipt', async () => {
+    const provider = new ControlledProvider(); const { store, db, input } = await setup(provider);
+    const first = await store.commitMemory(input);
+    expect(first).toMatchObject({ status: 'OK', data: { outcome: 'committed', version: 1, recovery: 'none' } });
+    expect(await store.commitMemory(input)).toMatchObject({ status: 'OK', data: { outcome: 'replayed', version: 1, recovery: 'none' } });
+    expect(provider.calls).toBe(1);
+    expect(db.prepare('SELECT count(*) AS n FROM memory_fts').get()?.n).toBe(1);
+    expect(db.prepare('SELECT memory_version FROM memory_embeddings').get()?.memory_version).toBe(1);
+    const stored = JSON.parse(String(db.prepare('SELECT receipt_json FROM memory_operations WHERE operation_id=?').get(input.operation_id)?.receipt_json));
+    expect(stored).toMatchObject({ status: 'PARTIAL', data: { recovery: 'indexes_pending' } });
+    expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(1);
+  });
+
+  it('converts PARTIAL to replayed OK after reopening with a provider, without new history', async () => {
+    const { root, db, store, input } = await setup();
+    const first = await store.commitMemory(input);
+    if (first.status !== 'PARTIAL' || first.data.outcome === 'skipped') throw new Error('Expected published Memory');
+    const before = db.prepare('SELECT * FROM memory_events').get();
+    store.close();
+    const provider = new ControlledProvider();
+    const reopenedDb = openStorageDatabase(join(root, 'memory.db'));
+    const reopened = await SourceStorage.open(root, reopenedDb, { embeddingProvider: provider }); stores.push(reopened);
+    expect(await reopened.commitMemory(input)).toMatchObject({ status: 'OK', data: { operation_id: input.operation_id, outcome: 'replayed', version: 1, recovery: 'none' } });
+    expect(reopenedDb.prepare('SELECT * FROM memory_events').get()).toEqual(before);
+    expect(reopenedDb.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(1);
+    expect(provider.calls).toBe(1);
+  });
+
+  it('keeps old operation replay PARTIAL after v2 instead of borrowing the current index', async () => {
+    const provider = new ControlledProvider(); const { store, db, input } = await setup(provider);
+    if (input.proposal.action !== 'ADD') throw new Error('Expected ADD fixture');
+    const first = await store.commitMemory(input);
+    if (first.status !== 'OK' || first.data.outcome === 'skipped') throw new Error('Expected ADD');
+    const update: c.CommitMemoryInput = { ...input, operation_id: 'op_update', retrieval_status: 'OK', proposal: { ...input.proposal, action: 'UPDATE', subtype: 'refine', target_memory_id: first.data.memory_id, expected_version: 1 } };
+    expect(await store.commitMemory(update)).toMatchObject({ status: 'OK', data: { version: 2, recovery: 'none' } });
+    expect(provider.calls).toBe(1);
+    expect(await store.commitMemory(input)).toMatchObject({ status: 'PARTIAL', data: { operation_id: input.operation_id, outcome: 'replayed', version: 1, recovery: 'indexes_pending' } });
+    expect(db.prepare('SELECT memory_version FROM memory_fts').get()?.memory_version).toBe(2);
+    expect(db.prepare('SELECT memory_version FROM memory_embeddings').get()?.memory_version).toBe(2);
+    expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(2);
+  });
+
+  it('never calls the model for SKIP', async () => {
+    const provider = new ControlledProvider(); const { store, input } = await setup(provider);
+    const skip: c.CommitMemoryInput = { ...input, proposal: { action: 'SKIP', subtype: 'low_value', target_memory_id: null, expected_version: null, change_reason: 'low value', evidence_refs: [] } };
+    expect(await store.commitMemory(skip)).toMatchObject({ status: 'OK', data: { outcome: 'skipped' } });
+    expect(provider.calls).toBe(0);
+  });
+
+  it('synchronizes parsed document chunks on ingest and replay without changing the parsing receipt', async () => {
+    const provider = new ControlledProvider(); const { store, db } = await setup(provider);
+    const content = new TextEncoder().encode('公司收到监管问询，主营新能源汽车业务。');
+    const input = { ...header, operation_id: 'op_doc', file: { filename: 'report.md', content, sha256: createHash('sha256').update(content).digest('hex') }, metadata: { document_type: 'annual_report' as const, published_at: null, report_period: '2025' as const } };
+    const first = await store.ingestDocument(input);
+    expect(first).toMatchObject({ status: 'OK', data: { parse_status: 'completed', reused: false } });
+    expect(provider.calls).toBe(1);
+    expect(db.prepare('SELECT count(*) AS n FROM document_fts').get()?.n).toBe(1);
+    expect(db.prepare('SELECT count(*) AS n FROM document_chunk_embeddings').get()?.n).toBe(1);
+    expect(await store.ingestDocument(input)).toMatchObject({ status: 'OK', data: { reused: true } });
+    expect(await store.ingestDocument({ ...input, operation_id: 'op_doc_alias', file: { ...input.file, filename: 'alias.txt' } })).toMatchObject({ status: 'OK', data: { reused: true } });
+    expect(provider.calls).toBe(1);
+  });
+
+  it('rebuilds missing indexes without changing Markdown, versions, publication times or history', async () => {
+    const provider = new ControlledProvider(); const { root, db, store, input } = await setup(provider);
+    const first = await store.commitMemory(input);
+    if (first.status !== 'OK' || first.data.outcome === 'skipped') throw new Error('Expected ADD');
+    const path = String(db.prepare('SELECT file_path FROM memories').get()?.file_path);
+    const markdown = await readFile(join(root, path));
+    const before = {
+      memory: db.prepare('SELECT * FROM memories').get(), events: db.prepare('SELECT * FROM memory_events').all(), operations: db.prepare('SELECT * FROM memory_operations').all(),
+    };
+    db.exec('DELETE FROM memory_fts; DELETE FROM memory_embeddings');
+    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'OK', data: { checked: 2, rebuilt: 2, warnings: [] } });
+    expect(await readFile(join(root, path))).toEqual(markdown);
+    expect(db.prepare('SELECT * FROM memories').get()).toEqual(before.memory);
+    expect(db.prepare('SELECT * FROM memory_events').all()).toEqual(before.events);
+    expect(db.prepare('SELECT * FROM memory_operations').all()).toEqual(before.operations);
+  });
+
+  it('keeps scopes independent and refuses to repair a damaged authoritative Memory from its old index', async () => {
+    const provider = new ControlledProvider(); const { root, db, store, input } = await setup(provider);
+    const first = await store.commitMemory(input);
+    if (first.status !== 'OK' || first.data.outcome === 'skipped') throw new Error('Expected ADD');
+    db.exec('DELETE FROM memory_fts; DELETE FROM memory_embeddings');
+    expect(await store.rebuildIndexes({ ...rebuild, scope: 'embeddings' })).toMatchObject({ status: 'OK', data: { checked: 1, rebuilt: 1 } });
+    expect(db.prepare('SELECT count(*) AS n FROM memory_fts').get()?.n).toBe(0);
+    db.exec('DELETE FROM memory_embeddings');
+    expect(await store.rebuildIndexes({ ...rebuild, scope: 'fts' })).toMatchObject({ status: 'OK', data: { checked: 1, rebuilt: 1 } });
+    expect(db.prepare('SELECT count(*) AS n FROM memory_embeddings').get()?.n).toBe(0);
+    const path = String(db.prepare('SELECT file_path FROM memories').get()?.file_path);
+    await writeFile(join(root, path), 'damaged authoritative bytes');
+    expect(await store.rebuildIndexes(rebuild)).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE' } });
+    expect(await readFile(join(root, path), 'utf8')).toBe('damaged authoritative bytes');
+    expect(db.prepare('SELECT count(*) AS n FROM memory_fts').get()?.n).toBe(1);
+  });
+});

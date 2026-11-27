@@ -8,6 +8,8 @@ import * as c from '../domain/contracts.js';
 import type { MemoryStorage } from '../domain/ports.js';
 import { canonical, materializeFile, readVerified, sha256, sourceFile, sourceFileSchema, type SourceFile } from './source-files.js';
 import { MemoryPersistence, MemoryError, type StateApprover } from './memory-store.js';
+import { IndexManager } from './indexes.js';
+import type { EmbeddingProvider } from '../providers/embedding.js';
 import { resolveDataPath } from './paths.js';
 
 const roots = new Set<string>();
@@ -23,22 +25,31 @@ const failure = (status: FailureStatus, code: z.infer<typeof c.errorCodeSchema>,
 const id = (prefix: string) => `${prefix}_${randomUUID().replaceAll('-', '')}`;
 
 /** Trusted runtime adapter, one service per root. DB ownership transfers to this service. */
-export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'appendContext' | 'resolveSources' | 'commitMemory' | 'getMemory'> {
+export class SourceStorage implements MemoryStorage {
   private tail: Promise<unknown> = Promise.resolve();
   private closed = false;
   private readonly memories: MemoryPersistence;
-  private constructor(readonly root: string, readonly db: DatabaseSync, approver?:StateApprover) {
+  private readonly indexes: IndexManager;
+  private constructor(readonly root: string, readonly db: DatabaseSync, approver: StateApprover | undefined, provider: EmbeddingProvider | undefined) {
     this.memories=new MemoryPersistence(root,db,(company,ref,asOf)=>this.source(company,ref,asOf),approver);
+    this.indexes=new IndexManager({
+      db,provider,
+      readMemory:async(company,id,version)=>({snapshot:await this.memories.readCurrentSnapshot(company,id,version)}),
+      readDocument:async(company,id)=>{
+        const checked=await this.verifyDocument(company,id);
+        return {document_id:id,company_id:company,chunks:checked.chunks.map(chunk=>({...chunk,chunk_hash:chunk.chunk_hash??sha256(chunk.content)}))};
+      },
+    });
   }
 
-  static async open(root: string, db: DatabaseSync, options: { approveStates?: StateApprover } = {}): Promise<SourceStorage> {
+  static async open(root: string, db: DatabaseSync, options: { approveStates?: StateApprover; embeddingProvider?: EmbeddingProvider } = {}): Promise<SourceStorage> {
     const key = process.platform === 'win32' ? resolve(root).toLowerCase() : resolve(root);
     const databasePath = z.string().parse(db.prepare('PRAGMA database_list').all().find(row => row.name === 'main')?.file);
     const expectedPath = join(key, 'memory.db');
     if ((process.platform === 'win32' ? databasePath.toLowerCase() : databasePath) !== expectedPath) throw new Error('Source database must be root/memory.db');
     if (roots.has(key)) throw new Error('Source root already open in this process');
     roots.add(key);
-    const store = new SourceStorage(key, db, options.approveStates);
+    const store = new SourceStorage(key, db, options.approveStates, options.embeddingProvider);
     try { await resolveDataPath(key, 'companies'); await store.recover(); return store; }
     catch (error) { store.close(); throw error; }
   }
@@ -58,7 +69,7 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
     await this.memories.recover();
   }
 
-  private invoke<T extends z.ZodType, R extends z.ZodType>(raw: unknown, schema: T, result: R, capability: 'read' | 'write', fn: (input: z.infer<T>) => Promise<unknown>): Promise<z.infer<R>> {
+  private invoke<T extends z.ZodType, R extends z.ZodType>(raw: unknown, schema: T, result: R, capability: 'read' | 'write' | 'rebuild_indexes', fn: (input: z.infer<T>) => Promise<unknown>): Promise<z.infer<R>> {
     const execute = async () => {
       let requestId = 'invalid_request';
       try {
@@ -139,11 +150,34 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
   }
 
   commitMemory(input:c.CommitMemoryInput):Promise<c.CommitMemoryResult> {
-    return this.invoke(input,c.commitMemoryInputSchema,c.commitMemoryResultSchema,'write',value=>this.memories.commit(value));
+    return this.invoke(input,c.commitMemoryInputSchema,c.commitMemoryResultSchema,'write',async value=>{
+      const original=await this.memories.commit(value);
+      if(original.status==='OK')return original;
+      if(original.status!=='PARTIAL'||original.data.outcome==='skipped')throw new Error('Unexpected Memory publication receipt');
+      const report=await this.indexes.syncMemory(value.subject.id,original.data.memory_id,original.data.version,'all');
+      if(!report.error&&report.checked===2&&report.available===2){const {error:_,...published}=original;return {...published,status:'OK',data:{...original.data,recovery:'none'}};}
+      return {...original,error:{code:report.error?.code??'INCONSISTENT_STORAGE',message:report.error?.message??'Published; index readiness could not be verified',retryable:false}};
+    });
+  }
+
+  rebuildIndexes(input:c.RebuildIndexesInput):Promise<c.RebuildIndexesResult> {
+    return this.invoke(input,c.rebuildIndexesInputSchema,c.rebuildIndexesResultSchema,'rebuild_indexes',async value=>{
+      const report=await this.indexes.rebuild(value.subject.id,value.scope);
+      const data={checked:report.checked,rebuilt:report.rebuilt,warnings:report.warnings};
+      if(!report.error&&report.available===report.checked&&report.warnings.length===0)return {request_id:value.request_id,status:'OK',data};
+      if(report.available===0&&report.error)return {request_id:value.request_id,status:'ERROR',error:{code:report.error.code,message:report.error.message,retryable:false}};
+      return {request_id:value.request_id,status:'PARTIAL',data,error:{code:report.error?.code??'INCONSISTENT_STORAGE',message:report.error?.message??(report.warnings.join('; ')||'Index rebuild incomplete'),retryable:false}};
+    });
   }
 
   getMemory(input:c.GetMemoryInput):Promise<c.GetMemoryResult> {
     return this.invoke(input,c.getMemoryInputSchema,c.getMemoryResultSchema,'read',value=>this.memories.get(value));
+  }
+
+  private async completeDocumentIndexing(company:string,raw:unknown):Promise<c.IngestDocumentResult> {
+    const receipt=c.ingestDocumentResultSchema.parse(raw);
+    if(receipt.status==='OK')await this.indexes.syncDocument(company,receipt.data.document_id,'all');
+    return receipt;
   }
 
   ingestDocument(input: c.IngestDocumentInput): Promise<c.IngestDocumentResult> {
@@ -154,7 +188,7 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
       if (sha256(value.file.content) !== value.file.sha256) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'File SHA256 mismatch');
       const payload = { subject: value.subject, actor: { principal_id: principal, actor_type: value.auth.actor_type }, file: { filename: value.file.filename, sha256: value.file.sha256 }, metadata: value.metadata };
       const previous = await this.replay(company, principal, value.operation_id, 'document', payload);
-      if (previous) return { ...z.object({}).passthrough().parse(previous), request_id: value.request_id };
+      if (previous) return this.completeDocumentIndexing(company,{ ...z.object({}).passthrough().parse(previous), request_id: value.request_id });
       const duplicates = this.db.prepare('SELECT document_id FROM documents WHERE company_id=? AND file_sha256=?').all(company, value.file.sha256);
       if (duplicates.length > 1) throw new Error('Ambiguous legacy duplicate documents; explicit reconciliation required');
       if (duplicates.length) {
@@ -162,7 +196,7 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
         if (canonical(value.metadata) !== canonical({ document_type: checked.doc.document_type, published_at: checked.doc.published_at, report_period: checked.doc.report_period })) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Same file has conflicting business metadata');
         const status = checked.doc.parse_status;
         const receipt = c.ingestDocumentResultSchema.parse({ request_id: value.request_id, status: status === 'completed' ? 'OK' : 'PARTIAL', data: { document_id: checked.doc.document_id, chunk_ids: checked.chunks.map(chunk => chunk.chunk_id), parse_status: status, parse_error: checked.doc.parse_error, reused: true }, ...(status === 'completed' ? {} : { error: { code: 'SOURCE_UNAVAILABLE', message: checked.doc.parse_error ?? 'Existing source still awaiting parser', retryable: false } }) });
-        return this.commit(company, principal, value.operation_id, 'document', payload, receipt, [], () => {});
+        return this.completeDocumentIndexing(company,await this.commit(company, principal, value.operation_id, 'document', payload, receipt, [], () => {}));
       }
       const documentId = id('doc'), now = new Date().toISOString();
       const extension = /\.(md|txt)$/i.exec(value.file.filename)?.[1]?.toLowerCase();
@@ -181,12 +215,12 @@ export class SourceStorage implements Pick<MemoryStorage, 'ingestDocument' | 'ap
       if (parsed && text !== null) files.push(sourceFile(parsed, text));
       const data = { document_id: documentId, chunk_ids: chunks.map(chunk => chunk.id), parse_status: status, parse_error: parseError, reused: false };
       const receipt = c.ingestDocumentResultSchema.parse({ request_id: value.request_id, status: status === 'completed' ? 'OK' : 'PARTIAL', data, ...(status === 'completed' ? {} : { error: { code: 'SOURCE_UNAVAILABLE', message: parseError ?? 'Binary parser not configured; original preserved', retryable: false } }) });
-      return this.commit(company, principal, value.operation_id, 'document', payload, receipt, files, () => {
+      return this.completeDocumentIndexing(company,await this.commit(company, principal, value.operation_id, 'document', payload, receipt, files, () => {
         this.db.prepare('INSERT INTO documents(document_id,company_id,filename,document_type,published_at,report_period,original_path,parsed_path,file_sha256,parse_status,parse_error,parser_version,uploaded_at,parsed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
           .run(documentId, company, value.file.filename, value.metadata.document_type, value.metadata.published_at, value.metadata.report_period, original, parsed, value.file.sha256, status, parseError, extension ? 'utf8-codepoints-1600-v1' : null, now, text === null ? null : now);
         chunks.forEach((chunk, index) => this.db.prepare('INSERT INTO document_chunks(chunk_id,document_id,chunk_index,content,chunk_hash) VALUES(?,?,?,?,?)').run(chunk.id, documentId, index, chunk.content, sha256(chunk.content)));
         this.db.prepare('UPDATE documents SET chunk_manifest_json=? WHERE document_id=?').run(JSON.stringify(chunks.map((chunk,index) => ({ id: chunk.id, index, hash: sha256(chunk.content) }))), documentId);
-      });
+      }));
     });
   }
 
