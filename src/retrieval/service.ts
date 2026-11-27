@@ -48,19 +48,19 @@ export class RetrievalService implements MemoryRetrieval {
  private hit(snapshot:Snapshot,reasons:string[],scores?:c.MemoryHit['scores']):c.MemoryHit{
   return {metadata:snapshot.metadata,body:snapshot.body,match_reason:reasons,...(scores?{scores}:{})};
  }
- private async sources(input:SelectionInput,snapshots:readonly Snapshot[],data:Data):Promise<FailureCode|null>{
+ private async sources(input:SelectionInput,snapshots:readonly Snapshot[],data:Data):Promise<{status:'FORBIDDEN'|'ERROR'|'PARTIAL';code:FailureCode;message:string}|null>{
   const seen=new Set<string>();let unavailable=false;
   for(const snapshot of snapshots){
    const refs=snapshot.metadata.source_refs;
    const result=await this.storage.resolveSources({request_id:input.request_id,subject:input.subject,auth:input.auth,source_refs:refs,as_of:input.filter.as_of});
-   if(result.status!=='OK'&&result.status!=='PARTIAL'&&result.status!=='NO_MATCH')return result.error.code;
+   if(result.status!=='OK'&&result.status!=='PARTIAL'&&result.status!=='NO_MATCH')return result.status==='FORBIDDEN'?{status:'FORBIDDEN',code:'FORBIDDEN',message:'Source outside selected company'}:{status:'ERROR',code:result.status==='ERROR'?result.error.code:'INCONSISTENT_STORAGE',message:'Source authority validation failed'};
    if(result.status==='NO_MATCH'){unavailable=true;data.diagnostics.warnings.push(`Source evidence unavailable for ${snapshot.memory_id}@${snapshot.version}`);continue;}
    if(result.status==='PARTIAL'){unavailable=true;data.diagnostics.warnings.push(`Some source evidence unavailable for ${snapshot.memory_id}@${snapshot.version}`);}
    for(const resolution of result.data.sources)if(resolution.status==='FOUND'){
     const key=sourceKey(resolution.evidence.ref);if(!seen.has(key)){seen.add(key);data.evidence.push(resolution.evidence);}
    }
   }
-  return unavailable?'SOURCE_UNAVAILABLE':null;
+  return unavailable?{status:'PARTIAL',code:'SOURCE_UNAVAILABLE',message:'Source evidence incomplete'}:null;
  }
  private async stable(input:SelectionInput,previous:readonly Snapshot[]):Promise<boolean>{
   const current=await this.selection(input);
@@ -89,6 +89,13 @@ export class RetrievalService implements MemoryRetrieval {
   }:original;
   if(filter.read_scope==='history'&&filter.as_of===null)return this.fail(request_id,'INVALID_INPUT','INVALID_INPUT','history scope requires as_of');
   if(relevanceTextForFilter(original)===null)return this.fail(request_id,'INVALID_INPUT','INVALID_INPUT','Explicit query restrictions do not match filter');
+  const parsed=parseRetrievalQueryText(original.query_text);
+  const listing=/^(?:请)?(?:列出|展示|显示|查看)\s*(?:全部|所有)(.*)$/u.exec(parsed.residual.trim());
+  if(listing){
+   const requestedTopic=listing[1]!.trim().replace(/(?:的)?(?:记忆|记录)$/u,'');
+   const topic=Object.entries(topicLabels).find(([,label])=>label===requestedTopic)?.[0];
+   if((requestedTopic&&!topic)||(topic&&!filter.conditional_filters.topic_keys?.includes(topic))||!original.condition_origins.some(origin=>origin.explicit))return this.fail(request_id,'INVALID_INPUT','INVALID_INPUT','Complete listing requires an unambiguous structured scope');
+  }
   const selectionInput:SelectionInput={request_id,subject:input.subject,auth:input.auth,filter};
   try{
    const selected=await this.selection(selectionInput);
@@ -99,8 +106,7 @@ export class RetrievalService implements MemoryRetrieval {
    const missing=requested.filter(id=>!snapshots.some(s=>s.memory_id===id));
    if(missing.length)data.diagnostics.warnings.push(`Requested IDs not returned in this company and filter scope: ${missing.join(', ')}`);
    if(!snapshots.length){data.diagnostics.fallback_steps.push('agent_source_fallback_available');return this.finish(request_id,data);}
-   const parsed=parseRetrievalQueryText(filter.query_text);
-   const metadataOnly=!parsed.residual.trim()||filter.read_scope==='profile'||filter.read_scope==='synthesis'||requested.length>0;
+   const metadataOnly=Boolean(listing)||!parsed.residual.trim()||filter.read_scope==='profile'||filter.read_scope==='synthesis'||requested.length>0;
    let incomplete:FailureCode|null=null;
    let chosen:Snapshot[]=[];
    if(metadataOnly){
@@ -131,8 +137,9 @@ export class RetrievalService implements MemoryRetrieval {
    if(chosen.some(snapshot=>!initiallyAuthorized.has(identity(snapshot))))return this.fail(request_id,'ERROR','INCONSISTENT_STORAGE','Ranked Memory was outside the initially verified candidate scope');
    if(filter.as_of)data.history.push(...chosen);
    const sourceFailure=await this.sources(selectionInput,chosen,data);
-   if(sourceFailure&&sourceFailure!=='SOURCE_UNAVAILABLE')return this.fail(request_id,'ERROR','INCONSISTENT_STORAGE','Source authority validation failed');
-   if(sourceFailure)incomplete=sourceFailure;
+   if(sourceFailure?.status==='FORBIDDEN')return this.fail(request_id,'FORBIDDEN','FORBIDDEN',sourceFailure.message);
+   if(sourceFailure?.status==='ERROR')return this.fail(request_id,'ERROR',sourceFailure.code,sourceFailure.message);
+   if(sourceFailure)incomplete=sourceFailure.code;
    if(missing.length)incomplete??='SOURCE_UNAVAILABLE';
    if(!await this.stable(selectionInput,snapshots))return this.fail(request_id,'ERROR','INCONSISTENT_STORAGE','Memory scope changed during Retrieval');
    return this.finish(request_id,data,incomplete,'Retrieval coverage or source evidence incomplete');
@@ -147,6 +154,7 @@ export class RetrievalService implements MemoryRetrieval {
   const selectionInput:SelectionInput={request_id,subject:input.subject,auth:input.auth,filter};
   try{
    const candidateEvidence=await this.storage.resolveSources({request_id,subject:input.subject,auth:input.auth,source_refs:input.candidate.source_refs,as_of:input.as_of});
+   if(candidateEvidence.status==='FORBIDDEN')return this.fail(request_id,'FORBIDDEN','FORBIDDEN','Candidate source outside selected company');
    if(candidateEvidence.status!=='OK')return this.fail(request_id,'ERROR',candidateEvidence.status==='ERROR'?candidateEvidence.error.code:'SOURCE_UNAVAILABLE','Candidate evidence unavailable or invalid at Update cutoff');
    const selected=await this.selection(selectionInput);
    if(selected.status!=='OK')return this.internalFailure(selected,request_id);
@@ -163,7 +171,7 @@ export class RetrievalService implements MemoryRetrieval {
    const lexicalIds=new Set<string>();
    if(lexical?.status==='OK'||lexical?.status==='PARTIAL')for(const hit of lexical.data.hits)lexicalIds.add(identity(hit.snapshot));
    else if(lexical)data.diagnostics.warnings.push(`Historical lexical comparison unavailable: ${lexical.error.message}`);
-   if(lexical?.status==='ERROR'&&lexical.error.code==='INCONSISTENT_STORAGE')return this.internalFailure(lexical,request_id);
+   if(lexical?.status==='FORBIDDEN'||lexical?.status==='UNSUPPORTED_SUBJECT'||lexical?.status==='INVALID_INPUT'||lexical?.status==='ERROR'&&lexical.error.code==='INCONSISTENT_STORAGE')return this.internalFailure(lexical,request_id);
    if(lexical===null)data.diagnostics.warnings.push('Candidate title cannot safely enter the finite historical lexical query grammar');
    const authorized=new Set(snapshots.map(identity));
    if([...lexicalIds].some(key=>!authorized.has(key)))return this.fail(request_id,'ERROR','INCONSISTENT_STORAGE','Historical lexical hit was outside the initially verified candidate scope');
@@ -172,20 +180,22 @@ export class RetrievalService implements MemoryRetrieval {
     const m=snapshot.metadata,exact=targets.has(snapshot.memory_id),sameTopic=m.topic_key===input.candidate.topic_key,relatedHit=related.has(snapshot.memory_id)||m.related_memory_ids.includes(input.candidate.candidate_id),sourceOverlap=m.source_refs.some(ref=>candidateRefs.has(sourceKey(ref))),subjectMatch=Boolean(input.candidate.subject_key&&m.subject_key===input.candidate.subject_key),periodMatch=Boolean(m.report_periods?.some(period=>input.candidate.report_periods?.includes(period)));
     const historicalLexical=lexicalIds.has(identity(snapshot));
     const weight=Number(exact)*100+Number(sameTopic)*10+Number(relatedHit)*5+Number(sourceOverlap)*4+Number(historicalLexical)*3+Number(subjectMatch)*2+Number(periodMatch);
-    return {snapshot,weight,reasons:[...(exact?['exact_id']:[]),...(sameTopic?['same_topic']:[]),...(relatedHit?['related_memory']:[]),...(sourceOverlap?['source_overlap']:[]),...(historicalLexical?['historical_lexical']:[]),...(subjectMatch?['same_subject']:[]),...(periodMatch?['report_period_overlap']:[])]};
-   }).filter(item=>item.weight>0).sort((a,b)=>b.weight-a.weight||a.snapshot.memory_id.localeCompare(b.snapshot.memory_id));
+    const reasons=[...(exact?['exact_id']:[]),...(sameTopic?['same_topic']:[]),...(relatedHit?['related_memory']:[]),...(sourceOverlap?['source_overlap']:[]),...(historicalLexical?['historical_lexical']:[]),...(subjectMatch?['same_subject']:[]),...(periodMatch?['report_period_overlap']:[])];
+    return {snapshot,weight,reasons:reasons.length?reasons:['complete_scope']};
+   }).sort((a,b)=>b.weight-a.weight||a.snapshot.memory_id.localeCompare(b.snapshot.memory_id));
    const chosen=scored.map(item=>item.snapshot);
    data.hits=scored.map(item=>this.hit(item.snapshot,item.reasons));
    data.diagnostics.fallback_steps.push('historical_metadata_comparison');
-   data.diagnostics.warnings.push('Metadata and source overlap identify possible old Memories; Retrieval does not decide fact identity');
+   data.diagnostics.warnings.push('All verified old Memories retained; weights only order results. Historical vectors unavailable; Retrieval does not decide fact identity');
    const missing=[...targets].filter(id=>!chosen.some(s=>s.memory_id===id));
    if(missing.length)data.diagnostics.warnings.push(`Requested IDs not returned in this company and cutoff: ${missing.join(', ')}`);
    const historyFailure=await this.history(selectionInput,chosen,data);
    if(historyFailure)return this.fail(request_id,'ERROR',historyFailure,'Historical version chain unavailable');
    const sourceFailure=await this.sources(selectionInput,chosen,data);
-   if(sourceFailure&&sourceFailure!=='SOURCE_UNAVAILABLE')return this.fail(request_id,'ERROR','INCONSISTENT_STORAGE','Source authority validation failed');
+   if(sourceFailure?.status==='FORBIDDEN')return this.fail(request_id,'FORBIDDEN','FORBIDDEN',sourceFailure.message);
+   if(sourceFailure?.status==='ERROR')return this.fail(request_id,'ERROR',sourceFailure.code,sourceFailure.message);
    if(!await this.stable(selectionInput,snapshots))return this.fail(request_id,'ERROR','INCONSISTENT_STORAGE','Memory scope changed during Update Retrieval');
-   const incomplete=sourceFailure??(missing.length||!chosen.length||lexicalIncomplete?'SOURCE_UNAVAILABLE':null);
+   const incomplete=sourceFailure?.code??(missing.length||lexicalIncomplete?'SOURCE_UNAVAILABLE':null);
    return this.finish(request_id,data,incomplete,'Update comparison coverage or source evidence incomplete; do not infer ADD');
   }catch{return this.fail(request_id,'ERROR','INCONSISTENT_STORAGE','Update Retrieval authority or source validation failed');}
  }

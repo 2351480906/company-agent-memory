@@ -92,4 +92,4 @@
 - R2仅内部结果，不是正式RetrievalResult或ADD依据；模型/索引故障PARTIAL/ERROR，历史索引借用拒绝。精确ID仅在合法候选内保留；软主题仅同分辅助。不得把分数当事实置信度。Reranker尚未实现，真实模型仍待验收。
 - R1受控语法与R2相关性文本复用同一有限解析；原始Filter不变。明确报告期、状态和ID只作为元数据条件，纯单主题可用标准主题标签。无语义文本时不伪造排名；R4完整元数据路由和精确ID部分未命中诊断已实现。
 - R3使用R1选择的已验证HistoricalSnapshot与同一企业词典进行确定性词项扫描，词频不是BM25，历史向量明确不可用；不得借用当前索引。Storage同一read门禁内调用私有source实现resolveSources相同的证据定位，按所选版本source_refs序号与as_of回溯；不在门禁内重入公共端口。R3内部空候选、部分证据或无语义文本不得作为Update ADD依据。
-- R4 `RetrievalService` 实现正式Read/Update；当前默认active即使直接传合法Filter也执行。纯元数据/完整画像范围不经Top-K，历史按快照和as_of，候选及来源来自Storage。Update验证候选来源、保留失效旧记忆并返回版本历史；旧记忆存在但词法无命中时PARTIAL，不授权ADD。多个Storage门禁间复核候选身份；并发变化返回ERROR。真实Qwen、Agent资料兜底和Profile/Synthesis生成仍待后续验收。
+- R4 `RetrievalService` 实现正式Read/Update；当前默认active即使直接传合法Filter也执行。纯元数据/完整画像及有限明确完整列举范围不经Top-K；范围未结构化的完整列举要求INVALID_INPUT。历史按快照和as_of，候选及来源来自Storage。Update验证候选来源、保留全部合法旧快照含失效/争议，匹配线索只排序；明确目标缺失或召回通道不完整时PARTIAL，不授权ADD。跨企业来源拒绝保留FORBIDDEN。多个Storage门禁间复核候选身份；并发变化返回ERROR。真实Qwen、Agent资料兜底和Profile/Synthesis生成仍待后续验收。

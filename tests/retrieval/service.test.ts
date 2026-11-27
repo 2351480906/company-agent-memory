@@ -20,16 +20,22 @@ async function setup(){
  const source=await store.appendContext({...header,operation_id:'source',session_id:'s',source_type:'research_record',messages:[{message_id:'m',role:'user',body:'虚构的公司研究证据',occurred_at:'2026-01-01T00:00:00.000Z',source_refs:[]}]});if(source.status!=='OK')throw new Error('source');
  const ref:c.SourceRef={type:'context_message',context_id:source.data.context_id,message_id:'m'};
  vi.setSystemTime(new Date('2026-02-01T00:00:00.000Z'));
- const add=async(operation_id:string,topic:c.TopicKey,body:string,company='cmp',period?:string)=>{
-  const proposal:c.UpdateProposal={action:'ADD',subtype:'new',target_memory_id:null,expected_version:null,change_reason:'synthetic',evidence_refs:[ref],proposed_memory:{memory_category:topic==='cash_flow'?'financial_characteristics':'company_profile',memory_type:'company_fact',topic_key:topic,title:topic==='cash_flow'?'现金流':'主营业务',body,source_refs:[ref],related_memory_ids:[],...(period?{report_periods:[period]}:{})}};
+ const add=async(operation_id:string,topic:c.TopicKey,body:string,company='cmp',period?:string,evidenceRef:c.SourceRef=ref)=>{
+  const proposal:c.UpdateProposal={action:'ADD',subtype:'new',target_memory_id:null,expected_version:null,change_reason:'synthetic',evidence_refs:[evidenceRef],proposed_memory:{memory_category:topic==='cash_flow'?'financial_characteristics':'company_profile',memory_type:'company_fact',topic_key:topic,title:topic==='cash_flow'?'现金流':'主营业务',body,source_refs:[evidenceRef],related_memory_ids:[],...(period?{report_periods:[period]}:{})}};
   const result=await store.commitMemory({...header,subject:{type:'company',id:company},operation_id,retrieval_status:'NO_MATCH',proposal});if((result.status!=='OK'&&result.status!=='PARTIAL')||result.data.outcome==='skipped')throw new Error(JSON.stringify(result));return {id:result.data.memory_id,proposal};
  };
  const service=new RetrievalService(store);
+ const sourceRef=async(operation_id:string,company='cmp'):Promise<c.SourceRef>=>{
+  const subject={type:'company' as const,id:company};
+  const result=await store.appendContext({...header,subject,operation_id,session_id:`session_${operation_id}`,source_type:'research_record',messages:[{message_id:`message_${operation_id}`,role:'user',body:`虚构${operation_id}证据`,occurred_at:new Date().toISOString(),source_refs:[]}]});
+  if(result.status!=='OK')throw new Error(JSON.stringify(result));
+  return {type:'context_message',context_id:result.data.context_id,message_id:`message_${operation_id}`};
+ };
  const read=async(query_text:string,options:{as_of?:string|null;read_scope?:c.RetrievalFilter['read_scope'];explicit_conditions?:c.RetrievalFilter['conditional_filters']}={})=>{
   const filter=await service.buildRetrievalFilter({...header,mode:'read',query_text,as_of:options.as_of??null,read_scope:options.read_scope??'focused',explicit_conditions:options.explicit_conditions??{}});
   if(filter.status!=='OK')throw new Error(JSON.stringify(filter));return service.retrieveForRead({...header,filter:filter.data});
  };
- return {root,db,store,service,ref,add,read};
+ return {root,db,store,service,ref,add,read,sourceRef};
 }
 
 it('validates both public ports and distinguishes User, forbidden and invalid input',async()=>{
@@ -101,15 +107,15 @@ it('maps current one-route and two-route failures without declaring absence',asy
  expect(both).toMatchObject({status:'ERROR',error:{code:'MODEL_UNAVAILABLE'}});
 });
 
-it('does not authorize Update ADD from a lexical miss among existing old Memories',async()=>{
+it('retains an old Memory despite a lexical miss instead of implying absence',async()=>{
  const f=await setup();await f.add('old','main_business','高端装备销售 [S1]');
  const newSource=await f.store.appendContext({...header,operation_id:'new_source',context_id:f.ref.type==='context_message'?f.ref.context_id:undefined,session_id:'s',source_type:'research_record',messages:[{message_id:'new_m',role:'user',body:'独立新资料',occurred_at:'2026-02-01T00:00:00.000Z',source_refs:[]}]});
  if(newSource.status!=='OK')throw new Error('new source');
  const ref:c.SourceRef={type:'context_message',context_id:newSource.data.context_id,message_id:'new_m'};
  const candidate:c.CandidateMemory={candidate_id:'new',company_id:'cmp',memory_category:'financial_characteristics',memory_type:'company_fact',topic_key:'cash_flow',title:'现金流',body:'完全不同的现金流 [S1]',source_refs:[ref],related_memory_ids:[]};
  const result=await f.service.retrieveForUpdate({...header,candidate,target_memory_ids:[],as_of:'2026-03-01T00:00:00.000Z'});
- expect(result).toMatchObject({status:'PARTIAL',data:{hits:[],diagnostics:{candidate_count:1}}});
- expect(c.proposeUpdateInputSchema.safeParse({...header,candidate,retrieval:result}).success).toBe(false);
+ expect(result).toMatchObject({status:'OK',data:{hits:[{match_reason:['complete_scope']}],diagnostics:{candidate_count:1}}});
+ expect(c.proposeUpdateInputSchema.safeParse({...header,candidate,retrieval:result}).success).toBe(true);
 });
 
 it('preserves full profile and synthesis reads and checks trusted conditions',async()=>{
@@ -150,7 +156,9 @@ it('does not compare an Update candidate whose evidence is unavailable at the cu
 it('does not report complete Update coverage if historical lexical matching cannot run',async()=>{
  const f=await setup();await f.add('old','cash_flow','旧版收入质量 [S1]');
  const candidate:c.CandidateMemory={candidate_id:'new',company_id:'cmp',memory_category:'financial_characteristics',memory_type:'company_fact',topic_key:'cash_flow',title:'2024-02-01 收入质量',body:'新版现金流 [S1]',source_refs:[f.ref],related_memory_ids:[]};
- expect(await f.service.retrieveForUpdate({...header,candidate,target_memory_ids:[],as_of:'2026-03-01T00:00:00.000Z'})).toMatchObject({status:'PARTIAL',data:{hits:[{match_reason:expect.arrayContaining(['same_topic'])}]}});
+ const result=await f.service.retrieveForUpdate({...header,candidate,target_memory_ids:[],as_of:'2026-03-01T00:00:00.000Z'});
+ expect(result).toMatchObject({status:'PARTIAL',data:{hits:[{match_reason:expect.arrayContaining(['same_topic'])}]}});
+ expect(c.proposeUpdateInputSchema.safeParse({...header,candidate,retrieval:result}).success).toBe(false);
 });
 
 it('returns a real Document Chunk through the formal Read evidence envelope',async()=>{
@@ -245,4 +253,50 @@ it('never discloses a real foreign-company Memory through exact ID lookup',async
  const result=await f.read(`记忆ID:${own.id},${foreign.data.memory_id}`);
  expect(result).toMatchObject({status:'PARTIAL',data:{hits:[{metadata:{memory_id:own.id}}]}});
  expect(JSON.stringify(result)).not.toContain('另一企业现金流');
+});
+
+it('does not omit a zero-weight cross-topic old Memory when Update returns OK',async()=>{
+ const f=await setup();const a=await f.add('background','cash_flow','常规经营现金流背景 [S1]');
+ const otherRef=await f.sourceRef('other_topic');
+ const b=await f.add('related','main_business','客户回款节奏改变，影响资金安全 [S1]','cmp',undefined,otherRef);
+ const candidateRef=await f.sourceRef('candidate');
+ const candidate:c.CandidateMemory={candidate_id:'candidate',company_id:'cmp',memory_category:'financial_characteristics',memory_type:'company_fact',topic_key:'cash_flow',title:'现金流',body:'客户回收周期变化 [S1]',source_refs:[candidateRef],related_memory_ids:[]};
+ const result=await f.service.retrieveForUpdate({...header,candidate,target_memory_ids:[],as_of:'2026-03-01T00:00:00.000Z'});
+ expect(result.status).toBe('OK');
+ if(result.status==='OK'){
+  expect(result.data.hits.map(hit=>hit.metadata.memory_id).sort()).toEqual([a.id,b.id].sort());
+  expect(result.data.hits.every(hit=>hit.scores===undefined)).toBe(true);
+ }
+ expect(c.proposeUpdateInputSchema.safeParse({...header,candidate,retrieval:result}).success).toBe(true);
+});
+
+it('routes finite full-list wording to all filtered current and historical snapshots',async()=>{
+ const f=await setup();await f.add('one','cash_flow','经营净流入改善 [S1]');await f.add('two','cash_flow','经营净流入稳定 [S1]');
+ const options={explicit_conditions:{topic_keys:['cash_flow' as const]}};
+ const current=await f.read('列出全部现金流',options);
+ expect(current).toMatchObject({status:'OK',data:{hits:[{},{}]}});
+ if(current.status==='OK')expect(current.data.hits.every(hit=>hit.scores===undefined)).toBe(true);
+ const historical=await f.read('列出全部现金流',{...options,as_of:'2026-03-01T00:00:00.000Z'});
+ expect(historical).toMatchObject({status:'OK',data:{hits:[{},{}]}});
+ expect(await f.read('列出全部现金流')).toMatchObject({status:'INVALID_INPUT'});
+ const focused=await f.read('经营净流入',options);
+ expect(focused).toMatchObject({status:'PARTIAL',data:{hits:[{}]}});
+});
+
+it('preserves FORBIDDEN for a Candidate citing another company source',async()=>{
+ const f=await setup();const foreign=await f.sourceRef('foreign_candidate','other');
+ const candidate:c.CandidateMemory={candidate_id:'candidate',company_id:'cmp',memory_category:'financial_characteristics',memory_type:'company_fact',topic_key:'cash_flow',title:'现金流',body:'候选正文 [S1]',source_refs:[foreign],related_memory_ids:[]};
+ expect(await f.service.retrieveForUpdate({...header,candidate,target_memory_ids:[],as_of:'2026-03-01T00:00:00.000Z'})).toMatchObject({status:'FORBIDDEN',error:{code:'FORBIDDEN'}});
+});
+
+it('preserves FORBIDDEN on current metadata and historical semantic source reads',async()=>{
+ const f=await setup();await f.add('old','cash_flow','现金流改善 [S1]');
+ const original=f.store.resolveSources.bind(f.store);
+ vi.spyOn(f.store,'resolveSources').mockImplementation(async input=>input.source_refs.some(ref=>JSON.stringify(ref)===JSON.stringify(f.ref))?{request_id:input.request_id,status:'FORBIDDEN',error:{code:'FORBIDDEN',message:'Source outside selected company',retryable:false}}:original(input));
+ expect(await f.read('主题:现金流')).toMatchObject({status:'FORBIDDEN',error:{code:'FORBIDDEN'}});
+ vi.restoreAllMocks();
+ vi.spyOn(f.store,'recallHistoricalCandidates').mockImplementation(async input=>({request_id:input.request_id,status:'FORBIDDEN',error:{code:'FORBIDDEN',message:'Source outside selected company',retryable:false}}));
+ expect(await f.read('现金流改善',{as_of:'2026-03-01T00:00:00.000Z'})).toMatchObject({status:'FORBIDDEN',error:{code:'FORBIDDEN'}});
+ const candidate:c.CandidateMemory={candidate_id:'candidate',company_id:'cmp',memory_category:'financial_characteristics',memory_type:'company_fact',topic_key:'cash_flow',title:'现金流',body:'候选正文 [S1]',source_refs:[f.ref],related_memory_ids:[]};
+ expect(await f.service.retrieveForUpdate({...header,candidate,target_memory_ids:[],as_of:'2026-03-01T00:00:00.000Z'})).toMatchObject({status:'FORBIDDEN',error:{code:'FORBIDDEN'}});
 });
