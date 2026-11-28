@@ -1406,5 +1406,32 @@ describe('DefaultMemoryExtraction port', () => {
     if (res.status === 'ERROR') {
       expect(res.error.message).toContain('assistant');
     }
+
+    // 仅由无底层资料支撑的 synthetic_conversation（即使 role=user）支撑的候选同样被确定性拦截（N2）
+    const synthOnlyExtractor = new DefaultMemoryExtraction({
+      storage: createStubStorage({
+        msg_ai: { companyId: 'C_TEST_01', text: '模拟对话中提到的未经核实说法。' },
+      }),
+      chatProvider: provider,
+      systemPrompt: 'system',
+      maxRetries: 0,
+      resolveContextTrust: async () =>
+        new Map([
+          [
+            'ctx:ctx_ai:msg_ai',
+            { role: 'user', source_type: 'synthetic_conversation', has_backing_sources: false },
+          ],
+        ]),
+    });
+    const synthRes = await synthOnlyExtractor.extractCandidates({
+      request_id: 'req_synth_only',
+      subject: { type: 'company', id: 'C_TEST_01' },
+      auth: baseAuth,
+      source_refs: [{ type: 'context_message', context_id: 'ctx_ai', message_id: 'msg_ai' }],
+    });
+    expect(synthRes.status).toBe('ERROR');
+    if (synthRes.status === 'ERROR') {
+      expect(synthRes.error.message).toContain('synthetic conversation');
+    }
   });
 });

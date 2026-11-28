@@ -156,7 +156,7 @@ function extractBestEffortAllowedRefs(
   return [...fallbackRefs];
 }
 
-function hasOnlyUnbackedAssistantSources(
+function hasOnlyNonIndependentContextSources(
   refs: readonly SourceRef[],
   contextTrustByRefKey?: ReadonlyMap<string, ContextMessageTrustMeta>,
 ): boolean {
@@ -164,7 +164,8 @@ function hasOnlyUnbackedAssistantSources(
   return refs.every((ref) => {
     if (ref.type !== 'context_message') return false;
     const trust = contextTrustByRefKey.get(sourceRefKey(ref));
-    return trust?.role === 'assistant' && !trust.has_backing_sources;
+    if (!trust || trust.has_backing_sources) return false;
+    return trust.role === 'assistant' || trust.source_type === 'synthetic_conversation';
   });
 }
 
@@ -195,11 +196,11 @@ function adaptSingleCandidate(params: {
     }
   }
 
-  if (hasOnlyUnbackedAssistantSources(mappedRefs, contextTrustByRefKey)) {
+  if (hasOnlyNonIndependentContextSources(mappedRefs, contextTrustByRefKey)) {
     throw new ExtractionValidationError(
       'evidence',
-      'Candidate relies solely on unbacked assistant reply without primary evidence',
-      `${category} candidate cannot rely solely on AI/assistant replies without primary document or human verification sources.`,
+      'Candidate relies solely on unbacked assistant reply or synthetic conversation without primary evidence',
+      `${category} candidate cannot rely solely on AI/assistant replies or synthetic conversations without primary document or human verification sources.`,
     );
   }
 

@@ -38,6 +38,24 @@ describe('OpenAICompatibleChatProvider endpoint, timeout, and fetch behavior', (
     expect(
       () =>
         new OpenAICompatibleChatProvider({
+          endpoint: 'http://[fc::1]/v1/chat/completions',
+          apiKey: 'sk-test',
+          model: 'deepseek-chat',
+        }),
+    ).toThrow(/loopback\/private/i);
+
+    expect(
+      () =>
+        new OpenAICompatibleChatProvider({
+          endpoint: 'http://[fd::1]/v1/chat/completions',
+          apiKey: 'sk-test',
+          model: 'deepseek-chat',
+        }),
+    ).toThrow(/loopback\/private/i);
+
+    expect(
+      () =>
+        new OpenAICompatibleChatProvider({
           endpoint: 'https://api.deepseek.com/v1/chat/completions#frag',
           apiKey: 'sk-test',
           model: 'deepseek-chat',

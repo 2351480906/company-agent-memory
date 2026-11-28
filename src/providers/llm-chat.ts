@@ -60,9 +60,9 @@ function isLoopbackOrPrivateHost(hostname: string): boolean {
   }
   if (ipVersion === 6) {
     if (host === '::1') return true;
-    // 拒绝 IPv4-mapped IPv6（如 ::ffff:169.254.169.254）与链路本地 fe80::/10
+    // 拒绝 IPv4-mapped IPv6（如 ::ffff:169.254.169.254）、链路本地 fe80::/10 及压缩非 ULA 地址（如 fc::1）
     if (host.includes('.')) return false;
-    return host.startsWith('fc') || host.startsWith('fd');
+    return /^f[cd][0-9a-f]{2}:/.test(host);
   }
   return false;
 }
