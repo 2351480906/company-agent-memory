@@ -22,7 +22,7 @@
 
 4. **严守事实与主体边界，禁止幻觉**
    - 必须明确区分：公开披露事实、企业自述/主张、监管问询/意见、中介机构核查意见、内部人员判断与计划。不得把企业回复、立案涉嫌事项或单方猜测写成已核实事实或既定结论。
-   - **AI/Agent 历史回复仅作辅助上下文，不得单独作为企业客观事实证据**；若仅有 AI 推测而无企业资料或人工核查依据，不得提取为企业事实。
+   - **AI/Agent 历史回复（`role=assistant`）仅作辅助上下文，不得单独作为企业客观事实证据**；若仅有 AI 推测而无企业资料或人工核查依据，不得提取为企业事实。
    - 若输入包含人机分歧或未采纳的人工意见且有长期价值，应保留提出者、意见内容、采纳情况及原因，不得擅自删去或定性其错误。
    - **严禁自行创造风险假设**；竞争性风险假设仅在输入材料明确提出且有来源支持时记录，保留提出主体、依据和待验证状态。
    - **不生成第六类“企业综合观察”**；不要做跨类别的全局主观研判。
@@ -34,11 +34,17 @@
    - **正文来源引用标记**：在 `body_markdown` 中使用 `[S1]`、`[S2]` 等一基索引引用来源，其中 `[S1]` 严格对应当前候选自身 `source_refs[0]`，`[S2]` 严格对应 `source_refs[1]`，依此类推。不得引用超出当前候选 `source_refs` 长度的编号（如仅有 1 条来源时只能使用 `[S1]`），不得使用 `[S0]` 或前导零（如 `[S01]`）。
    - `body_markdown` 不得包含 YAML Frontmatter（不得以 `---` 开头）。
 
-6. **时间语义严格分离**
+6. **时间语义严格分离与类别专属约束**
    - 严禁混淆文档披露日期、事件发生时间、财务报告期、事实有效期、状态观察时间和工作时间。
-   - 业务日期（`event_time`、`effective_from`、`effective_to`、`status_as_of`）保留来源原始精度（`YYYY`、`YYYY-MM` 或 `YYYY-MM-DD`），不得擅自补全（如不得将 `2025-06` 补为 `2025-06-01`）。`work_time` 同样优先使用来源原始精度的 `YYYY`、`YYYY-MM` 或 `YYYY-MM-DD`。
+   - 所有业务日期（`event_time`、`effective_from`、`effective_to`、`status_as_of`、`work_time`）均必须保留来源原始精度，严格使用 `YYYY`、`YYYY-MM` 或 `YYYY-MM-DD`（必须是合法公历日期），不得擅自补全（如不得将 `2025-06` 补为 `2025-06-01`），不得填写自然语言（如“2025年3月”）。
    - `report_periods` 仅使用标准编码：年度 `YYYY`（如 `"2024"`）、半年度 `YYYYH1`/`YYYYH2`、季度 `YYYYQ1`~`YYYYQ4`，按时间升序排列且去重；**正文中明确提及的当期及对比报告期均应完整纳入**（例如正文同时给出 2024 年和 2023 年营收数据，则填 `["2023", "2024"]`）。无明确报告期填 `[]`，不得输出“2025年报”等自然语言。
-   - 若没有任何可确认的时间信息，整个 `time_info` 填 `null`；只要有任意一项时间信息，`time_info` 必须包含全部六个键（未知/不适用填 `null`，`report_periods` 无值填 `[]`）。非第四类的 `status_as_of` 必须为 `null`。
+   - **各类别时间字段专属规则（非本类别字段必须填 `null`）**：
+     - `company_profile`：仅允许 `effective_from`、`effective_to`、`report_periods`；其余日期字段必须为 `null`。
+     - `financial_characteristics`：仅允许 `report_periods`；其余日期字段必须为 `null`。
+     - `major_event`：仅允许 `event_time`、`report_periods`；其余日期字段必须为 `null`。
+     - `tracking_issue`：仅允许 `status_as_of`、`report_periods`；其余日期字段必须为 `null`。
+     - `review_record`：仅允许 `work_time`、`report_periods`；其余日期字段必须为 `null`。
+   - 若没有任何可确认的时间信息，整个 `time_info` 填 `null`；只要有任意一项时间信息，`time_info` 必须包含全部六个键（未知/不适用填 `null`，`report_periods` 无值填 `[]`）。
 
 7. **严禁越权输出系统字段**
    - 严禁输出 `memory_id`、`company_id`、`memory_type`、`lifecycle_status`、`verification_status`、`risk_status`、`related_memory_ids`、`confidence`、`version` 等任何未定义字段。
@@ -53,7 +59,9 @@
      - `tracking_kind`（必填）：
        - 默认使用 `"standard_tracking"`（普通持续跟踪，如募投项目进展、常规问询回复、一般合同履行跟踪）。
        - **同时满足真实来源、独立持续跟踪价值、可区分业务身份时，使用 `"independent_risk"`**：例如收到证监会/交易所立案调查、涉嫌重大财务造假或信披违法违规、重大持续经营危机、重大债务违约或退市风险等具有独立长期维护价值且有明确来源支持的风险事项。不得仅因出现“关注、异常、问询”等词就标为风险。
-     - `tracking_status`（必填）：仅在来源明确体现进度时填写 `"pending"` / `"in_progress"` / `"waiting"` / `"monitoring"` / `"completed"` / `"terminated"`；不明确时必须填 `null`（禁止填 `"unknown"`）。当 `tracking_status` 为 `null` 时，`time_info.status_as_of` 必须为 `null`；当 `tracking_status` 非 `null` 时，应尽量提供来源对应的 `time_info.status_as_of`。
+     - `tracking_status`（必填）：
+       - 来源明确体现进度时填写 `"pending"` / `"in_progress"` / `"waiting"` / `"monitoring"` / `"completed"` / `"terminated"`；来源明确记录“进度暂无法判断/待确认”时填写 `"unknown"`；来源未记录进度或不适用时填写 `null`。
+       - **严格联动约束**：`tracking_status` 与 `time_info.status_as_of` 必须同时为非空或同时为 `null`——若填写了非空 `tracking_status`，**必须**在 `time_info.status_as_of` 中填写对应的来源观察日期；若 `tracking_status` 为 `null`，`time_info.status_as_of` 必须为 `null`。
 5. **`review_record`（历史审查与工作记录）**：`review_opinion`（审查意见/关注点）、`review_activity`（核查过程）、`verification_result`（核查结果/发现）、`review_conclusion`（审查结论/判断）、`human_feedback`（人工反馈/意见修正）、`followup_action`（后续工作任务）。
 
 ## 三、输出格式要求
@@ -65,7 +73,11 @@
 
 ### 样例 1（财报片段 → 主题级财务特征，含对比报告期与 `[S1]` 索引）
 输入：
-[chk_001] (2024年报，披露日 2025-03-19，报告期 2024) 2024年度，公司实现营业收入392.52亿元，较2023年度的331.61亿元同比增长18.37%；实现归母净利润74.98亿元，同比增长33.20%；毛利率为36.23%，同比提升0.84个百分点。
+【来源清单】：
+- source_type: document_chunk, document_id: doc_001, chunk_id: chk_001 (系统可用时间：2025-03-19，章节：经营情况讨论，页码：P12)
+
+【待分析原始资料】：
+[doc_001/chk_001] 2024年度，公司实现营业收入392.52亿元，较2023年度的331.61亿元同比增长18.37%；实现归母净利润74.98亿元，同比增长33.20%；毛利率为36.23%，同比提升0.84个百分点。
 
 输出：
 ```json

@@ -1,7 +1,7 @@
 /**
  * 原始提取输出到冻结 1.3.0 CandidateMemory 的确定性适配与双层校验层。
  * 职责：注入可信 company_id、生成 candidate_id、按规则映射 memory_type、
- * 校验来源白名单与 [Sn] 索引、规范化时间信息并执行单条候选质量过滤。
+ * 校验来源白名单、AI 历史回复独立性守卫、[Sn] 索引与时间精度，并执行单条候选质量过滤。
  * 不查询旧记忆做更新决策，不直接写入 Storage。
  */
 import { randomUUID } from 'node:crypto';
@@ -14,6 +14,7 @@ import {
   type SourceRef,
 } from '../domain/primitives.js';
 import type { MemoryCategory, MemoryType } from '../domain/taxonomy.js';
+import type { ContextMessageTrustMeta } from './prompt-builder.js';
 import {
   rawCategoryCandidateSchemas,
   rawExtractionEnvelopeSchema,
@@ -34,6 +35,8 @@ export interface DroppedCandidateFailure {
   index: number;
   stage: 'schema' | 'evidence';
   reason: string;
+  /** 脱敏后的确定性重试反馈摘要，不包含模型原始自由文本，防止重试提示词注入。 */
+  sanitizedFeedback: string;
   affectedSourceRefs: SourceRef[];
 }
 
@@ -43,11 +46,17 @@ export interface BatchAdaptResult extends AdaptResult {
 
 export class ExtractionValidationError extends Error {
   readonly stage: 'schema' | 'evidence';
+  readonly sanitizedFeedback: string;
 
-  constructor(stage: 'schema' | 'evidence', message: string) {
+  constructor(stage: 'schema' | 'evidence', message: string, sanitizedFeedback?: string) {
     super(message);
     this.name = 'ExtractionValidationError';
     this.stage = stage;
+    this.sanitizedFeedback =
+      sanitizedFeedback ??
+      (stage === 'evidence'
+        ? 'Candidate source_refs violated the authorized source whitelist or evidence policy.'
+        : 'Model output violated the extraction JSON schema.');
   }
 }
 
@@ -84,12 +93,21 @@ export function sortReportPeriods(periods: readonly string[]): string[] {
   return [...new Set(periods)].sort((a, b) => rank(a) - rank(b));
 }
 
-function normalizeWorkTime(raw: string | null): string | null {
+function normalizeWorkTimeStrict(raw: string | null): string | null {
   if (raw === null) return null;
-  if (businessTimeSchema.safeParse(raw).success) return raw;
-  const prefix = /^(\d{4}(?:-\d{2}(?:-\d{2})?)?)/.exec(raw.trim())?.[1];
-  if (prefix && businessTimeSchema.safeParse(prefix).success) return prefix;
-  return null;
+  const trimmed = raw.trim();
+  if (businessTimeSchema.safeParse(trimmed).success) return trimmed;
+  const isoMatch = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(
+    trimmed,
+  );
+  if (isoMatch?.[1] && businessTimeSchema.safeParse(isoMatch[1]).success) {
+    return isoMatch[1];
+  }
+  throw new ExtractionValidationError(
+    'schema',
+    'Invalid work_time precision; expected YYYY, YYYY-MM, YYYY-MM-DD, or ISO 8601 datetime',
+    'work_time must be a valid YYYY, YYYY-MM, or YYYY-MM-DD calendar date.',
+  );
 }
 
 function mapMemoryType(
@@ -138,23 +156,51 @@ function extractBestEffortAllowedRefs(
   return [...fallbackRefs];
 }
 
+function hasOnlyUnbackedAssistantSources(
+  refs: readonly SourceRef[],
+  contextTrustByRefKey?: ReadonlyMap<string, ContextMessageTrustMeta>,
+): boolean {
+  if (!contextTrustByRefKey || contextTrustByRefKey.size === 0) return false;
+  return refs.every((ref) => {
+    if (ref.type !== 'context_message') return false;
+    const trust = contextTrustByRefKey.get(sourceRefKey(ref));
+    return trust?.role === 'assistant' && !trust.has_backing_sources;
+  });
+}
+
+function summarizeSchemaIssuePaths(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey> }>): string {
+  const fields = [...new Set(issues.map((i) => i.path.map(String).join('.') || '<root>'))];
+  return fields.slice(0, 6).join(', ');
+}
+
 function adaptSingleCandidate(params: {
   category: MemoryCategory;
   item: RawCategoryCandidate;
   companyId: string;
   whitelist: ReadonlySet<string>;
+  contextTrustByRefKey?: ReadonlyMap<string, ContextMessageTrustMeta>;
   idGenerator: () => string;
   warnings: string[];
 }): CandidateMemory {
-  const { category, item, companyId, whitelist, idGenerator, warnings } = params;
+  const { category, item, companyId, whitelist, contextTrustByRefKey, idGenerator, warnings } =
+    params;
   const mappedRefs = item.source_refs.map(mapRawSourceRef);
   for (const ref of mappedRefs) {
     if (!whitelist.has(sourceRefKey(ref))) {
       throw new ExtractionValidationError(
         'evidence',
         `Hallucinated or unauthorized source_ref: ${JSON.stringify(ref)}`,
+        `${category} candidate referenced a source_ref not in the authorized manifest; only choose IDs listed in the source manifest.`,
       );
     }
+  }
+
+  if (hasOnlyUnbackedAssistantSources(mappedRefs, contextTrustByRefKey)) {
+    throw new ExtractionValidationError(
+      'evidence',
+      'Candidate relies solely on unbacked assistant reply without primary evidence',
+      `${category} candidate cannot rely solely on AI/assistant replies without primary document or human verification sources.`,
+    );
   }
 
   let timeInfo = item.time_info;
@@ -178,19 +224,20 @@ function adaptSingleCandidate(params: {
   let statusSuggestions: CandidateMemory['status_suggestions'];
   if (category === 'tracking_issue' && trackingStatus !== null) {
     const statusAsOf = timeInfo?.status_as_of ?? null;
-    if (statusAsOf !== null) {
-      statusSuggestions = {
-        origin: 'extraction',
-        tracking_status: trackingStatus,
-        status_as_of: statusAsOf,
-        reason: `Extracted tracking status '${trackingStatus}' as of ${statusAsOf}`,
-        evidence_refs: mappedRefs,
-      };
-    } else {
-      warnings.push(
-        `Omitted status_suggestions for '${item.title}': tracking_status='${trackingStatus}' lacks status_as_of`,
+    if (statusAsOf === null) {
+      throw new ExtractionValidationError(
+        'schema',
+        `tracking_status '${trackingStatus}' requires a non-null status_as_of`,
+        'tracking_issue with non-null tracking_status must include a valid time_info.status_as_of.',
       );
     }
+    statusSuggestions = {
+      origin: 'extraction',
+      tracking_status: trackingStatus,
+      status_as_of: statusAsOf,
+      reason: `Extracted tracking status '${trackingStatus}' as of ${statusAsOf}`,
+      evidence_refs: mappedRefs,
+    };
   }
 
   const sortedPeriods = timeInfo?.report_periods.length
@@ -198,19 +245,7 @@ function adaptSingleCandidate(params: {
     : undefined;
 
   const workTime =
-    category === 'review_record' ? normalizeWorkTime(timeInfo?.work_time ?? null) : null;
-  if (category === 'review_record' && timeInfo?.work_time && workTime === null) {
-    warnings.push(`Dropped non-ISO work_time '${timeInfo.work_time}' for '${item.title}'`);
-  }
-  if (category !== 'major_event' && timeInfo?.event_time) {
-    warnings.push(`Ignored inapplicable event_time '${timeInfo.event_time}' on ${category}`);
-  }
-  if (category !== 'review_record' && timeInfo?.work_time) {
-    warnings.push(`Ignored inapplicable work_time '${timeInfo.work_time}' on ${category}`);
-  }
-  if (category !== 'company_profile' && (timeInfo?.effective_from || timeInfo?.effective_to)) {
-    warnings.push(`Ignored inapplicable effective interval on ${category}`);
-  }
+    category === 'review_record' ? normalizeWorkTimeStrict(timeInfo?.work_time ?? null) : null;
 
   const candidatePayload = {
     candidate_id: idGenerator(),
@@ -241,9 +276,11 @@ function adaptSingleCandidate(params: {
     const detail = domainCheck.error.issues
       .map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`)
       .join('; ');
+    const fields = summarizeSchemaIssuePaths(domainCheck.error.issues);
     throw new ExtractionValidationError(
       'schema',
       `Domain CandidateMemory validation failed: ${detail}`,
+      `${category} candidate failed domain validation on field(s): ${fields}. Ensure valid [S1]..[Sn] markers, valid dates, and no frontmatter.`,
     );
   }
 
@@ -257,6 +294,7 @@ function parseJsonStrict(rawText: string): unknown {
     throw new ExtractionValidationError(
       'schema',
       `Model output is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      'Output was not valid JSON. Return a single valid JSON object with the exact 5 required top-level category keys.',
     );
   }
 }
@@ -268,6 +306,7 @@ export function parseAndAdaptExtraction(params: {
   rawText: string;
   companyId: string;
   allowedSourceRefs: readonly SourceRef[];
+  contextTrustByRefKey?: ReadonlyMap<string, ContextMessageTrustMeta>;
   idGenerator?: () => string;
 }): AdaptResult {
   const parsedJson = parseJsonStrict(params.rawText);
@@ -276,7 +315,12 @@ export function parseAndAdaptExtraction(params: {
     const detail = rawCheck.error.issues
       .map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`)
       .join('; ');
-    throw new ExtractionValidationError('schema', `Raw extraction schema violation: ${detail}`);
+    const fields = summarizeSchemaIssuePaths(rawCheck.error.issues);
+    throw new ExtractionValidationError(
+      'schema',
+      `Raw extraction schema violation: ${detail}`,
+      `Output violated schema at field(s): ${fields}.`,
+    );
   }
 
   return adaptRawExtraction(
@@ -284,6 +328,7 @@ export function parseAndAdaptExtraction(params: {
     params.companyId,
     params.allowedSourceRefs,
     params.idGenerator,
+    params.contextTrustByRefKey,
   );
 }
 
@@ -296,6 +341,7 @@ export function parseAndAdaptExtractionBatch(params: {
   rawText: string;
   companyId: string;
   allowedSourceRefs: readonly SourceRef[];
+  contextTrustByRefKey?: ReadonlyMap<string, ContextMessageTrustMeta>;
   idGenerator?: () => string;
 }): BatchAdaptResult {
   const parsedJson = parseJsonStrict(params.rawText);
@@ -304,7 +350,12 @@ export function parseAndAdaptExtractionBatch(params: {
     const detail = envelopeCheck.error.issues
       .map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`)
       .join('; ');
-    throw new ExtractionValidationError('schema', `Raw extraction envelope violation: ${detail}`);
+    const fields = summarizeSchemaIssuePaths(envelopeCheck.error.issues);
+    throw new ExtractionValidationError(
+      'schema',
+      `Raw extraction envelope violation: ${detail}`,
+      `Top-level JSON must have exactly the 5 category keys (each null or a non-empty array); invalid at: ${fields}.`,
+    );
   }
 
   const idGenerator = params.idGenerator ?? (() => `cand_${randomUUID().replace(/-/g, '')}`);
@@ -325,11 +376,13 @@ export function parseAndAdaptExtractionBatch(params: {
         const detail = itemCheck.error.issues
           .map((i) => `${i.path.join('.') || '<item>'}: ${i.message}`)
           .join('; ');
+        const fields = summarizeSchemaIssuePaths(itemCheck.error.issues);
         dropped.push({
           category,
           index,
           stage: 'schema',
           reason: `${category}[${index}] schema violation: ${detail}`,
+          sanitizedFeedback: `${category}[${index}] violated schema on field(s): ${fields}.`,
           affectedSourceRefs: extractBestEffortAllowedRefs(
             rawItem,
             whitelist,
@@ -345,17 +398,23 @@ export function parseAndAdaptExtractionBatch(params: {
           item: itemCheck.data as RawCategoryCandidate,
           companyId: params.companyId,
           whitelist,
+          ...(params.contextTrustByRefKey ? { contextTrustByRefKey: params.contextTrustByRefKey } : {}),
           idGenerator,
           warnings,
         });
         candidates.push(adapted);
       } catch (error) {
         const stage = error instanceof ExtractionValidationError ? error.stage : 'schema';
+        const sanitizedFeedback =
+          error instanceof ExtractionValidationError
+            ? error.sanitizedFeedback
+            : `${category}[${index}] failed candidate validation.`;
         dropped.push({
           category,
           index,
           stage,
           reason: `${category}[${index}] ${error instanceof Error ? error.message : String(error)}`,
+          sanitizedFeedback,
           affectedSourceRefs: extractBestEffortAllowedRefs(
             rawItem,
             whitelist,
@@ -374,6 +433,7 @@ export function adaptRawExtraction(
   companyId: string,
   allowedSourceRefs: readonly SourceRef[],
   idGenerator: () => string = () => `cand_${randomUUID().replace(/-/g, '')}`,
+  contextTrustByRefKey?: ReadonlyMap<string, ContextMessageTrustMeta>,
 ): AdaptResult {
   const whitelist = new Set(allowedSourceRefs.map(sourceRefKey));
   const candidates: CandidateMemory[] = [];
@@ -390,6 +450,7 @@ export function adaptRawExtraction(
           item,
           companyId,
           whitelist,
+          ...(contextTrustByRefKey ? { contextTrustByRefKey } : {}),
           idGenerator,
           warnings,
         }),

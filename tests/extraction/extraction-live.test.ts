@@ -7,14 +7,14 @@ import { openStorageDatabase } from '../../src/storage/database.js';
 import { SourceStorage } from '../../src/storage/source-store.js';
 import { temporaryDirectory } from '../storage/temp-dir.js';
 
-const skipRequested = process.env.SKIP_LIVE_LLM_TEST === '1';
-const liveProvider = skipRequested
-  ? null
-  : createOpenAICompatibleChatProviderFromEnv(process.env, { loadDotEnv: true });
+const explicitLiveOptIn = process.env.RUN_LIVE_LLM_TEST === '1';
+const liveProvider = explicitLiveOptIn
+  ? createOpenAICompatibleChatProviderFromEnv(process.env, { loadDotEnv: true })
+  : null;
 const configured = liveProvider !== null;
 if (!configured) {
   console.info(
-    '[extraction-live] skipped: set DEEPSEEK_API_KEY in local .env or shell env to run the real LLM extraction smoke test (set SKIP_LIVE_LLM_TEST=1 to skip even when .env is configured)',
+    '[extraction-live] skipped: set RUN_LIVE_LLM_TEST=1 (with DEEPSEEK_API_KEY in local .env or shell env) to run the explicit real LLM extraction smoke test',
   );
 }
 

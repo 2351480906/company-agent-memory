@@ -3,7 +3,8 @@
  * 业务模块只依赖 ChatCompletionProvider 接口，不耦合特定大模型厂商 SDK（便于兼容 DeepSeek 与后续 Pi Agent SDK）。
  * 凭据由运行环境或本机 .env（严禁提交到 Git）注入，不写入源码；未配置模型时必须明确返回 MODEL_UNAVAILABLE，不得伪造模型输出。
  */
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 
 export interface ChatMessage {
@@ -37,6 +38,116 @@ export interface OpenAICompatibleChatConfig {
   apiKey: string;
   model: string;
   timeoutMs?: number;
+  maxResponseBytes?: number;
+}
+
+const DEFAULT_TIMEOUT_MS = 60_000;
+const MAX_TIMEOUT_MS = 300_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 2 * 1024 * 1024; // 2 MiB
+
+function isLoopbackOrPrivateHost(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (host === 'localhost') return true;
+  const ipVersion = isIP(host);
+  if (ipVersion === 4) {
+    const parts = host.split('.').map(Number);
+    const [a, b] = parts;
+    if (a === 127 || a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b !== undefined && b >= 16 && b <= 31) return true;
+    // 明确拒绝 169.254.0.0/16 云元数据及链路本地地址
+    return false;
+  }
+  if (ipVersion === 6) {
+    if (host === '::1') return true;
+    // 拒绝 IPv4-mapped IPv6（如 ::ffff:169.254.169.254）与链路本地 fe80::/10
+    if (host.includes('.')) return false;
+    return host.startsWith('fc') || host.startsWith('fd');
+  }
+  return false;
+}
+
+function validateChatEndpoint(rawEndpoint: string): string {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(rawEndpoint.trim());
+  } catch {
+    throw new Error('Chat provider endpoint must be a valid HTTP(S) URL');
+  }
+  if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+    throw new Error('Chat provider endpoint must use http or https protocol');
+  }
+  if (parsedUrl.username || parsedUrl.password) {
+    throw new Error('Chat provider endpoint must not embed credentials in URL');
+  }
+  if (parsedUrl.hash) {
+    throw new Error('Chat provider endpoint must not contain a URL fragment');
+  }
+  if (parsedUrl.protocol === 'http:' && !isLoopbackOrPrivateHost(parsedUrl.hostname)) {
+    throw new Error('Plaintext HTTP chat endpoints are only permitted for loopback/private hosts');
+  }
+  return parsedUrl.toString();
+}
+
+function validateTimeoutMs(timeoutMs: number): number {
+  if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
+    throw new Error(`Chat provider timeoutMs must be an integer between 1 and ${MAX_TIMEOUT_MS}`);
+  }
+  return timeoutMs;
+}
+
+async function readResponseTextBounded(response: Response, maxBytes: number): Promise<string> {
+  const contentLength = response.headers.get('content-length');
+  if (contentLength) {
+    const declared = Number(contentLength);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new ChatProviderUnavailableError('Chat completion response exceeded maximum size limit', {
+        retryable: false,
+      });
+    }
+  }
+
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new ChatProviderUnavailableError('Chat completion response exceeded maximum size limit', {
+        retryable: false,
+      });
+    }
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new ChatProviderUnavailableError(
+            'Chat completion response exceeded maximum size limit',
+            { retryable: false },
+          );
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+function isRedirectRejectionError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (/redirect/i.test(error.message)) return true;
+  if (error.cause instanceof Error && /redirect/i.test(error.cause.message)) return true;
+  return false;
 }
 
 export class OpenAICompatibleChatProvider implements ChatCompletionProvider {
@@ -44,27 +155,21 @@ export class OpenAICompatibleChatProvider implements ChatCompletionProvider {
   private readonly endpoint: string;
   private readonly apiKey: string;
   private readonly timeoutMs: number;
+  private readonly maxResponseBytes: number;
 
   constructor(config: OpenAICompatibleChatConfig) {
     if (!config.endpoint.trim() || !config.apiKey.trim() || !config.model.trim()) {
       throw new Error('Chat provider requires endpoint, apiKey, and model');
     }
-    let parsedUrl: URL;
-    try {
-      parsedUrl = new URL(config.endpoint.trim());
-    } catch {
-      throw new Error('Chat provider endpoint must be a valid HTTP(S) URL');
-    }
-    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      throw new Error('Chat provider endpoint must use http or https protocol');
-    }
-    if (parsedUrl.username || parsedUrl.password) {
-      throw new Error('Chat provider endpoint must not embed credentials in URL');
-    }
-    this.endpoint = parsedUrl.toString();
+    this.endpoint = validateChatEndpoint(config.endpoint);
     this.apiKey = config.apiKey.trim();
     this.model = config.model.trim();
-    this.timeoutMs = config.timeoutMs ?? 60_000;
+    this.timeoutMs = validateTimeoutMs(config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const maxBytes = config.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES;
+    if (!Number.isInteger(maxBytes) || maxBytes <= 0) {
+      throw new Error('Chat provider maxResponseBytes must be a positive integer');
+    }
+    this.maxResponseBytes = maxBytes;
   }
 
   async complete(request: ChatCompletionRequest): Promise<string> {
@@ -86,16 +191,26 @@ export class OpenAICompatibleChatProvider implements ChatCompletionProvider {
       });
 
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         const retryable = response.status === 429 || response.status >= 500;
-        throw new ChatProviderUnavailableError(
-          `Chat completion HTTP ${response.status}`,
-          { retryable },
-        );
+        throw new ChatProviderUnavailableError(`Chat completion HTTP ${response.status}`, {
+          retryable,
+        });
       }
 
-      const payload = (await response.json()) as {
-        choices?: Array<{ message?: { content?: unknown } }>;
-      };
+      const bodyText = await readResponseTextBounded(response, this.maxResponseBytes);
+      let payload: { choices?: Array<{ message?: { content?: unknown } }> };
+      try {
+        payload = JSON.parse(bodyText) as {
+          choices?: Array<{ message?: { content?: unknown } }>;
+        };
+      } catch (error) {
+        throw new ChatProviderUnavailableError('Chat completion returned invalid JSON payload', {
+          retryable: true,
+          cause: error,
+        });
+      }
+
       const content = payload.choices?.[0]?.message?.content;
       if (typeof content !== 'string' || !content.trim()) {
         throw new ChatProviderUnavailableError('Chat completion returned empty content', {
@@ -105,39 +220,64 @@ export class OpenAICompatibleChatProvider implements ChatCompletionProvider {
       return content;
     } catch (error) {
       if (error instanceof ChatProviderUnavailableError) throw error;
+      const nonRetryable = error instanceof RangeError || isRedirectRejectionError(error);
       throw new ChatProviderUnavailableError('Chat completion request failed', {
-        retryable: true,
+        retryable: !nonRetryable,
         cause: error,
       });
     }
   }
 }
 
+function parseQuotedDotEnvValue(rawValue: string, quote: '"' | "'"): string {
+  let result = '';
+  for (let i = 1; i < rawValue.length; i++) {
+    const ch = rawValue[i]!;
+    if (quote === '"' && ch === '\\' && i + 1 < rawValue.length) {
+      const next = rawValue[i + 1]!;
+      if (next === 'n') result += '\n';
+      else if (next === 'r') result += '\r';
+      else if (next === 't') result += '\t';
+      else result += next;
+      i++;
+      continue;
+    }
+    if (ch === quote) {
+      // 允许闭合引号后跟随空白或 # 行尾注释
+      const trailing = rawValue.slice(i + 1).trim();
+      if (trailing === '' || trailing.startsWith('#')) {
+        return result;
+      }
+      break;
+    }
+    result += ch;
+  }
+  return rawValue;
+}
+
 /**
- * 零依赖解析 .env 文本内容：忽略空行与 # 注释，支持可选 export 前缀及单/双引号包裹值。
+ * 零依赖解析 .env 文本内容：剥离 UTF-8 BOM、忽略空行与 # 注释，支持 export 前缀、单/双引号包裹值及行尾注释。
  */
 export function parseDotEnvContent(content: string): Record<string, string> {
-  const result: Record<string, string> = {};
+  const result: Record<string, string> = Object.create(null) as Record<string, string>;
   const normalized = content.replace(/^\uFEFF/, '');
   for (const rawLine of normalized.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const withoutExport = trimmed.startsWith('export ') ? trimmed.slice(7).trim() : trimmed;
+    const withoutExport = trimmed.replace(/^export\s+/, '');
     const eqIndex = withoutExport.indexOf('=');
     if (eqIndex <= 0) continue;
 
     const key = withoutExport.slice(0, eqIndex).trim();
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue;
 
-    let value = withoutExport.slice(eqIndex + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"') && value.length >= 2) ||
-      (value.startsWith("'") && value.endsWith("'") && value.length >= 2)
-    ) {
-      value = value.slice(1, -1);
+    const rawValue = withoutExport.slice(eqIndex + 1).trim();
+    let value: string;
+    if (rawValue.startsWith('"') || rawValue.startsWith("'")) {
+      value = parseQuotedDotEnvValue(rawValue, rawValue[0] as '"' | "'");
     } else {
-      const commentIdx = value.indexOf(' #');
-      if (commentIdx !== -1) value = value.slice(0, commentIdx).trim();
+      const commentMatch = /\s+#/.exec(rawValue);
+      value = commentMatch ? rawValue.slice(0, commentMatch.index).trim() : rawValue;
     }
 
     result[key] = value;
@@ -146,18 +286,30 @@ export function parseDotEnvContent(content: string): Record<string, string> {
 }
 
 /**
- * 读取本地 .env 文件（不存在时静默返回空对象，不修改 process.env）。
+ * 读取本地 .env 普通文件（不存在、为目录或不可读时静默返回空对象，不修改 process.env）。
  */
-export function readLocalEnvFile(filePath: string = resolve(process.cwd(), '.env')): Record<string, string> {
-  if (!existsSync(filePath)) return {};
-  return parseDotEnvContent(readFileSync(filePath, 'utf8'));
+export function readLocalEnvFile(
+  filePath: string = resolve(process.cwd(), '.env'),
+): Record<string, string> {
+  try {
+    if (!statSync(filePath).isFile()) return Object.create(null) as Record<string, string>;
+    return parseDotEnvContent(readFileSync(filePath, 'utf8'));
+  } catch {
+    return Object.create(null) as Record<string, string>;
+  }
 }
 
-function normalizeChatCompletionsEndpoint(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  if (trimmed.endsWith('/chat/completions')) return trimmed;
-  if (trimmed.endsWith('/v1')) return `${trimmed}/chat/completions`;
-  return `${trimmed}/v1/chat/completions`;
+export function normalizeChatCompletionsEndpoint(rawUrl: string): string {
+  const parsed = new URL(rawUrl.trim());
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (cleanPath.endsWith('/chat/completions')) {
+    parsed.pathname = cleanPath;
+  } else if (cleanPath.endsWith('/v1')) {
+    parsed.pathname = `${cleanPath}/chat/completions`;
+  } else {
+    parsed.pathname = `${cleanPath}/v1/chat/completions`;
+  }
+  return parsed.toString();
 }
 
 export interface ChatProviderEnvOptions {
@@ -175,7 +327,16 @@ export function createOpenAICompatibleChatProviderFromEnv(
   options: ChatProviderEnvOptions = {},
 ): OpenAICompatibleChatProvider | null {
   const fileEnv = options.loadDotEnv ? readLocalEnvFile(options.envFilePath) : {};
-  const merged: Record<string, string | undefined> = { ...fileEnv, ...env };
+  const merged: Record<string, string | undefined> = Object.create(null) as Record<
+    string,
+    string | undefined
+  >;
+  for (const [k, v] of Object.entries(fileEnv)) {
+    merged[k] = v;
+  }
+  for (const [k, v] of Object.entries(env)) {
+    if (v !== undefined) merged[k] = v;
+  }
 
   const apiKey =
     merged.LLM_CHAT_API_KEY?.trim() ||
@@ -200,11 +361,11 @@ export function createOpenAICompatibleChatProviderFromEnv(
     'deepseek-chat';
 
   const rawTimeout = merged.LLM_CHAT_TIMEOUT_MS?.trim();
-  const parsedTimeout = rawTimeout ? Number(rawTimeout) : undefined;
-  const timeoutMs =
-    parsedTimeout !== undefined && Number.isFinite(parsedTimeout) && parsedTimeout > 0
-      ? parsedTimeout
-      : undefined;
+  let timeoutMs: number | undefined;
+  if (rawTimeout) {
+    const parsedTimeout = Number(rawTimeout);
+    timeoutMs = validateTimeoutMs(parsedTimeout);
+  }
 
   return new OpenAICompatibleChatProvider({
     endpoint,

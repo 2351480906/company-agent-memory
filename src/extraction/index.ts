@@ -1,5 +1,6 @@
 export {
   DefaultMemoryExtraction,
+  type ContextTrustResolver,
   type MemoryExtractorOptions,
 } from './extractor.js';
 export {
@@ -24,6 +25,8 @@ export {
   buildExtractionUserPrompt,
   loadSystemPromptFromFile,
   partitionEvidencesIntoBatches,
+  sanitizeInlineMetadata,
+  type ContextMessageTrustMeta,
   type EvidenceBatchOptions,
   type SourceEvidence,
 } from './prompt-builder.js';
