@@ -147,13 +147,29 @@ export class DefaultMemoryUpdate implements MemoryUpdate {
       validInput.retrieval.status === 'OK' || validInput.retrieval.status === 'NO_MATCH'
         ? (validInput.retrieval.data?.hits ?? [])
         : [];
-    if (new Set(rawHits.map((h) => h.metadata.memory_id)).size !== rawHits.length) {
+    const hitIdSet = new Set(rawHits.map((h) => h.metadata.memory_id));
+    if (hitIdSet.size !== rawHits.length) {
       return proposeUpdateResultSchema.parse({
         request_id: requestId,
         status: 'INVALID_INPUT',
         error: {
           code: 'INVALID_INPUT',
           message: 'Duplicate memory_id in retrieval.data.hits is not allowed',
+          retryable: false,
+        },
+      });
+    }
+
+    // 4c. 校验上游传入的 candidate.related_memory_ids 必须全部存在于本次已授权的同企业检索 hits 中，
+    // 防止未验证/不存在/跨企业关联 ID 穿透到 UpdateProposal 后在 Storage.commitMemory 落盘失败
+    if (validInput.candidate.related_memory_ids.some((id) => !hitIdSet.has(id))) {
+      return proposeUpdateResultSchema.parse({
+        request_id: requestId,
+        status: 'INVALID_INPUT',
+        error: {
+          code: 'INVALID_INPUT',
+          message:
+            'candidate.related_memory_ids must only reference memory_ids verified in retrieval.data.hits',
           retryable: false,
         },
       });

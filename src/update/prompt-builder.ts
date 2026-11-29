@@ -212,7 +212,7 @@ export function buildUpdateUserPrompt(params: {
     '【检索上下文信号（retrieval_context，程序权威提供）】：',
     `- retrieval_status: ${completeness.retrievalStatus}`,
     `- retrieval_envelope_status: ${retrieval.status}`,
-    `- existing_active_memory_count (diagnostics.candidate_count): ${completeness.candidateCount}`,
+    `- existing_candidate_memory_count (diagnostics.candidate_count): ${completeness.candidateCount}`,
     `- returned_candidate_memories: ${hits.length}`,
     `- candidate_pool_truncated: ${completeness.candidatePoolTruncated}`,
   ];

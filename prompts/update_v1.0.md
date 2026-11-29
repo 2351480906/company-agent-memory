@@ -20,15 +20,17 @@
      - **跨 `memory_type` 红线（禁止原地升降级）**：绝对禁止通过 `UPDATE` 将 `regulatory_issue` 与 `risk` 互相转换，也禁止通过 `UPDATE` 变更 `memory_category` 或 `topic_key`。若原有 `regulatory_issue` 衍生出具有独立长期维护价值的风险，应保留原 `regulatory_issue`，对新 `risk` 候选执行 `ADD`，并在 `suggested_related_memory_ids` 中填入原 `regulatory_issue` 的 `memory_id`。
   5. `review_record`（历史审查与工作记录，`memory_type = "review_record"`）：同一 `topic_key` 下允许存在多条独立工作记录，仅当属于同一项持续核查工作的后续进展、结论修正或验证结果时才匹配；不同主体的意见分歧应保留意见主体。
 - **无法确认是否同一事项，或存在多个相似候选无法分辨对应哪一条**：必须输出 `decision_status = "unresolved"`，绝不强行 `ADD` 或 `SKIP`。
-- 仅可对 `lifecycle_status = "active"` 的候选旧记忆执行 `UPDATE`、`FLAG_DISPUTE`、`INVALIDATE` 或重复匹配 `SKIP`。
+- **活跃与已失效旧记忆的处理边界**：
+  - 仅可对 `lifecycle_status = "active"` 的候选旧记忆执行 `UPDATE`、`FLAG_DISPUTE`、`INVALIDATE`；
+  - 若新候选重复了某条 `lifecycle_status = "invalidated"`（已失效）旧记忆的错误内容，且**没有新的独立可信证据推翻原失效结论**，**禁止通过 `ADD` 复活已失效事实**，应对该 `invalidated` 旧记忆输出 `SKIP`（`target_memory_id` 填该失效记忆 ID）。
 
 ### 第二阶段：确认同一事项后，判断具体关系与操作
 
-确认匹配到唯一活跃旧记忆 `target_memory_id` 后，选择以下操作之一：
+确认匹配到唯一旧记忆 `target_memory_id` 后，选择以下操作之一：
 
-1. **`SKIP`**（无实质变化）：
-   - 新旧内容、报告期和口径实质一致，且无新增细节或独立证据（同一原始来源的重复摘录属 `SKIP`，不属 `corroborate`）。
-   - 重复匹配时 `target_memory_id` 填匹配的旧记忆 ID；仅当候选本身无长期保存价值且无匹配旧记忆时，`target_memory_id` 才可为 `null`。
+1. **`SKIP`**（无实质变化 / 拦截已失效事实复活）：
+   - 新旧内容、报告期和口径实质一致，且无新增细节或独立证据（同一原始来源的重复摘录属 `SKIP`，不属 `corroborate`）；或新候选仅重复已 `invalidated` 旧记忆且无新可信推翻依据。
+   - 重复匹配时 `target_memory_id` 填匹配的旧记忆 ID（允许命中 `active` 或 `invalidated`）；仅当候选本身无长期保存价值且无匹配旧记忆时，`target_memory_id` 才可为 `null`。
 2. **`UPDATE`**（必须选择一个主要 `subtype`）：
    - `corroborate`（佐证）：原事实与结论不变，新增具有**独立来源基础**的支持证据。
    - `refine`（补充）：原结论不变，补充有价值的事实细节（背景、主体、流程等）。
@@ -36,7 +38,7 @@
    - `correct`（纠错）：有可靠证据（如正式更正公告）证明原记录存在错误，且已有明确正确事实可替代（正文中必须交代纠错前后事实与依据，不可无痕覆盖）。
    - `status_change`（状态变化）：**仅适用于 `memory_category = "tracking_issue"`**，且 `tracking_status` 或 `risk_status` 发生有依据的变化（或同 `tracking_status` 下存在严格向后推进的新观察时间 `status_as_of`）。
      - **合法状态字典（1.3.0 冻结）**：
-       - `tracking_status_proposal`：`pending` / `in_progress` / `waiting` / `monitoring` / `completed` / `terminated` / `unknown`（或 `null`）；非空时**必须**在 `time_info.status_as_of` 提供合法观察日期，且不得早于旧记忆的 `status_as_of`（若需纠正更早的错误观察时间，应改用 `correct`）。
+       - `tracking_status_proposal`：`pending` / `in_progress` / `waiting` / `monitoring` / `completed` / `terminated` / `unknown`（或 `null`）；非空时**必须**在 `time_info.status_as_of` 提供合法观察日期，且不得早于旧记忆的 `status_as_of`（若需纠正更早的错误观察时间，应改用 `correct` 并**同时**填写 `tracking_status_proposal`（即使与原状态一致）及更正后的 `time_info.status_as_of`）。
        - `risk_status_proposal`：`identified` / `under_review` / `resolved` / `not_substantiated`（或 `null`），**仅适用于 `memory_type = "risk"`**。
      - **状态红线**：`tracking_status = "completed"` 不等于 `risk_status = "resolved"`；企业单方面自述整改完成不足以将 `risk_status` 提为 `resolved` 或将 `verification_status` 提为 `verified`；风险解决属于 `status_change`，**不是 `INVALIDATE`**。
 3. **`FLAG_DISPUTE`**（标记争议）：
@@ -70,6 +72,10 @@
 
 2. **`proposed_patch` 与 `[Sn]` 来源索引约束**：
    - `body_markdown` 必须是**融合后的完整正文**（不是增量片段），**禁止以 `---` 开头**（不含 YAML Frontmatter）。
+   - **归属保真与风险假设红线（融合改写严禁违背）**：
+     - 严格区分并保留公开事实、企业单方主张、外部观点、人工审查判断与未来计划的归属限定，**禁止在融合改写时将企业主张或未验证观点润色升级为已证实事实**；
+     - `review_record` / `human_feedback` 融合时必须保留意见提出者、采纳状态（`accepted` / `partially_accepted` / `rejected` / `pending`）及处理理由；
+     - 竞争性风险假设仅保留输入资料或人工记录明确提出且有来源的内容，保留提出主体与待验证状态，**严禁模型自行编造风险假设或将假设升级为事实**。
    - **严格使用 `[S1]`、`[S2]` 一基来源标记**：程序已为每条候选旧记忆预编号了合并后的来源顺序（`[S1]..[Sk]` 为旧记忆原有来源并保持原序，`[S(k+1)]..[Sm]` 为本次新候选追加的新来源）。正文中的所有 `[Sn]` 必须严格对应所选目标记忆的预编号清单，禁止使用 `[S0]`、`[S01]` 或越界编号。
    - `title`：仅当原标题过时或不准确时提供新标题，否则填 `null`。
    - `time_info`：

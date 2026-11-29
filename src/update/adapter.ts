@@ -170,7 +170,7 @@ function validateRelatedMemoryIds(
   return valid;
 }
 
-function requireActiveTargetHit(
+function requireKnownTargetHit(
   targetId: string,
   hitsById: ReadonlyMap<string, MemoryHit>,
   companyId: string,
@@ -183,11 +183,20 @@ function requireActiveTargetHit(
       'target_memory_id must be selected from the provided candidate old memories list for this company.',
     );
   }
+  return hit;
+}
+
+function requireActiveTargetHit(
+  targetId: string,
+  hitsById: ReadonlyMap<string, MemoryHit>,
+  companyId: string,
+): MemoryHit {
+  const hit = requireKnownTargetHit(targetId, hitsById, companyId);
   if (hit.metadata.lifecycle_status !== 'active') {
     throw new UpdateValidationError(
       'target',
-      'Cannot apply update/dispute/invalidation/duplicate-skip to an already invalidated memory',
-      'target_memory_id must reference an active memory (lifecycle_status="active").',
+      'Cannot apply update/dispute/invalidation to an already invalidated memory',
+      'target_memory_id must reference an active memory (lifecycle_status="active"); use SKIP if the candidate merely repeats an invalidated memory without new overriding evidence.',
     );
   }
   return hit;
@@ -253,13 +262,19 @@ export function adaptRawUpdateDecision(params: {
       'candidate.source_refs',
     );
 
+    const validatedCandidateRelated = validateRelatedMemoryIds(
+      candidate.related_memory_ids,
+      hitsById,
+      companyId,
+      null,
+    );
     const validatedRelated = validateRelatedMemoryIds(
       raw.suggested_related_memory_ids,
       hitsById,
       companyId,
       null,
     );
-    const mergedRelated = [...new Set([...candidate.related_memory_ids, ...validatedRelated])];
+    const mergedRelated = [...new Set([...validatedCandidateRelated, ...validatedRelated])];
 
     // ADD 证据须覆盖候选记忆自带来源，确保继承的 status_suggestions.evidence_refs 恒为双子集
     const proposalEvidenceRefs = mergeSourceRefsPreservingPrefix(
@@ -287,12 +302,59 @@ export function adaptRawUpdateDecision(params: {
       body: candidate.body,
     };
 
-    const statusSuggestions = candidate.status_suggestions
-      ? {
-          ...candidate.status_suggestions,
-          origin: 'update' as const,
+    // 独立风险首建（MF-1）：DefaultMemoryExtraction 不输出 risk_status，
+    // 而 SourceStorage.validateApproval 要求 StateApprover 的状态键严格对齐 proposal.status_suggestions。
+    // 因此 ADD 新建 memory_type='risk' 且候选未自带 risk_status 时，确定性补充初始建议 risk_status='identified'（仍须 StateApprover 批准）。
+    const baseSuggestions = candidate.status_suggestions;
+    let statusSuggestions:
+      | {
+          origin: 'update';
+          verification_status?: 'unverified' | 'pending' | 'verified' | 'disputed';
+          tracking_status?: string;
+          status_as_of?: string;
+          risk_status?: string;
+          reason: string;
+          evidence_refs: SourceRef[];
         }
-      : undefined;
+      | undefined;
+
+    if (candidate.memory_type === 'risk' && baseSuggestions?.risk_status == null) {
+      statusSuggestions = {
+        ...(baseSuggestions?.verification_status !== undefined
+          ? { verification_status: baseSuggestions.verification_status }
+          : {}),
+        ...(baseSuggestions?.tracking_status != null
+          ? {
+              tracking_status: baseSuggestions.tracking_status,
+              ...(baseSuggestions.status_as_of != null
+                ? { status_as_of: baseSuggestions.status_as_of }
+                : {}),
+            }
+          : {}),
+        risk_status: 'identified',
+        origin: 'update',
+        reason: baseSuggestions?.reason ?? raw.reason,
+        evidence_refs: baseSuggestions?.evidence_refs ?? proposalEvidenceRefs,
+      };
+    } else if (baseSuggestions) {
+      statusSuggestions = {
+        ...(baseSuggestions.verification_status !== undefined
+          ? { verification_status: baseSuggestions.verification_status }
+          : {}),
+        ...(baseSuggestions.tracking_status != null
+          ? {
+              tracking_status: baseSuggestions.tracking_status,
+              ...(baseSuggestions.status_as_of != null
+                ? { status_as_of: baseSuggestions.status_as_of }
+                : {}),
+            }
+          : {}),
+        ...(baseSuggestions.risk_status != null ? { risk_status: baseSuggestions.risk_status } : {}),
+        origin: 'update',
+        reason: baseSuggestions.reason,
+        evidence_refs: baseSuggestions.evidence_refs,
+      };
+    }
 
     const proposal = finalizeProposal({
       action: 'ADD',
@@ -325,7 +387,8 @@ export function adaptRawUpdateDecision(params: {
       return { kind: 'proposal', proposal };
     }
 
-    const targetHit = requireActiveTargetHit(raw.target_memory_id, hitsById, companyId);
+    // SKIP 允许命中同企业 active 或 invalidated 目标记忆（防止重复录入已失效内容导致错误事实复活）
+    const targetHit = requireKnownTargetHit(raw.target_memory_id, hitsById, companyId);
     const mappedEvidenceRefs = validateEvidenceRefs(
       raw.evidence_refs,
       buildScopedSourceWhitelist([...targetHit.metadata.source_refs, ...candidate.source_refs]),
@@ -417,6 +480,12 @@ export function adaptRawUpdateDecision(params: {
     }
   }
 
+  const validatedCandidateRelated = validateRelatedMemoryIds(
+    candidate.related_memory_ids.filter((id) => id !== targetMeta.memory_id),
+    hitsById,
+    companyId,
+    targetMeta.memory_id,
+  );
   const validatedRelated = validateRelatedMemoryIds(
     raw.suggested_related_memory_ids,
     hitsById,
@@ -424,7 +493,11 @@ export function adaptRawUpdateDecision(params: {
     targetMeta.memory_id,
   );
   const mergedRelated = [
-    ...new Set([...targetMeta.related_memory_ids, ...validatedRelated]),
+    ...new Set([
+      ...targetMeta.related_memory_ids,
+      ...validatedCandidateRelated,
+      ...validatedRelated,
+    ]),
   ].filter((id) => id !== targetMeta.memory_id);
 
   // 严格前缀保序合并，与 prompt-builder 预编号的 [S1]..[Sm] 100% 一致；
@@ -440,54 +513,57 @@ export function adaptRawUpdateDecision(params: {
   );
 
   // 按目标记忆所属类别严格过滤时间字段（非适用字段不写入 proposed_memory）
-  // 区分 time_info === null（保留旧记忆时间）与 time_info !== null（显式更新/纠错）
+  // 区分 time_info === null（保留旧记忆时间并吸收同类别候选新增报告期/缺失时间锚点）与 time_info !== null（显式更新/纠错）
   const category = targetMeta.memory_category;
+  const sameCategory = candidate.memory_category === category;
   const timeInfo = patch.time_info;
   const isCorrect = raw.action === 'UPDATE' && raw.subtype === 'correct';
 
   let reportPeriods: string[] | undefined;
-  if (timeInfo === null) {
-    reportPeriods =
-      targetMeta.report_periods && targetMeta.report_periods.length > 0
-        ? sortReportPeriods(targetMeta.report_periods)
-        : undefined;
-  } else if (isCorrect) {
+  if (isCorrect && timeInfo !== null) {
     reportPeriods =
       timeInfo.report_periods.length > 0 ? sortReportPeriods(timeInfo.report_periods) : undefined;
   } else {
-    const combined = [...(targetMeta.report_periods ?? []), ...timeInfo.report_periods];
+    const combined = [
+      ...(targetMeta.report_periods ?? []),
+      ...(timeInfo?.report_periods ?? []),
+      ...(sameCategory && !isCorrect ? (candidate.report_periods ?? []) : []),
+    ];
     reportPeriods = combined.length > 0 ? sortReportPeriods(combined) : undefined;
   }
+
+  const candidateEventTime = sameCategory ? (candidate.event_time ?? null) : null;
+  const candidateWorkTime = sameCategory ? (candidate.work_time ?? null) : null;
+  const candidateEffectiveFrom = sameCategory ? (candidate.effective_from ?? null) : null;
+  const candidateEffectiveTo = sameCategory ? (candidate.effective_to ?? null) : null;
 
   const eventTime =
     category !== 'major_event'
       ? null
-      : timeInfo === null
-        ? (targetMeta.event_time ?? null)
-        : isCorrect
-          ? timeInfo.event_time
-          : (timeInfo.event_time ?? targetMeta.event_time ?? null);
+      : isCorrect && timeInfo !== null
+        ? timeInfo.event_time
+        : (timeInfo?.event_time ?? targetMeta.event_time ?? candidateEventTime);
 
   const workTime =
     category !== 'review_record'
       ? null
-      : timeInfo === null
-        ? (targetMeta.work_time ?? null)
-        : isCorrect
-          ? normalizeWorkTimeStrict(timeInfo.work_time)
-          : (normalizeWorkTimeStrict(timeInfo.work_time) ?? targetMeta.work_time ?? null);
+      : isCorrect && timeInfo !== null
+        ? normalizeWorkTimeStrict(timeInfo.work_time)
+        : (normalizeWorkTimeStrict(timeInfo?.work_time ?? null) ??
+          targetMeta.work_time ??
+          candidateWorkTime);
 
   let effectiveFrom: string | null = null;
   let effectiveTo: string | null = null;
   if (category === 'company_profile') {
     if (timeInfo === null) {
-      effectiveFrom = targetMeta.effective_from ?? null;
-      effectiveTo = targetMeta.effective_to ?? null;
+      effectiveFrom = targetMeta.effective_from ?? candidateEffectiveFrom;
+      effectiveTo = targetMeta.effective_to ?? (effectiveFrom === targetMeta.effective_from ? candidateEffectiveTo : null);
     } else if (isCorrect) {
       effectiveFrom = timeInfo.effective_from;
       effectiveTo = timeInfo.effective_to;
     } else {
-      effectiveFrom = timeInfo.effective_from ?? targetMeta.effective_from ?? null;
+      effectiveFrom = timeInfo.effective_from ?? targetMeta.effective_from ?? candidateEffectiveFrom;
       if (timeInfo.effective_to !== null) {
         effectiveTo = timeInfo.effective_to;
       } else {
@@ -584,6 +660,15 @@ export function adaptRawUpdateDecision(params: {
       'rule',
       'tracking_status_proposal is only applicable to tracking_issue memories',
       'Set tracking_status_proposal to null for non-tracking_issue memories.',
+    );
+  }
+  if (rawStatusAsOf !== null && trackingProposal === null) {
+    throw new UpdateValidationError(
+      'schema',
+      'proposed_patch.time_info.status_as_of cannot be non-null when tracking_status_proposal is null',
+      category === 'tracking_issue'
+        ? 'When setting proposed_patch.time_info.status_as_of (including when correcting an observation date), tracking_status_proposal must also be non-null (repeat the current tracking_status if unchanged).'
+        : 'Set proposed_patch.time_info.status_as_of to null for non-tracking_issue memories.',
     );
   }
   if (riskProposal !== null && targetMeta.memory_type !== 'risk') {

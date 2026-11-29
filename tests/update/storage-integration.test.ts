@@ -790,4 +790,183 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
     expect(riskSnap.metadata.tracking_status).toBe('completed');
     expect(riskSnap.metadata.lifecycle_status).toBe('active'); // resolved is NOT invalidated
   });
+
+  it('commits Extraction-shaped risk ADD (no risk_status in candidate) with identified risk_status, UPDATE/correct status_as_of, and SKIP on invalidated hit', async () => {
+    const { store } = await createRealStorage();
+    const refRisk1 = await ingestDoc(store, 'op_mf_1', 'risk-csrc.md', '【synthetic】证监会就涉嫌虚增收入立案调查。');
+    const refFixDate = await ingestDoc(store, 'op_mf_2', 'risk-date-fix.md', '【synthetic】更正公告说明立案通知送达日期为2025-11-02。');
+    const refInvalidate = await ingestDoc(store, 'op_mf_3', 'retract.md', '【synthetic】核查确认该项误归属同名公司，无替代事实。');
+
+    // 1. MF-1: Direct Extraction-shaped risk candidate WITHOUT status_suggestions (tracking_status=null, no risk_status)
+    const extractionShapedRisk: CandidateMemory = {
+      candidate_id: 'cand_ext_risk',
+      company_id: COMPANY_ID,
+      memory_category: 'tracking_issue',
+      memory_type: 'risk',
+      topic_key: 'regulatory_attention',
+      title: '涉嫌虚增收入被立案调查风险',
+      body: '## 风险说明\n证监会立案调查[S1]。',
+      source_refs: [refRisk1],
+      related_memory_ids: [],
+    };
+    const uRiskAdd = new DefaultMemoryUpdate({
+      chatProvider: singleResponseProvider({
+        decision_status: 'decided',
+        action: 'ADD',
+        subtype: null,
+        target_memory_id: null,
+        reason: '新增独立长期风险（Extraction 未带 risk_status）',
+        evidence_refs: [toRawRef(refRisk1)],
+        proposed_patch: null,
+        suggested_related_memory_ids: [],
+      }),
+    });
+    const rRiskAdd = await uRiskAdd.proposeUpdate({
+      request_id: 'req_mf_risk_add',
+      subject: { type: 'company', id: COMPANY_ID },
+      auth,
+      candidate: extractionShapedRisk,
+      retrieval: noMatchRetrieval(),
+    });
+    expect(rRiskAdd.status).toBe('OK');
+    if (rRiskAdd.status !== 'OK') throw new Error(`MF-1 ADD failed: ${JSON.stringify(rRiskAdd)}`);
+
+    const cRiskAdd = await store.commitMemory({
+      request_id: 'req_mf_c1',
+      operation_id: 'op_mf_mem_1',
+      subject: { type: 'company', id: COMPANY_ID },
+      auth,
+      proposal: rRiskAdd.data.proposal,
+      retrieval_status: 'NO_MATCH',
+    });
+    expect(['OK', 'PARTIAL']).toContain(cRiskAdd.status);
+    if ((cRiskAdd.status !== 'OK' && cRiskAdd.status !== 'PARTIAL') || cRiskAdd.data.outcome === 'skipped') {
+      throw new Error('Expected committed risk');
+    }
+    const riskId = cRiskAdd.data.memory_id;
+    let snap = await getCurrentSnapshot(store, riskId);
+    expect(snap.metadata.memory_type).toBe('risk');
+    expect(snap.metadata.risk_status).toBe('identified');
+
+    // 2. MF-3: UPDATE/correct setting tracking_status + earlier/corrected status_as_of commits cleanly
+    const uCorrectDate = new DefaultMemoryUpdate({
+      chatProvider: singleResponseProvider({
+        decision_status: 'decided',
+        action: 'UPDATE',
+        subtype: 'correct',
+        target_memory_id: riskId,
+        reason: '更正公告确认通知送达日期为2025-11-02，补充跟踪状态及观察日期',
+        evidence_refs: [toRawRef(refFixDate)],
+        proposed_patch: {
+          title: null,
+          body_markdown: '## 风险说明\n证监会立案调查[S1]，更正确认送达日期为2025-11-02[S2]。',
+          time_info: {
+            event_time: null,
+            report_periods: [],
+            effective_from: null,
+            effective_to: null,
+            status_as_of: '2025-11-02',
+            work_time: null,
+          },
+          tracking_status_proposal: 'in_progress',
+          risk_status_proposal: null,
+          verification_status_proposal: null,
+        },
+        suggested_related_memory_ids: [],
+      }),
+    });
+    const rCorrect = await uCorrectDate.proposeUpdate({
+      request_id: 'req_mf_correct',
+      subject: { type: 'company', id: COMPANY_ID },
+      auth,
+      candidate: { ...extractionShapedRisk, candidate_id: 'cand_fix', source_refs: [refFixDate] },
+      retrieval: okRetrieval([snapshotToHit(snap)]),
+    });
+    expect(rCorrect.status).toBe('OK');
+    if (rCorrect.status !== 'OK') throw new Error(`MF-3 correct failed: ${JSON.stringify(rCorrect)}`);
+    const cCorrect = await store.commitMemory({
+      request_id: 'req_mf_c2',
+      operation_id: 'op_mf_mem_2',
+      subject: { type: 'company', id: COMPANY_ID },
+      auth,
+      proposal: rCorrect.data.proposal,
+      retrieval_status: 'OK',
+    });
+    expect(['OK', 'PARTIAL']).toContain(cCorrect.status);
+    snap = await getCurrentSnapshot(store, riskId);
+    expect(snap.version).toBe(2);
+    expect(snap.metadata.tracking_status).toBe('in_progress');
+    expect(snap.metadata.status_as_of).toBe('2025-11-02');
+    expect(snap.metadata.risk_status).toBe('identified');
+
+    // 3. MF-4: Invalidate memory, then SKIP repeated candidate targeting the invalidated memory without resurrection
+    const uInv = new DefaultMemoryUpdate({
+      chatProvider: singleResponseProvider({
+        decision_status: 'decided',
+        action: 'INVALIDATE',
+        subtype: null,
+        target_memory_id: riskId,
+        reason: '核查确认误归属同名公司',
+        evidence_refs: [toRawRef(refInvalidate)],
+        proposed_patch: null,
+        suggested_related_memory_ids: [],
+      }),
+    });
+    const rInv = await uInv.proposeUpdate({
+      request_id: 'req_mf_inv',
+      subject: { type: 'company', id: COMPANY_ID },
+      auth,
+      candidate: { ...extractionShapedRisk, candidate_id: 'cand_inv', source_refs: [refInvalidate] },
+      retrieval: okRetrieval([snapshotToHit(snap)]),
+    });
+    if (rInv.status !== 'OK') throw new Error('MF-4 invalidate failed');
+    const cInv = await store.commitMemory({
+      request_id: 'req_mf_c3',
+      operation_id: 'op_mf_mem_3',
+      subject: { type: 'company', id: COMPANY_ID },
+      auth,
+      proposal: rInv.data.proposal,
+      retrieval_status: 'OK',
+    });
+    expect(['OK', 'PARTIAL']).toContain(cInv.status);
+    snap = await getCurrentSnapshot(store, riskId);
+    expect(snap.version).toBe(3);
+    expect(snap.metadata.lifecycle_status).toBe('invalidated');
+
+    const uSkipDead = new DefaultMemoryUpdate({
+      chatProvider: singleResponseProvider({
+        decision_status: 'decided',
+        action: 'SKIP',
+        subtype: null,
+        target_memory_id: riskId,
+        reason: '重复出现已失效的误归属资料，跳过防止复活',
+        evidence_refs: [toRawRef(refRisk1)],
+        proposed_patch: null,
+        suggested_related_memory_ids: [],
+      }),
+    });
+    const rSkipDead = await uSkipDead.proposeUpdate({
+      request_id: 'req_mf_skip_dead',
+      subject: { type: 'company', id: COMPANY_ID },
+      auth,
+      candidate: extractionShapedRisk,
+      retrieval: okRetrieval([snapshotToHit(snap)]),
+    });
+    expect(rSkipDead.status).toBe('OK');
+    if (rSkipDead.status !== 'OK') throw new Error(`MF-4 SKIP dead failed: ${JSON.stringify(rSkipDead)}`);
+    const cSkipDead = await store.commitMemory({
+      request_id: 'req_mf_c4',
+      operation_id: 'op_mf_mem_4',
+      subject: { type: 'company', id: COMPANY_ID },
+      auth,
+      proposal: rSkipDead.data.proposal,
+      retrieval_status: 'OK',
+    });
+    expect(cSkipDead.status).toBe('OK');
+    if (cSkipDead.status === 'OK') {
+      expect(cSkipDead.data.outcome).toBe('skipped');
+      expect(cSkipDead.data.publication).toBe('not_applicable');
+    }
+    expect((await getCurrentSnapshot(store, riskId)).version).toBe(3);
+  });
 });

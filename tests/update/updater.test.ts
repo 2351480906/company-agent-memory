@@ -2167,3 +2167,315 @@ describe('DefaultMemoryUpdate — code review regressions (B1-B2, M1-M5, N1-N5)'
     expect(crossEvRes.status).toBe('INVALID_INPUT');
   });
 });
+
+describe('DefaultMemoryUpdate — global integration review regressions (MF-1 to MF-4)', () => {
+  it('MF-1: deterministically seeds risk_status="identified" on ADD for Extraction-shaped risk candidates without risk_status', async () => {
+    const addJson = JSON.stringify({
+      decision_status: 'decided',
+      action: 'ADD',
+      subtype: null,
+      target_memory_id: null,
+      reason: '冷启动新增独立风险记忆',
+      evidence_refs: [{ source_type: 'document_chunk', document_id: 'doc_005', chunk_id: 'chk_010' }],
+      proposed_patch: null,
+      suggested_related_memory_ids: [],
+    });
+
+    // Case A: risk candidate with NO status_suggestions at all (tracking_status=null from Extraction)
+    const u1 = new DefaultMemoryUpdate({ chatProvider: controlledProvider([addJson]) });
+    const r1 = await u1.proposeUpdate({
+      request_id: 'req_mf1_no_ss',
+      subject: { type: 'company', id: COMPANY_A },
+      auth: authReadOnlyA,
+      candidate: makeCandidate({
+        memory_category: 'tracking_issue',
+        memory_type: 'risk',
+        topic_key: 'regulatory_attention',
+        report_periods: undefined,
+      }),
+      retrieval: makeNoMatchRetrieval(),
+    });
+    expect(r1.status).toBe('OK');
+    if (r1.status === 'OK' && r1.data.proposal.action === 'ADD') {
+      expect(r1.data.proposal.status_suggestions).toMatchObject({
+        origin: 'update',
+        risk_status: 'identified',
+      });
+      expect(r1.data.proposal.status_suggestions?.tracking_status).toBeUndefined();
+    }
+
+    // Case B: risk candidate with Extraction tracking_status suggestion but NO risk_status
+    const u2 = new DefaultMemoryUpdate({ chatProvider: controlledProvider([addJson]) });
+    const r2 = await u2.proposeUpdate({
+      request_id: 'req_mf1_trk_only',
+      subject: { type: 'company', id: COMPANY_A },
+      auth: authReadOnlyA,
+      candidate: makeCandidate({
+        memory_category: 'tracking_issue',
+        memory_type: 'risk',
+        topic_key: 'regulatory_attention',
+        report_periods: undefined,
+        status_suggestions: {
+          origin: 'extraction',
+          tracking_status: 'in_progress',
+          status_as_of: '2026-05-10',
+          reason: '立案调查进行中',
+          evidence_refs: [{ type: 'document_chunk', document_id: 'doc_005', chunk_id: 'chk_010' }],
+        },
+      }),
+      retrieval: makeNoMatchRetrieval(),
+    });
+    expect(r2.status).toBe('OK');
+    if (r2.status === 'OK' && r2.data.proposal.action === 'ADD') {
+      expect(r2.data.proposal.status_suggestions).toMatchObject({
+        origin: 'update',
+        tracking_status: 'in_progress',
+        status_as_of: '2026-05-10',
+        risk_status: 'identified',
+      });
+    }
+  });
+
+  it('MF-2: rejects unverified candidate.related_memory_ids as INVALID_INPUT and preserves verified ones on ADD/UPDATE', async () => {
+    let llmCalls = 0;
+    const hit1 = makeHit({ memory_id: 'mem_001' });
+    const hit2 = makeHit({ memory_id: 'mem_002', topic_key: 'profitability' });
+    const updater = new DefaultMemoryUpdate({
+      chatProvider: controlledProvider(
+        [
+          JSON.stringify({
+            decision_status: 'decided',
+            action: 'UPDATE',
+            subtype: 'evolve',
+            target_memory_id: 'mem_001',
+            reason: '跨期演进并保留候选已验证关联',
+            evidence_refs: [{ source_type: 'document_chunk', document_id: 'doc_005', chunk_id: 'chk_010' }],
+            proposed_patch: {
+              title: null,
+              body_markdown: '演进正文[S1][S2]。',
+              time_info: null,
+              tracking_status_proposal: null,
+              risk_status_proposal: null,
+              verification_status_proposal: null,
+            },
+            suggested_related_memory_ids: [],
+          }),
+        ],
+        () => {
+          llmCalls++;
+        },
+      ),
+    });
+
+    // Unverified related_memory_id in candidate -> rejected BEFORE LLM call
+    const bad = await updater.proposeUpdate({
+      request_id: 'req_mf2_bad',
+      subject: { type: 'company', id: COMPANY_A },
+      auth: authReadOnlyA,
+      candidate: makeCandidate({ related_memory_ids: ['mem_not_in_hits'] }),
+      retrieval: makeOkRetrieval([hit1]),
+    });
+    expect(bad.status).toBe('INVALID_INPUT');
+    expect(llmCalls).toBe(0);
+
+    // Verified related_memory_id present in retrieval hits -> preserved on UPDATE
+    const ok = await updater.proposeUpdate({
+      request_id: 'req_mf2_ok',
+      subject: { type: 'company', id: COMPANY_A },
+      auth: authReadOnlyA,
+      candidate: makeCandidate({ related_memory_ids: ['mem_002'] }),
+      retrieval: makeOkRetrieval([hit1, hit2]),
+    });
+    expect(ok.status).toBe('OK');
+    expect(llmCalls).toBe(1);
+    if (ok.status === 'OK' && ok.data.proposal.action === 'UPDATE') {
+      expect(ok.data.proposal.proposed_memory.related_memory_ids).toEqual(['mem_002']);
+    }
+  });
+
+  it('MF-3: absorbs candidate.report_periods on evolve with null time_info and rejects dangling status_as_of without tracking_status_proposal', async () => {
+    const finHit = makeHit({ report_periods: ['2024'] });
+    const uEvolveNullTime = new DefaultMemoryUpdate({
+      chatProvider: controlledProvider([
+        JSON.stringify({
+          decision_status: 'decided',
+          action: 'UPDATE',
+          subtype: 'evolve',
+          target_memory_id: 'mem_001',
+          reason: '新增2025年营收，time_info 为 null 时须保留候选 report_periods',
+          evidence_refs: [{ source_type: 'document_chunk', document_id: 'doc_005', chunk_id: 'chk_010' }],
+          proposed_patch: {
+            title: null,
+            body_markdown: '2024年18.60亿元[S1]；2025年21.40亿元[S2]。',
+            time_info: null,
+            tracking_status_proposal: null,
+            risk_status_proposal: null,
+            verification_status_proposal: null,
+          },
+          suggested_related_memory_ids: [],
+        }),
+      ]),
+    });
+    const rEvolve = await uEvolveNullTime.proposeUpdate({
+      request_id: 'req_mf3_periods',
+      subject: { type: 'company', id: COMPANY_A },
+      auth: authReadOnlyA,
+      candidate: makeCandidate({ report_periods: ['2025'] }),
+      retrieval: makeOkRetrieval([finHit]),
+    });
+    expect(rEvolve.status).toBe('OK');
+    if (rEvolve.status === 'OK' && rEvolve.data.proposal.action === 'UPDATE') {
+      expect(rEvolve.data.proposal.proposed_memory.report_periods).toEqual(['2024', '2025']);
+    }
+
+    // Dangling status_as_of with tracking_status_proposal=null must be rejected (not silently dropped)
+    const trkHit = makeHit({
+      memory_id: 'mem_trk_c',
+      memory_category: 'tracking_issue',
+      memory_type: 'regulatory_issue',
+      topic_key: 'regulatory_attention',
+      tracking_status: 'in_progress',
+      status_as_of: '2026-03-20',
+      report_periods: undefined,
+    });
+    const trkCand = makeCandidate({
+      memory_category: 'tracking_issue',
+      memory_type: 'regulatory_issue',
+      topic_key: 'regulatory_attention',
+      report_periods: undefined,
+    });
+    const uDanglingAsOf = new DefaultMemoryUpdate({
+      chatProvider: controlledProvider([
+        JSON.stringify({
+          decision_status: 'decided',
+          action: 'UPDATE',
+          subtype: 'correct',
+          target_memory_id: 'mem_trk_c',
+          reason: '纠正原错误观察日期',
+          evidence_refs: [{ source_type: 'document_chunk', document_id: 'doc_005', chunk_id: 'chk_010' }],
+          proposed_patch: {
+            title: null,
+            body_markdown: '纠错后观察日期为2026-03-10[S1][S2]。',
+            time_info: {
+              event_time: null,
+              report_periods: [],
+              effective_from: null,
+              effective_to: null,
+              status_as_of: '2026-03-10',
+              work_time: null,
+            },
+            tracking_status_proposal: null,
+            risk_status_proposal: null,
+            verification_status_proposal: null,
+          },
+          suggested_related_memory_ids: [],
+        }),
+      ]),
+      maxRetries: 0,
+    });
+    expect(
+      (
+        await uDanglingAsOf.proposeUpdate({
+          request_id: 'req_mf3_dangling',
+          subject: { type: 'company', id: COMPANY_A },
+          auth: authReadOnlyA,
+          candidate: trkCand,
+          retrieval: makeOkRetrieval([trkHit]),
+        })
+      ).status,
+    ).toBe('ERROR');
+
+    // Correcting an earlier status_as_of WITH explicit tracking_status_proposal succeeds
+    const uCorrectAsOf = new DefaultMemoryUpdate({
+      chatProvider: controlledProvider([
+        JSON.stringify({
+          decision_status: 'decided',
+          action: 'UPDATE',
+          subtype: 'correct',
+          target_memory_id: 'mem_trk_c',
+          reason: '纠正原错误观察日期，保持 in_progress 状态',
+          evidence_refs: [{ source_type: 'document_chunk', document_id: 'doc_005', chunk_id: 'chk_010' }],
+          proposed_patch: {
+            title: null,
+            body_markdown: '纠错后观察日期为2026-03-10[S1][S2]。',
+            time_info: {
+              event_time: null,
+              report_periods: [],
+              effective_from: null,
+              effective_to: null,
+              status_as_of: '2026-03-10',
+              work_time: null,
+            },
+            tracking_status_proposal: 'in_progress',
+            risk_status_proposal: null,
+            verification_status_proposal: null,
+          },
+          suggested_related_memory_ids: [],
+        }),
+      ]),
+    });
+    const rCorrect = await uCorrectAsOf.proposeUpdate({
+      request_id: 'req_mf3_correct_ok',
+      subject: { type: 'company', id: COMPANY_A },
+      auth: authReadOnlyA,
+      candidate: trkCand,
+      retrieval: makeOkRetrieval([trkHit]),
+    });
+    expect(rCorrect.status).toBe('OK');
+    if (rCorrect.status === 'OK' && rCorrect.data.proposal.action === 'UPDATE') {
+      expect(rCorrect.data.proposal.status_suggestions).toMatchObject({
+        origin: 'update',
+        tracking_status: 'in_progress',
+        status_as_of: '2026-03-10',
+      });
+    }
+  });
+
+  it('MF-4: allows SKIP targeting invalidated memory (anti-resurrection), updates prompt red lines and candidate count label', async () => {
+    const deadHit = makeHit({ memory_id: 'mem_dead', version: 2, lifecycle_status: 'invalidated' });
+    const uSkipDead = new DefaultMemoryUpdate({
+      chatProvider: controlledProvider([
+        JSON.stringify({
+          decision_status: 'decided',
+          action: 'SKIP',
+          subtype: null,
+          target_memory_id: 'mem_dead',
+          reason: '新候选重复已失效记忆 mem_dead 的错误内容且无新独立推翻依据，跳过以防复活失效事实。',
+          evidence_refs: [{ source_type: 'document_chunk', document_id: 'doc_005', chunk_id: 'chk_010' }],
+          proposed_patch: null,
+          suggested_related_memory_ids: [],
+        }),
+      ]),
+    });
+    const rSkipDead = await uSkipDead.proposeUpdate({
+      request_id: 'req_mf4_skip_dead',
+      subject: { type: 'company', id: COMPANY_A },
+      auth: authReadOnlyA,
+      candidate: makeCandidate(),
+      retrieval: makeOkRetrieval([deadHit]),
+    });
+    expect(rSkipDead.status).toBe('OK');
+    if (rSkipDead.status === 'OK') {
+      expect(rSkipDead.data.proposal).toMatchObject({
+        action: 'SKIP',
+        subtype: 'duplicate',
+        target_memory_id: 'mem_dead',
+        expected_version: 2,
+      });
+    }
+
+    const promptText = loadUpdateSystemPromptFromFile(DEFAULT_UPDATE_PROMPT_PATH);
+    expect(promptText).toContain('竞争性风险假设');
+    expect(promptText).toContain('human_feedback');
+    expect(promptText).toContain('复活已失效事实');
+
+    const userPrompt = buildUpdateUserPrompt({
+      companyId: COMPANY_A,
+      candidate: makeCandidate(),
+      retrieval: makeOkRetrieval([deadHit]),
+      completeness: assessRetrievalCompleteness(makeOkRetrieval([deadHit])),
+    });
+    expect(userPrompt).toContain('existing_candidate_memory_count');
+    expect(userPrompt).not.toContain('existing_active_memory_count');
+  });
+});
