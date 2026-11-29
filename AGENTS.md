@@ -57,7 +57,7 @@
 - 各端口成功/部分/失败与 data 内容联合校验。Retrieval NO_MATCH 保留诊断；ERROR/PARTIAL 不授权 ADD。commit PARTIAL 仅为已发布但索引待恢复；不确定发布须保留同 operation_id 恢复，禁止重复 ADD。SKIP 重放无版本/事件。
 - [Sn] 对应该版本 source_refs[n-1]；重排/去重同步重写正文，保留不可变历史。结构验证不等于来源真实性/权限验证。
 - 全部端口的可信入口先验证最小请求头，识别 User 后返回 UNSUPPORTED_SUBJECT，再授权 FORBIDDEN，再完整 Schema 验证 INVALID_INPUT；不得把这三种状态混淆。
-- PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 启动；Extraction/Update 仍只保留接口；Retrieval已启动R1，Storage stash 不得恢复或改写。
+- PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 完成；Extraction/Update 仍只保留接口；Retrieval R1–R4 已实现，Storage stash 不得恢复或改写。
 
 - Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位/Agent 编排尚未实现。
 
@@ -86,9 +86,10 @@
 
 - R1已实现buildRetrievalFilter及Storage兼容内部selectRetrievalCandidates；内部空候选不是完整Retrieval NO_MATCH，不授权ADD。
 - 筛选复用Storage授权/串行/恢复/getMemory；先验证权威再SQL，历史先选版本再按snapshot筛选，禁止当前active裁剪历史。as_of时同企业提交序出现跨Memory时钟回退则保守报错，不改Writer时间语义。
-- R1解析为受控字段语法与soft主题；不确定明确限制拒绝，不默认调用或模拟模型。R2内部混合召回与R3内部历史快照召回/来源回溯已实现，R4双模式正式端口未实现，不宣称完整检索。后续索引读取必须在Storage串行边界内，不得绕过摘要/权威校验。
+- R1解析为受控字段语法与soft主题；不确定明确限制拒绝，不默认调用或模拟模型。R2内部混合召回、R3内部历史快照召回/来源回溯与R4正式双模式端口已实现；真实模型及完整需求场景仍待验收。索引读取必须在Storage串行边界内，不得绕过摘要/权威校验。
 
 - R2使用SourceStorage.recallCurrentCandidates同一read门禁完成筛选、索引验证、query embedding和RRF；禁止释放锁后绕过IndexManager。只读适配器复用现有绑定/摘要和fts-zh-v2。
-- R2仅内部结果，不是正式RetrievalResult或ADD依据；模型/索引故障PARTIAL/ERROR，历史索引借用拒绝。精确ID仅在合法候选内保留；软主题仅同分辅助。不得把分数当事实置信度。Reranker和R4端口尚未实现，真实模型仍待验收。
-- R1受控语法与R2相关性文本复用同一有限解析；原始Filter不变。明确报告期、状态和ID只作为元数据条件，纯单主题可用标准主题标签。无语义文本时不伪造排名；R4需处理纯元数据路由及精确ID部分未命中诊断。
+- R2仅内部结果，不是正式RetrievalResult或ADD依据；模型/索引故障PARTIAL/ERROR，历史索引借用拒绝。精确ID仅在合法候选内保留；软主题仅同分辅助。不得把分数当事实置信度。Reranker尚未实现，真实模型仍待验收。
+- R1受控语法与R2相关性文本复用同一有限解析；原始Filter不变。明确报告期、状态和ID只作为元数据条件，纯单主题可用标准主题标签。无语义文本时不伪造排名；R4完整元数据路由和精确ID部分未命中诊断已实现。
 - R3使用R1选择的已验证HistoricalSnapshot与同一企业词典进行确定性词项扫描，词频不是BM25，历史向量明确不可用；不得借用当前索引。Storage同一read门禁内调用私有source实现resolveSources相同的证据定位，按所选版本source_refs序号与as_of回溯；不在门禁内重入公共端口。R3内部空候选、部分证据或无语义文本不得作为Update ADD依据。
+- R4 `RetrievalService` 实现正式Read/Update；当前默认active即使直接传合法Filter也执行。纯元数据/完整画像及有限明确完整列举范围不经Top-K；范围未结构化的完整列举要求INVALID_INPUT。历史按快照和as_of，候选及来源来自Storage。Update验证候选来源、保留全部合法旧快照含失效/争议，匹配线索只排序；明确目标缺失或召回通道不完整时PARTIAL，不授权ADD。跨企业来源拒绝保留FORBIDDEN。多个Storage门禁间复核候选身份；并发变化返回ERROR。真实Qwen、Agent资料兜底和Profile/Synthesis生成仍待后续验收。
