@@ -43,6 +43,14 @@ const requestHeaderSchema = z
   })
   .passthrough();
 
+function nonEmptyErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error) {
+    const trimmed = error.message.trim();
+    if (trimmed.length > 0) return trimmed;
+  }
+  return fallback;
+}
+
 export class DefaultMemoryUpdate implements MemoryUpdate {
   private readonly chatProvider: ChatCompletionProvider | null;
   private readonly systemPrompt: string;
@@ -134,6 +142,23 @@ export class DefaultMemoryUpdate implements MemoryUpdate {
     const validInput = fullInput.data;
     const companyId = validInput.subject.id;
 
+    // 4b. 校验 retrieval.data.hits 中 memory_id 唯一，防止重复 ID 导致版本与 [Sn] 映射错位
+    const rawHits =
+      validInput.retrieval.status === 'OK' || validInput.retrieval.status === 'NO_MATCH'
+        ? (validInput.retrieval.data?.hits ?? [])
+        : [];
+    if (new Set(rawHits.map((h) => h.metadata.memory_id)).size !== rawHits.length) {
+      return proposeUpdateResultSchema.parse({
+        request_id: requestId,
+        status: 'INVALID_INPUT',
+        error: {
+          code: 'INVALID_INPUT',
+          message: 'Duplicate memory_id in retrieval.data.hits is not allowed',
+          retryable: false,
+        },
+      });
+    }
+
     // 5. 未配置模型时明确返回 MODEL_UNAVAILABLE，绝不伪造更新决策
     if (!this.chatProvider) {
       return proposeUpdateResultSchema.parse({
@@ -191,7 +216,7 @@ export class DefaultMemoryUpdate implements MemoryUpdate {
 
       let rawText: string;
       try {
-        rawText = await this.chatProvider.complete({
+        const response: unknown = await this.chatProvider.complete({
           messages: [
             { role: 'system', content: this.systemPrompt },
             { role: 'user', content: userPrompt },
@@ -199,12 +224,19 @@ export class DefaultMemoryUpdate implements MemoryUpdate {
           temperature: 0,
           jsonMode: true,
         });
+        if (typeof response !== 'string' || response.trim().length === 0) {
+          throw new ChatProviderUnavailableError(
+            'Chat completion provider returned non-string or empty content',
+            { retryable: false },
+          );
+        }
+        rawText = response;
       } catch (error) {
         const isKnownProviderErr = error instanceof ChatProviderUnavailableError;
         const retryable = isKnownProviderErr ? error.retryable : false;
         lastError = {
           code: 'MODEL_UNAVAILABLE',
-          message: error instanceof Error ? error.message : 'Model invocation failed',
+          message: nonEmptyErrorMessage(error, 'Model invocation failed'),
           retryable,
         };
         if (!retryable || attempt === this.maxRetries) break;
@@ -240,7 +272,7 @@ export class DefaultMemoryUpdate implements MemoryUpdate {
         if (error instanceof UpdateValidationError) {
           lastError = {
             code: 'INTERNAL_ERROR',
-            message: error.message,
+            message: nonEmptyErrorMessage(error, 'Update decision validation failed'),
             retryable: false,
           };
           retryFeedback = error.sanitizedFeedback;
@@ -249,7 +281,7 @@ export class DefaultMemoryUpdate implements MemoryUpdate {
         }
         lastError = {
           code: 'INTERNAL_ERROR',
-          message: error instanceof Error ? error.message : 'Unexpected update validation error',
+          message: nonEmptyErrorMessage(error, 'Unexpected update validation error'),
           retryable: false,
         };
         break;

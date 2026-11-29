@@ -41,6 +41,7 @@
      - **状态红线**：`tracking_status = "completed"` 不等于 `risk_status = "resolved"`；企业单方面自述整改完成不足以将 `risk_status` 提为 `resolved` 或将 `verification_status` 提为 `verified`；风险解决属于 `status_change`，**不是 `INVALIDATE`**。
 3. **`FLAG_DISPUTE`**（标记争议）：
    - 针对同一事实、同一报告期及相同统计口径，双方来源证据相互矛盾且现有材料无法可靠裁决。
+   - **跨类型/跨主题边界**：禁止对不同 `memory_type`（如 `regulatory_issue` 与 `risk`）执行 `FLAG_DISPUTE`；除 `review_record`（核查/人工反馈记录）可对既有事实/事件/跟踪记忆发起争议标记外，其余类别须保持同类别、同主题。
    - **严禁覆盖原事实**：必须在融合正文 `body_markdown` 中并列保留双方陈述、各自来源标记 `[Sn]` 及矛盾点；`evidence_refs` 必须同时包含旧记忆的冲突来源与本次新冲突来源；`subtype` 必须为 `null`；可将 `verification_status_proposal` 设为 `"disputed"`（最终核验状态由程序确定）。
 4. **`INVALIDATE`**（失效）：
    - 有可靠证据证明原记忆的核心成立基础错误、被撤回或不再成立，且**没有可替代的明确正确事实**。
@@ -61,11 +62,11 @@
 
 1. **操作矩阵约束**：
    - `decision_status = "unresolved"`：`action = null`，`subtype = null`，`target_memory_id = null`，`proposed_patch = null`，`suggested_related_memory_ids = []`。
-   - `action = "ADD"`：`target_memory_id = null`，`subtype = null`，`proposed_patch = null`，`evidence_refs` 非空（程序直接基于合法候选记忆构建新记忆）。
-   - `action = "SKIP"`：`subtype = null`，`proposed_patch = null`；重复匹配时 `target_memory_id` 填目标 ID，纯低价值时为 `null`。
-   - `action = "UPDATE"`：`target_memory_id`、`subtype`（五选一）、`proposed_patch` 必填，`evidence_refs` 非空。
+   - `action = "ADD"`：`target_memory_id = null`，`subtype = null`，`proposed_patch = null`，`evidence_refs` 非空且仅限新候选来源（程序直接基于合法候选记忆构建新记忆）。
+   - `action = "SKIP"`：`subtype = null`，`proposed_patch = null`，`suggested_related_memory_ids = []`；重复匹配时 `target_memory_id` 填目标 ID，纯低价值时为 `null`。
+   - `action = "UPDATE"`：`target_memory_id`、`subtype`（五选一）、`proposed_patch` 必填，`evidence_refs` 非空；`corroborate` 必须包含至少一条目标旧记忆尚未收录的新来源。
    - `action = "FLAG_DISPUTE"`：`target_memory_id`、`proposed_patch` 必填，`subtype = null`，`evidence_refs` 非空且须包含冲突双方来源。
-   - `action = "INVALIDATE"`：`target_memory_id` 必填，`subtype = null`，`proposed_patch = null`，`evidence_refs` 非空。
+   - `action = "INVALIDATE"`：`target_memory_id` 必填，`subtype = null`，`proposed_patch = null`，`suggested_related_memory_ids = []`，`evidence_refs` 非空。
 
 2. **`proposed_patch` 与 `[Sn]` 来源索引约束**：
    - `body_markdown` 必须是**融合后的完整正文**（不是增量片段），**禁止以 `---` 开头**（不含 YAML Frontmatter）。
@@ -74,12 +75,12 @@
    - `time_info`：
      - 日期字段保留来源原始精度（`YYYY`、`YYYY-MM` 或 `YYYY-MM-DD`，必须为真实公历日期，禁止自然语言或猜测精度）；
      - `report_periods` 使用标准编码（`YYYY`、`YYYYH1`、`YYYYH2`、`YYYYQ1`–`YYYYQ4`），保留历史报告期并去重升序；
-     - 仅填写所属记忆类别适用的时间字段（`company_profile`：`effective_from`/`effective_to`；`major_event`：`event_time`；`tracking_issue`：`status_as_of`；`review_record`：`work_time`），不适用字段一律填 `null`。
+     - 仅填写所属记忆类别适用的时间字段（`company_profile`：`effective_from`/`effective_to`；`major_event`：`event_time`；`tracking_issue`：`status_as_of`；`review_record`：`work_time`），不适用字段一律填 `null`；`UPDATE / correct` 提供非空 `time_info` 时，显式 `null` 或 `[]` 表示清除旧误记时间值。
    - 状态建议字段（`tracking_status_proposal` / `risk_status_proposal` / `verification_status_proposal`）：无依据或无需变更时填 `null`；`UPDATE / status_change` 时至少提供 `tracking_status_proposal` 或 `risk_status_proposal` 之一；非 `risk` 类型严禁填写 `risk_status_proposal`。
 
 3. **白名单与反幻觉**：
    - `target_memory_id` 与 `suggested_related_memory_ids` 只能从输入的候选旧记忆 ID 清单中选择，严禁编造；`suggested_related_memory_ids` 不得包含 `target_memory_id` 自身，仅推荐具有明确业务联系的记忆，无关联时输出 `[]`。
-   - `evidence_refs` 每一项必须严格采用以下格式之一，且只能来自输入来源清单：
+   - `evidence_refs` 每一项必须严格采用以下格式之一，且**严禁跨记忆混用来源**：`ADD` / 纯低价值 `SKIP` 只能从新候选的 `source_refs` 选择；`UPDATE` / `FLAG_DISPUTE` / `INVALIDATE` / 重复 `SKIP` 只能从新候选与所选目标旧记忆各自的 `source_refs` 中选择，不得引用其他无关候选旧记忆的来源：
      - `{"source_type": "document_chunk", "document_id": "...", "chunk_id": "..."}`
      - `{"source_type": "context_message", "context_id": "...", "message_id": "..."}`
    - `reason` 写简洁、可审计的业务判断理由，不输出内部推理步骤。

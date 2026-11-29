@@ -14,7 +14,6 @@ import {
 import type { RetrievalResult } from '../domain/operations.js';
 import {
   businessTimeBounds,
-  businessTimeSchema,
   type SourceRef,
 } from '../domain/primitives.js';
 import {
@@ -24,6 +23,7 @@ import {
   type RetrievalCompletenessAssessment,
 } from './prompt-builder.js';
 import {
+  parseStrictWorkTimeDate,
   rawUpdateDecisionSchema,
   type RawUpdateDecision,
   type RawUpdateSourceRef,
@@ -79,14 +79,8 @@ export function sortReportPeriods(periods: readonly string[]): string[] {
 
 function normalizeWorkTimeStrict(raw: string | null): string | null {
   if (raw === null) return null;
-  const trimmed = raw.trim();
-  if (businessTimeSchema.safeParse(trimmed).success) return trimmed;
-  const isoMatch = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(
-    trimmed,
-  );
-  if (isoMatch?.[1] && businessTimeSchema.safeParse(isoMatch[1]).success) {
-    return isoMatch[1];
-  }
+  const parsed = parseStrictWorkTimeDate(raw);
+  if (parsed !== null) return parsed;
   throw new UpdateValidationError(
     'schema',
     'Invalid work_time precision; expected YYYY, YYYY-MM, YYYY-MM-DD, or valid ISO 8601 datetime',
@@ -113,29 +107,16 @@ function parseJsonStrict(rawText: string): unknown {
   }
 }
 
-function buildSourceWhitelist(
-  candidate: CandidateMemory,
-  retrieval: RetrievalResult,
-): Set<string> {
+function buildScopedSourceWhitelist(refs: readonly SourceRef[]): Set<string> {
   const allowed = new Set<string>();
-  for (const ref of candidate.source_refs) allowed.add(sourceRefKey(ref));
-  if (retrieval.status === 'OK' || retrieval.status === 'NO_MATCH') {
-    const data = retrieval.data;
-    if (data) {
-      for (const hit of data.hits) {
-        for (const ref of hit.metadata.source_refs) allowed.add(sourceRefKey(ref));
-      }
-      for (const ev of data.evidence) {
-        allowed.add(sourceRefKey(ev.ref));
-      }
-    }
-  }
+  for (const ref of refs) allowed.add(sourceRefKey(ref));
   return allowed;
 }
 
 function validateEvidenceRefs(
   rawRefs: readonly RawUpdateSourceRef[],
   whitelist: ReadonlySet<string>,
+  scopeDescription: string,
 ): SourceRef[] {
   const mapped: SourceRef[] = [];
   const seen = new Set<string>();
@@ -145,8 +126,8 @@ function validateEvidenceRefs(
     if (!whitelist.has(key)) {
       throw new UpdateValidationError(
         'evidence',
-        'Decision referenced a source_ref outside the authorized whitelist',
-        'evidence_refs contained an ID not listed in the authorized source manifest; only choose IDs from the manifest.',
+        `Decision referenced a source_ref outside the allowed scope (${scopeDescription})`,
+        `evidence_refs contained a source_ref outside ${scopeDescription}; do not cite sources from unrelated memories or fabricate IDs.`,
       );
     }
     if (!seen.has(key)) {
@@ -240,7 +221,9 @@ export function adaptRawUpdateDecision(params: {
   if (raw.decision_status === 'unresolved') {
     return {
       kind: 'unresolved',
-      reason: sanitizeInlineMetadata(raw.reason, 400),
+      reason:
+        sanitizeInlineMetadata(raw.reason, 400) ||
+        'Model returned unresolved without a readable reason',
     };
   }
 
@@ -253,9 +236,6 @@ export function adaptRawUpdateDecision(params: {
     hitsById.set(hit.metadata.memory_id, hit);
   }
 
-  const sourceWhitelist = buildSourceWhitelist(candidate, retrieval);
-  const mappedEvidenceRefs = validateEvidenceRefs(raw.evidence_refs, sourceWhitelist);
-
   if (raw.action === 'ADD') {
     // 检索降级或候选池截断时，确定性拦截 ADD，转入 unresolved 保护，防止重复建卡
     if (completeness.retrievalStatus === 'degraded' || completeness.candidatePoolTruncated) {
@@ -265,6 +245,13 @@ export function adaptRawUpdateDecision(params: {
         reason: `Retrieval coverage is degraded/truncated (${reasons}); refusing blind ADD`,
       };
     }
+
+    // ADD 仅允许使用新候选自身的 source_refs，禁止混入无关旧记忆的来源
+    const mappedEvidenceRefs = validateEvidenceRefs(
+      raw.evidence_refs,
+      buildScopedSourceWhitelist(candidate.source_refs),
+      'candidate.source_refs',
+    );
 
     const validatedRelated = validateRelatedMemoryIds(
       raw.suggested_related_memory_ids,
@@ -322,6 +309,11 @@ export function adaptRawUpdateDecision(params: {
 
   if (raw.action === 'SKIP') {
     if (raw.target_memory_id === null) {
+      const mappedEvidenceRefs = validateEvidenceRefs(
+        raw.evidence_refs,
+        buildScopedSourceWhitelist(candidate.source_refs),
+        'candidate.source_refs',
+      );
       const proposal = finalizeProposal({
         action: 'SKIP',
         subtype: 'low_value',
@@ -334,6 +326,11 @@ export function adaptRawUpdateDecision(params: {
     }
 
     const targetHit = requireActiveTargetHit(raw.target_memory_id, hitsById, companyId);
+    const mappedEvidenceRefs = validateEvidenceRefs(
+      raw.evidence_refs,
+      buildScopedSourceWhitelist([...targetHit.metadata.source_refs, ...candidate.source_refs]),
+      'the selected target memory and candidate source_refs',
+    );
     const proposal = finalizeProposal({
       action: 'SKIP',
       subtype: 'duplicate',
@@ -347,6 +344,11 @@ export function adaptRawUpdateDecision(params: {
 
   if (raw.action === 'INVALIDATE') {
     const targetHit = requireActiveTargetHit(raw.target_memory_id!, hitsById, companyId);
+    const mappedEvidenceRefs = validateEvidenceRefs(
+      raw.evidence_refs,
+      buildScopedSourceWhitelist([...targetHit.metadata.source_refs, ...candidate.source_refs]),
+      'the selected target memory and candidate source_refs',
+    );
     const proposal = finalizeProposal({
       action: 'INVALIDATE',
       subtype: 'invalid',
@@ -386,6 +388,33 @@ export function adaptRawUpdateDecision(params: {
         'Cannot UPDATE a target memory with a different topic_key. Select a same-topic memory or use ADD with suggested_related_memory_ids.',
       );
     }
+  } else {
+    // FLAG_DISPUTE 边界校验：始终禁止 regulatory_issue <-> risk 跨类型误匹配；
+    // 除 review_record（核查/人工反馈记录）显式允许对既有事实/事件/跟踪记忆发起争议外，其余类别须保持同类别、同类型、同主题
+    if (
+      candidate.memory_category === 'tracking_issue' &&
+      targetMeta.memory_category === 'tracking_issue' &&
+      candidate.memory_type !== targetMeta.memory_type
+    ) {
+      throw new UpdateValidationError(
+        'rule',
+        `Cross-type FLAG_DISPUTE rejected (${candidate.memory_type} -> ${targetMeta.memory_type})`,
+        'Cannot FLAG_DISPUTE across regulatory_issue and risk. Keep the existing memory and ADD the distinct object with suggested_related_memory_ids.',
+      );
+    }
+    if (candidate.memory_category !== 'review_record') {
+      if (
+        candidate.memory_category !== targetMeta.memory_category ||
+        candidate.memory_type !== targetMeta.memory_type ||
+        candidate.topic_key !== targetMeta.topic_key
+      ) {
+        throw new UpdateValidationError(
+          'rule',
+          `Cross-category/topic FLAG_DISPUTE rejected (${candidate.memory_category}/${candidate.topic_key} -> ${targetMeta.memory_category}/${targetMeta.topic_key})`,
+          'FLAG_DISPUTE requires matching memory_category, memory_type, and topic_key (unless the candidate is a review_record). Choose a matching memory, ADD, or unresolved.',
+        );
+      }
+    }
   }
 
   const validatedRelated = validateRelatedMemoryIds(
@@ -398,46 +427,82 @@ export function adaptRawUpdateDecision(params: {
     ...new Set([...targetMeta.related_memory_ids, ...validatedRelated]),
   ].filter((id) => id !== targetMeta.memory_id);
 
-  // 严格前缀保序合并：先保留 targetMeta.source_refs 原顺序，再追加 candidate.source_refs（与 prompt-builder 预编号完全一致），最后追加任何额外的合法 evidence_refs
-  const baseMergedRefs = mergeSourceRefsPreservingPrefix(
+  // 严格前缀保序合并，与 prompt-builder 预编号的 [S1]..[Sm] 100% 一致；
+  // evidence_refs 严格限定在此集合内，杜绝无关 hit 来源污染或产生幽灵 [Sn] 槽位
+  const finalSourceRefs = mergeSourceRefsPreservingPrefix(
     targetMeta.source_refs,
     candidate.source_refs,
   );
-  const finalSourceRefs = mergeSourceRefsPreservingPrefix(baseMergedRefs, mappedEvidenceRefs);
+  const mappedEvidenceRefs = validateEvidenceRefs(
+    raw.evidence_refs,
+    buildScopedSourceWhitelist(finalSourceRefs),
+    'the selected target memory and candidate source_refs',
+  );
 
   // 按目标记忆所属类别严格过滤时间字段（非适用字段不写入 proposed_memory）
+  // 区分 time_info === null（保留旧记忆时间）与 time_info !== null（显式更新/纠错）
   const category = targetMeta.memory_category;
   const timeInfo = patch.time_info;
+  const isCorrect = raw.action === 'UPDATE' && raw.subtype === 'correct';
+
   let reportPeriods: string[] | undefined;
-  if (timeInfo && timeInfo.report_periods.length > 0) {
-    if (raw.action === 'UPDATE' && raw.subtype === 'correct') {
-      reportPeriods = sortReportPeriods(timeInfo.report_periods);
-    } else {
-      reportPeriods = sortReportPeriods([
-        ...(targetMeta.report_periods ?? []),
-        ...timeInfo.report_periods,
-      ]);
-    }
-  } else if (targetMeta.report_periods && targetMeta.report_periods.length > 0) {
-    reportPeriods = sortReportPeriods(targetMeta.report_periods);
+  if (timeInfo === null) {
+    reportPeriods =
+      targetMeta.report_periods && targetMeta.report_periods.length > 0
+        ? sortReportPeriods(targetMeta.report_periods)
+        : undefined;
+  } else if (isCorrect) {
+    reportPeriods =
+      timeInfo.report_periods.length > 0 ? sortReportPeriods(timeInfo.report_periods) : undefined;
+  } else {
+    const combined = [...(targetMeta.report_periods ?? []), ...timeInfo.report_periods];
+    reportPeriods = combined.length > 0 ? sortReportPeriods(combined) : undefined;
   }
 
   const eventTime =
-    category === 'major_event'
-      ? (timeInfo?.event_time ?? targetMeta.event_time ?? null)
-      : null;
+    category !== 'major_event'
+      ? null
+      : timeInfo === null
+        ? (targetMeta.event_time ?? null)
+        : isCorrect
+          ? timeInfo.event_time
+          : (timeInfo.event_time ?? targetMeta.event_time ?? null);
+
   const workTime =
-    category === 'review_record'
-      ? (normalizeWorkTimeStrict(timeInfo?.work_time ?? null) ?? targetMeta.work_time ?? null)
-      : null;
-  const effectiveFrom =
-    category === 'company_profile'
-      ? (timeInfo?.effective_from ?? targetMeta.effective_from ?? null)
-      : null;
-  const effectiveTo =
-    category === 'company_profile'
-      ? (timeInfo?.effective_to ?? targetMeta.effective_to ?? null)
-      : null;
+    category !== 'review_record'
+      ? null
+      : timeInfo === null
+        ? (targetMeta.work_time ?? null)
+        : isCorrect
+          ? normalizeWorkTimeStrict(timeInfo.work_time)
+          : (normalizeWorkTimeStrict(timeInfo.work_time) ?? targetMeta.work_time ?? null);
+
+  let effectiveFrom: string | null = null;
+  let effectiveTo: string | null = null;
+  if (category === 'company_profile') {
+    if (timeInfo === null) {
+      effectiveFrom = targetMeta.effective_from ?? null;
+      effectiveTo = targetMeta.effective_to ?? null;
+    } else if (isCorrect) {
+      effectiveFrom = timeInfo.effective_from;
+      effectiveTo = timeInfo.effective_to;
+    } else {
+      effectiveFrom = timeInfo.effective_from ?? targetMeta.effective_from ?? null;
+      if (timeInfo.effective_to !== null) {
+        effectiveTo = timeInfo.effective_to;
+      } else {
+        const fromUpdated =
+          timeInfo.effective_from !== null &&
+          timeInfo.effective_from !== (targetMeta.effective_from ?? null);
+        const wouldReverse =
+          effectiveFrom !== null &&
+          targetMeta.effective_to != null &&
+          businessTimeBounds(effectiveFrom).start >=
+            businessTimeBounds(targetMeta.effective_to).end;
+        effectiveTo = fromUpdated || wouldReverse ? null : (targetMeta.effective_to ?? null);
+      }
+    }
+  }
 
   const proposedMemory = {
     memory_category: targetMeta.memory_category,
@@ -478,12 +543,11 @@ export function adaptRawUpdateDecision(params: {
       );
     }
 
-    // 争议提案必须同时保留旧来源与本次冲突新来源，且全部包含在 proposed_memory.source_refs 中
+    // 争议提案必须同时保留旧来源与本次冲突新来源，且全部包含在 finalSourceRefs 中
     const disputeEvidenceRefs = mergeSourceRefsPreservingPrefix(
       targetMeta.source_refs,
       mergeSourceRefsPreservingPrefix(mappedEvidenceRefs, candidate.source_refs),
     );
-    const disputeSourceRefs = mergeSourceRefsPreservingPrefix(finalSourceRefs, disputeEvidenceRefs);
 
     const proposal = finalizeProposal({
       action: 'FLAG_DISPUTE',
@@ -492,16 +556,24 @@ export function adaptRawUpdateDecision(params: {
       expected_version: targetMeta.version,
       change_reason: raw.reason,
       evidence_refs: disputeEvidenceRefs,
-      proposed_memory: {
-        ...proposedMemory,
-        source_refs: disputeSourceRefs,
-      },
+      proposed_memory: proposedMemory,
     });
     return { kind: 'proposal', proposal };
   }
 
   // action === 'UPDATE'
   const subtype = raw.subtype!;
+  if (subtype === 'corroborate') {
+    const priorKeys = new Set(targetMeta.source_refs.map(sourceRefKey));
+    const hasNewSource = mappedEvidenceRefs.some((ref) => !priorKeys.has(sourceRefKey(ref)));
+    if (!hasNewSource) {
+      throw new UpdateValidationError(
+        'rule',
+        'UPDATE/corroborate requires at least one new source_ref not already in the target memory',
+        'UPDATE/corroborate must introduce at least one independent source_ref not already recorded in the target memory; use SKIP for repeated excerpts from the same source.',
+      );
+    }
+  }
   const trackingProposal = patch.tracking_status_proposal;
   const riskProposal = patch.risk_status_proposal;
   const verificationProposal = patch.verification_status_proposal;

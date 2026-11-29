@@ -23,6 +23,7 @@ export {
   type SourceEvidence,
 } from './prompt-builder.js';
 export {
+  parseStrictWorkTimeDate,
   rawProposedPatchSchema,
   rawUpdateActionSchema,
   rawUpdateDecisionSchema,

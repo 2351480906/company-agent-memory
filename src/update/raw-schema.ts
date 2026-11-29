@@ -15,20 +15,34 @@ import { riskStatusSchema, trackingStatusSchema } from '../domain/taxonomy.js';
 const nonEmptyString = z.string().trim().min(1);
 const nullableDatePrecision = businessTimeSchema.nullable();
 
+const ISO_DATETIME_REGEX =
+  /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+
 /**
- * work_time 仅接受合法业务日期精度（YYYY / YYYY-MM / YYYY-MM-DD）或严格 ISO 8601 日期时间，
- * 拒绝自然语言与非法公历日期，避免静默截断精度。
+ * work_time 仅接受合法业务日期精度（YYYY / YYYY-MM / YYYY-MM-DD）或严格 ISO 8601 日期时间（含合法时分秒与时区范围），
+ * 拒绝自然语言与非法公历/时钟时间，避免静默截断精度。
  */
+export function parseStrictWorkTimeDate(value: string): string | null {
+  const trimmed = value.trim();
+  if (businessTimeSchema.safeParse(trimmed).success) return trimmed;
+  const isoMatch = ISO_DATETIME_REGEX.exec(trimmed);
+  if (
+    isoMatch?.[1] !== undefined &&
+    businessTimeSchema.safeParse(isoMatch[1]).success &&
+    Number.isFinite(Date.parse(trimmed))
+  ) {
+    return isoMatch[1];
+  }
+  return null;
+}
+
 export const strictWorkTimeSchema = z
   .string()
   .trim()
-  .refine((value) => {
-    if (businessTimeSchema.safeParse(value).success) return true;
-    const isoMatch = /^(\d{4}-\d{2}-\d{2})T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(
-      value,
-    );
-    return isoMatch?.[1] !== undefined && businessTimeSchema.safeParse(isoMatch[1]).success;
-  }, 'work_time must be YYYY, YYYY-MM, YYYY-MM-DD, or a valid ISO 8601 datetime');
+  .refine(
+    (value) => parseStrictWorkTimeDate(value) !== null,
+    'work_time must be YYYY, YYYY-MM, YYYY-MM-DD, or a valid ISO 8601 datetime',
+  );
 
 export const rawUpdateSourceRefSchema = z.discriminatedUnion('source_type', [
   z
@@ -177,6 +191,9 @@ export const rawUpdateDecisionSchema = z
         if (value.proposed_patch !== null) {
           fail(['proposed_patch'], 'SKIP must have proposed_patch = null');
         }
+        if (value.suggested_related_memory_ids.length > 0) {
+          fail(['suggested_related_memory_ids'], 'SKIP must have empty suggested_related_memory_ids');
+        }
         break;
       case 'UPDATE':
         if (value.target_memory_id === null) {
@@ -215,6 +232,12 @@ export const rawUpdateDecisionSchema = z
         }
         if (value.proposed_patch !== null) {
           fail(['proposed_patch'], 'INVALIDATE must have proposed_patch = null');
+        }
+        if (value.suggested_related_memory_ids.length > 0) {
+          fail(
+            ['suggested_related_memory_ids'],
+            'INVALIDATE must have empty suggested_related_memory_ids',
+          );
         }
         if (value.evidence_refs.length === 0) {
           fail(['evidence_refs'], 'INVALIDATE requires at least one evidence_ref');

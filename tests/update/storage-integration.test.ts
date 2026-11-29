@@ -357,7 +357,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
     });
     expect(refineRes.status).toBe('OK');
     if (refineRes.status !== 'OK') throw new Error('refine failed');
-    await store.commitMemory({
+    const commit3 = await store.commitMemory({
       request_id: 'req_c_3',
       operation_id: 'op_mem_3',
       subject: { type: 'company', id: COMPANY_ID },
@@ -365,6 +365,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       proposal: refineRes.data.proposal,
       retrieval_status: 'OK',
     });
+    expect(['OK', 'PARTIAL']).toContain(commit3.status);
     snap = await getCurrentSnapshot(store, memoryId);
     expect(snap.version).toBe(3);
 
@@ -404,7 +405,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
     });
     expect(evolveRes.status).toBe('OK');
     if (evolveRes.status !== 'OK') throw new Error('evolve failed');
-    await store.commitMemory({
+    const commit4 = await store.commitMemory({
       request_id: 'req_c_4',
       operation_id: 'op_mem_4',
       subject: { type: 'company', id: COMPANY_ID },
@@ -412,6 +413,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       proposal: evolveRes.data.proposal,
       retrieval_status: 'OK',
     });
+    expect(['OK', 'PARTIAL']).toContain(commit4.status);
     snap = await getCurrentSnapshot(store, memoryId);
     expect(snap.version).toBe(4);
     expect(snap.metadata.report_periods).toEqual(['2024', '2025']);
@@ -453,7 +455,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
     });
     expect(correctRes.status).toBe('OK');
     if (correctRes.status !== 'OK') throw new Error('correct failed');
-    await store.commitMemory({
+    const commit5 = await store.commitMemory({
       request_id: 'req_c_5',
       operation_id: 'op_mem_5',
       subject: { type: 'company', id: COMPANY_ID },
@@ -461,6 +463,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       proposal: correctRes.data.proposal,
       retrieval_status: 'OK',
     });
+    expect(['OK', 'PARTIAL']).toContain(commit5.status);
     snap = await getCurrentSnapshot(store, memoryId);
     expect(snap.version).toBe(5);
 
@@ -494,7 +497,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
     });
     expect(disputeRes.status).toBe('OK');
     if (disputeRes.status !== 'OK') throw new Error('dispute failed');
-    await store.commitMemory({
+    const commit6 = await store.commitMemory({
       request_id: 'req_c_6',
       operation_id: 'op_mem_6',
       subject: { type: 'company', id: COMPANY_ID },
@@ -502,6 +505,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       proposal: disputeRes.data.proposal,
       retrieval_status: 'OK',
     });
+    expect(['OK', 'PARTIAL']).toContain(commit6.status);
     snap = await getCurrentSnapshot(store, memoryId);
     expect(snap.version).toBe(6);
     expect(snap.metadata.verification_status).toBe('disputed');
@@ -530,7 +534,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
     });
     expect(invRes.status).toBe('OK');
     if (invRes.status !== 'OK') throw new Error('invalidate failed');
-    await store.commitMemory({
+    const commit7 = await store.commitMemory({
       request_id: 'req_c_7',
       operation_id: 'op_mem_7',
       subject: { type: 'company', id: COMPANY_ID },
@@ -538,6 +542,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       proposal: invRes.data.proposal,
       retrieval_status: 'OK',
     });
+    expect(['OK', 'PARTIAL']).toContain(commit7.status);
     snap = await getCurrentSnapshot(store, memoryId);
     expect(snap.version).toBe(7);
     expect(snap.metadata.lifecycle_status).toBe('invalidated');
@@ -652,7 +657,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       retrieval: okRetrieval([snapshotToHit(trkSnap)]),
     });
     if (r2.status !== 'OK') throw new Error(`trk status_change failed: ${JSON.stringify(r2)}`);
-    await store.commitMemory({
+    const c2 = await store.commitMemory({
       request_id: 'req_tc_2',
       operation_id: 'op_trk_mem_2',
       subject: { type: 'company', id: COMPANY_ID },
@@ -660,6 +665,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       proposal: r2.data.proposal,
       retrieval_status: 'OK',
     });
+    expect(['OK', 'PARTIAL']).toContain(c2.status);
     trkSnap = await getCurrentSnapshot(store, trackingId);
     expect(trkSnap.version).toBe(2);
     expect(trkSnap.metadata.tracking_status).toBe('completed');
@@ -769,7 +775,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       retrieval: okRetrieval([snapshotToHit(riskSnap)]),
     });
     if (r4.status !== 'OK') throw new Error(`risk status_change failed: ${JSON.stringify(r4)}`);
-    await store.commitMemory({
+    const c4 = await store.commitMemory({
       request_id: 'req_tc_4',
       operation_id: 'op_risk_mem_2',
       subject: { type: 'company', id: COMPANY_ID },
@@ -777,6 +783,7 @@ describe('DefaultMemoryUpdate -> real SourceStorage.commitMemory end-to-end inte
       proposal: r4.data.proposal,
       retrieval_status: 'OK',
     });
+    expect(['OK', 'PARTIAL']).toContain(c4.status);
     riskSnap = await getCurrentSnapshot(store, riskId);
     expect(riskSnap.version).toBe(2);
     expect(riskSnap.metadata.risk_status).toBe('resolved');
