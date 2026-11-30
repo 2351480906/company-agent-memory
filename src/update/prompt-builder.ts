@@ -90,6 +90,7 @@ export interface RetrievalCompletenessAssessment {
   retrievalStatus: 'complete' | 'degraded';
   candidatePoolTruncated: boolean;
   candidateCount: number;
+  candidateCountContradiction: boolean;
   degradationReasons: string[];
 }
 
@@ -114,6 +115,7 @@ export function assessRetrievalCompleteness(
       retrievalStatus: 'degraded',
       candidatePoolTruncated: false,
       candidateCount: 0,
+      candidateCountContradiction: false,
       degradationReasons: [`Unexpected retrieval status: ${retrieval.status}`],
     };
   }
@@ -124,16 +126,19 @@ export function assessRetrievalCompleteness(
       retrievalStatus: 'degraded',
       candidatePoolTruncated: false,
       candidateCount: 0,
+      candidateCountContradiction: false,
       degradationReasons: ['Retrieval NO_MATCH envelope is missing diagnostics data'],
     };
   }
 
   const degradationReasons: string[] = [];
   let candidatePoolTruncated = false;
+  let candidateCountContradiction = false;
 
   if (data.diagnostics.fallback_steps.includes(HISTORICAL_METADATA_COMPARISON)) {
     const ids = data.hits.map(hit => hit.metadata.memory_id);
     if (data.diagnostics.candidate_count !== ids.length || new Set(ids).size !== ids.length) {
+      candidateCountContradiction = true;
       degradationReasons.push('Full comparison candidate_count does not match unique hits');
     }
   }
@@ -164,6 +169,7 @@ export function assessRetrievalCompleteness(
     retrievalStatus,
     candidatePoolTruncated,
     candidateCount: data.diagnostics.candidate_count,
+    candidateCountContradiction,
     degradationReasons,
   };
 }

@@ -109,6 +109,20 @@ function makeNoMatchRetrieval(warnings: string[] = []): RetrievalResult {
 }
 
 describe('Update comparison completeness diagnostics', () => {
+  it.each(['UPDATE', 'FLAG_DISPUTE', 'SKIP', 'INVALIDATE'])('rejects contradictory full-scope count before model can propose %s', async () => {
+    let calls = 0;
+    const retrieval = makeOkRetrieval([makeHit()]);
+    if (retrieval.status !== 'OK') throw new Error('Expected OK fixture');
+    retrieval.data.diagnostics.fallback_steps.push('historical_metadata_comparison');
+    retrieval.data.diagnostics.candidate_count = 2;
+    const result = await new DefaultMemoryUpdate({ chatProvider: controlledProvider(['{}'], () => { calls++; }) }).proposeUpdate({
+      request_id: 'req_count_conflict', subject: { type: 'company', id: COMPANY_A }, auth: authReadOnlyA,
+      candidate: makeCandidate(), retrieval,
+    });
+    expect(calls).toBe(0);
+    expect(result.status).toBe('ERROR');
+    expect('data' in result).toBe(false);
+  });
   it('accepts full historical metadata comparison while retaining the vector limitation', () => {
     const retrieval = makeOkRetrieval([makeHit()]);
     if (retrieval.status !== 'OK') throw new Error('Expected OK fixture');

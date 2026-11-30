@@ -204,6 +204,10 @@ function isExactIndependentDuplicate(a: CandidateMemory, b: CandidateMemory): bo
     return false;
   }
 
+  if (a.source_refs.length !== b.source_refs.length || a.source_refs.some((ref, index) => sourceRefKey(ref) !== sourceRefKey(b.source_refs[index]!))) {
+    return false;
+  }
+
   if (normalizeTextForCompare(a.title) !== normalizeTextForCompare(b.title)) {
     return false;
   }

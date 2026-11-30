@@ -22,14 +22,14 @@ const storedMessage = c.appendContextInputSchema.shape.messages.element.extend({
 const contextFile = z.object({ context_id: c.idSchema, company_id: c.idSchema, session_id: c.idSchema, source_type: c.appendContextInputSchema.shape.source_type, messages: z.array(storedMessage) }).strict();
 type ContextFile = z.infer<typeof contextFile>;
 const contextTrustInput = c.resolveSourcesInputSchema;
-const contextTrustResult = c.resultSchema(z.object({ records: z.array(z.object({
+export const contextTrustResultSchema = c.resultSchema(z.object({ records: z.array(z.object({
   ref: c.sourceRefSchema,
   evidence: c.sourceEvidenceSchema,
   role: storedMessage.shape.role,
   source_type: contextFile.shape.source_type,
   independent_refs: z.array(c.sourceRefSchema),
 }).strict()) }).strict());
-export type ContextTrustResult = z.infer<typeof contextTrustResult>;
+export type ContextTrustResult = z.infer<typeof contextTrustResultSchema>;
 type FailureStatus = 'ERROR' | 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'NO_MATCH';
 class SourceError extends Error {
   constructor(readonly status: FailureStatus, readonly code: z.infer<typeof c.errorCodeSchema>, message: string) { super(message); }
@@ -432,7 +432,7 @@ export class SourceStorage implements MemoryStorage {
 
   /** Internal, authorized Context trust lookup; all recursion stays inside one read gate. */
   resolveContextTrust(input: c.ResolveSourcesInput): Promise<ContextTrustResult> {
-    return this.invoke(input, contextTrustInput, contextTrustResult, 'read', async value => {
+    return this.invoke(input, contextTrustInput, contextTrustResultSchema, 'read', async value => {
       const company = value.subject.id;
       let visitedCount = 0;
       const walk = async (ref: c.SourceRef, active: Set<string>, depth: number): Promise<c.SourceRef[]> => {

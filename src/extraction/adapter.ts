@@ -163,7 +163,7 @@ function hasUnsupportedContextSource(
   return refs.some((ref) => {
     if (ref.type !== 'context_message') return false;
     const trust = contextTrustByRefKey?.get(sourceRefKey(ref));
-    return !trust || trust.role !== 'user' || trust.source_type === 'synthetic_conversation';
+    return !trust || trust.role !== 'user' || (trust.source_type !== 'real_conversation' && trust.source_type !== 'research_record');
   });
 }
 

@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { parse, stringify } from 'yaml';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DefaultMemoryExtraction } from '../../src/extraction/index.js';
 import type { ChatCompletionProvider } from '../../src/providers/llm-chat.js';
 import { openStorageDatabase } from '../../src/storage/database.js';
@@ -10,6 +12,7 @@ import { temporaryDirectory } from '../storage/temp-dir.js';
 const stores: SourceStorage[] = [];
 afterEach(() => {
   for (const store of stores.splice(0)) store.close();
+  vi.useRealTimers();
 });
 
 const authA = {
@@ -39,6 +42,81 @@ async function createRealStorage() {
 }
 
 describe('MemoryExtraction + real SourceStorage integration', () => {
+  it('enforces real recursive availability, company isolation, missing backing and depth limits', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
+    const { store, db, root } = await createRealStorage();
+    const append = async (id: string, role: 'user' | 'assistant', sourceRefs: Array<{ type: 'context_message'; context_id: string; message_id: string }>) => {
+      const result = await store.appendContext({ request_id: `req_${id}`, operation_id: `op_${id}`, subject: { type: 'company', id: 'cmp_001' }, auth: authA, session_id: `sess_${id}`, source_type: 'research_record', messages: [{ message_id: `msg_${id}`, role, body: `【synthetic】${id}`, source_refs: sourceRefs, occurred_at: new Date().toISOString() }] });
+      if (result.status !== 'OK') throw new Error(JSON.stringify(result));
+      return { type: 'context_message' as const, context_id: result.data.context_id, message_id: `msg_${id}` };
+    };
+    const human = await append('human', 'user', []);
+    vi.setSystemTime(new Date('2026-02-01T00:00:00.000Z'));
+    const assistant = await append('assistant', 'assistant', [human]);
+    const request = { request_id: 'req_trust', subject: { type: 'company' as const, id: 'cmp_001' }, auth: authA, source_refs: [assistant], as_of: null };
+    expect(await store.resolveContextTrust(request)).toMatchObject({ status: 'OK', data: { records: [{ independent_refs: [human] }] } });
+    expect(await store.resolveContextTrust({ ...request, as_of: '2026-01-15T00:00:00.000Z' })).toMatchObject({ status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE' } });
+    expect(await store.resolveContextTrust({ ...request, subject: { type: 'company', id: 'cmp_002' }, auth: authB })).toMatchObject({ status: 'FORBIDDEN' });
+    const row = db.prepare('SELECT file_path FROM contexts WHERE context_id=?').get(human.context_id);
+    if (typeof row?.file_path !== 'string') throw new Error('Missing context path');
+    await unlink(join(root, row.file_path));
+    expect(await store.resolveContextTrust(request)).toMatchObject({ status: 'ERROR' });
+
+    const bottom = await append('bottom', 'user', []);
+    let prior = bottom;
+    for (let index = 0; index < 9; index++) prior = await append(`deep_${index}`, 'assistant', [prior]);
+    expect(await store.resolveContextTrust({ ...request, source_refs: [prior] })).toMatchObject({ status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE' } });
+  });
+
+  it('rejects a cyclic Context backing graph inside the real Storage read gate', async () => {
+    const { store, db, root } = await createRealStorage();
+    const make = async (id: string, refs: Array<{ type: 'context_message'; context_id: string; message_id: string }>) => {
+      const result = await store.appendContext({ request_id: `req_${id}`, operation_id: `op_${id}`, subject: { type: 'company', id: 'cmp_001' }, auth: authA, session_id: `sess_${id}`, source_type: 'real_conversation', messages: [{ message_id: `msg_${id}`, role: 'assistant', body: '【synthetic】循环资料', source_refs: refs, occurred_at: new Date().toISOString() }] });
+      if (result.status !== 'OK') throw new Error(JSON.stringify(result));
+      return { type: 'context_message' as const, context_id: result.data.context_id, message_id: `msg_${id}` };
+    };
+    const first = await make('cycle_first', []);
+    const second = await make('cycle_second', [first]);
+    const row = db.prepare('SELECT file_path FROM contexts WHERE context_id=?').get(first.context_id);
+    if (typeof row?.file_path !== 'string') throw new Error('Missing context path');
+    const file = join(root, row.file_path);
+    const parsed = parse((await readFile(file, 'utf8')).replace(/^---\n/, '').replace(/---\n$/, '')) as { messages: Array<{ source_refs: unknown[] }> };
+    parsed.messages[0]!.source_refs = [second];
+    const changed = `---\n${stringify(parsed, { schema: 'core', aliasDuplicateObjects: false, lineWidth: 0 })}---\n`;
+    await writeFile(file, changed);
+    db.prepare('UPDATE contexts SET content_hash=? WHERE context_id=?').run(createHash('sha256').update(changed).digest('hex'), first.context_id);
+    expect(await store.resolveContextTrust({ request_id: 'req_cycle', subject: { type: 'company', id: 'cmp_001' }, auth: authA, source_refs: [second], as_of: null })).toMatchObject({ status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE' } });
+  });
+  it.each(['wrong-ref', 'wrong-company', 'wrong-request', 'duplicate', 'malformed', 'throw', 'forbidden'] as const)('fails closed before Prompt when backing adapter returns %s', async fault => {
+    const { store } = await createRealStorage();
+    const bytes = Buffer.from('【synthetic】主营精密铸件。');
+    const doc = await store.ingestDocument({ request_id: 'req_back_doc', operation_id: 'op_back_doc', subject: { type: 'company', id: 'cmp_001' }, auth: authA, file: { filename: 'back.md', content: bytes, sha256: createHash('sha256').update(bytes).digest('hex') }, metadata: { document_type: 'basic_info', published_at: null, report_period: null } });
+    if (doc.status !== 'OK') throw new Error(JSON.stringify(doc));
+    const docRef = { type: 'document_chunk' as const, document_id: doc.data.document_id, chunk_id: doc.data.chunk_ids[0]! };
+    const context = await store.appendContext({ request_id: 'req_back_ctx', operation_id: 'op_back_ctx', subject: { type: 'company', id: 'cmp_001' }, auth: authA, session_id: 'sess_back', source_type: 'real_conversation', messages: [{ message_id: 'msg_back', role: 'assistant', body: '据资料，公司主营精密铸件。', source_refs: [docRef], occurred_at: '2026-04-10T09:00:00.000Z' }] });
+    if (context.status !== 'OK') throw new Error(JSON.stringify(context));
+    const ref = { type: 'context_message' as const, context_id: context.data.context_id, message_id: 'msg_back' };
+    let modelCalls = 0;
+    const storage = {
+      resolveContextTrust: store.resolveContextTrust.bind(store),
+      async resolveSources(input: Parameters<SourceStorage['resolveSources']>[0]) {
+        if (input.source_refs[0]?.type === 'context_message') return store.resolveSources(input);
+        if (fault === 'throw') throw new Error('Backing read failed');
+        if (fault === 'forbidden') return { request_id: input.request_id, status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: 'Denied', retryable: false } } as Awaited<ReturnType<SourceStorage['resolveSources']>>;
+        if (fault === 'malformed') return { request_id: input.request_id, status: 'OK', data: { sources: [{ status: 'FOUND' }] } } as Awaited<ReturnType<SourceStorage['resolveSources']>>;
+        const actual = await store.resolveSources(input);
+        if (actual.status !== 'OK' || actual.data.sources[0]?.status !== 'FOUND') throw new Error('Expected verified document');
+        const evidence = actual.data.sources[0].evidence;
+        if (fault === 'wrong-request') return { ...actual, request_id: 'other_request' };
+        if (fault === 'duplicate') return { ...actual, data: { sources: [actual.data.sources[0], actual.data.sources[0]] } };
+        return { ...actual, data: { sources: [{ status: 'FOUND', evidence: fault === 'wrong-ref' ? { ...evidence, ref: { ...docRef, chunk_id: 'unrequested' } } : { ...evidence, company_id: 'cmp_002' } }] } } as Awaited<ReturnType<SourceStorage['resolveSources']>>;
+      },
+    };
+    const result = await new DefaultMemoryExtraction({ storage, maxRetries: 0, chatProvider: { model: 'controlled', async complete() { modelCalls++; return '{}'; } } }).extractCandidates({ request_id: 'req_back_bad', subject: { type: 'company', id: 'cmp_001' }, auth: authA, source_refs: [ref] });
+    expect(modelCalls).toBe(0);
+    expect(result.status).toBe(fault === 'forbidden' ? 'FORBIDDEN' : 'ERROR');
+  });
   it('does not accept an unbacked assistant message as independent evidence', async () => {
     const { store } = await createRealStorage();
     const appended = await store.appendContext({ request_id: 'req_ai_ctx', operation_id: 'op_ai_ctx', subject: { type: 'company', id: 'cmp_001' }, auth: authA, session_id: 'sess_ai', source_type: 'real_conversation', messages: [{ message_id: 'msg_ai', role: 'assistant', body: '公司收入增长20%。', source_refs: [], occurred_at: '2026-04-10T09:00:00.000Z' }] });
