@@ -83,15 +83,22 @@ it('uses real source, extraction, retrieval, update and writer for ADD', async (
   expect(result.candidates[0]?.event_id).toMatch(/^evt_/);
   const originalCommit = result.candidates[0]?.committed_input;
   expect(originalCommit).toBeDefined();
+  expect(await runtime.retryCommit(null)).toMatchObject({ request_id: 'invalid_request', status: 'INVALID_INPUT' });
+  expect(await runtime.retryCommit({ ...originalCommit!, auth: null })).toMatchObject({ status: 'INVALID_INPUT' });
   const committedReplay = await runtime.retryCommit(originalCommit!);
   expect(committedReplay).toMatchObject({ status: 'OK', data: { outcome: 'replayed', memory_id: result.candidates[0]?.memory_id, version: 1 } });
-  await expect(runtime.retryCommit({ ...originalCommit!, operation_id: 'unrecorded_operation' })).rejects.toThrow('NO_MATCH');
+  expect(await runtime.retryCommit({ ...originalCommit!, operation_id: 'unrecorded_operation' })).toMatchObject({ status: 'NO_MATCH', error: { code: 'NO_MATCH' } });
+  expect(await runtime.retryCommit({ ...originalCommit!, operation_id: 'bad id!' })).toMatchObject({ status: 'INVALID_INPUT' });
+  expect(await runtime.retryCommit({ ...originalCommit!, auth: { ...originalCommit!.auth, capabilities: ['write', 'read'] } })).toMatchObject({ status: 'OK', data: { outcome: 'replayed' } });
+  expect(await runtime.retryCommit({ ...originalCommit!, auth: { ...originalCommit!.auth, principal_id: 'other_actor' } })).toMatchObject({ status: 'FORBIDDEN' });
   expect(await runtime.retryCommit({ ...originalCommit!, proposal: { ...originalCommit!.proposal, change_reason: 'changed replay payload' } })).toMatchObject({ status: 'ERROR', error: { code: 'IDEMPOTENCY_CONFLICT' } });
   existingMemoryId = result.candidates[0]!.memory_id!;
   const memory = await runtime.inspectMemory({ request_id: 'req_inspect', subject, memory_id: result.candidates[0]!.memory_id! });
   expect(memory).toMatchObject({ status: 'OK', data: { snapshot: { body: '主营压铸件[S1]。' } } });
   const evidence = await runtime.resolveSources({ request_id: 'req_source', subject, source_refs: result.source_refs, as_of: null });
   expect(evidence.status).toBe('OK');
+  expect((await runtime.processExistingSources({ request_id: 'req_invalid_source_operation', source_operation_id: 'bad id!', subject, source_refs: result.source_refs })).failure?.status).toBe('INVALID_INPUT');
+  expect(modelCalls).toBe(2);
   const replay = await runtime.ingestDocument({ request_id: 'req_add', source_operation_id: 'op_document_add', subject, file: { filename: 'a.md', content: bytes, sha256: createHash('sha256').update(bytes).digest('hex') }, metadata: { document_type: 'basic_info', published_at: null, report_period: null } });
   expect(replay.status).toBe('partial');
   expect(replay.candidates).toHaveLength(0);
@@ -101,10 +108,24 @@ it('uses real source, extraction, retrieval, update and writer for ADD', async (
   expect(reprocessed.candidates[0]?.event_id).toBeUndefined();
   expect(modelCalls).toBe(4);
   expect(await runtime.inspectMemory({ request_id: 'req_after_skip', subject, memory_id: existingMemoryId })).toMatchObject({ status: 'OK', data: { snapshot: { version: 1 } } });
+  const savedCommit = structuredClone(originalCommit!);
+  originalCommit!.auth.authorized_company_ids.push('cmp_other');
+  originalCommit!.auth.capabilities.push('rebuild_indexes');
+  originalCommit!.auth.principal_id = 'intruder';
+  expect((await runtime.processExistingSources({ request_id: 'req_mutated_auth', source_operation_id: 'op_mutated_auth', subject: { type: 'company', id: 'cmp_other' }, source_refs: result.source_refs })).failure?.status).toBe('FORBIDDEN');
+  expect((await runtime.rebuildIndexes({ request_id: 'req_mutated_capability', subject, scope: 'fts' })).status).toBe('FORBIDDEN');
   runtime.close();
-  const restarted = await AgentRuntime.open({ root: directory, auth, allowModelOutbound: false, chatProvider: null });
+  const restarted = await AgentRuntime.open({ root: directory, auth: { ...auth, capabilities: ['write', 'read', 'rebuild_indexes'] }, allowModelOutbound: false, chatProvider: null });
   running.push(restarted);
-  expect(await restarted.retryCommit(originalCommit!)).toMatchObject({ status: 'PARTIAL', data: { outcome: 'replayed', memory_id: existingMemoryId, version: 1, recovery: 'indexes_pending' } });
+  expect(await restarted.retryCommit(savedCommit)).toMatchObject({ status: 'PARTIAL', data: { outcome: 'replayed', memory_id: existingMemoryId, version: 1, recovery: 'indexes_pending' } });
+  restarted.close();
+  const otherActor = await AgentRuntime.open({ root: directory, auth: { ...auth, principal_id: 'other_actor' }, allowModelOutbound: false, chatProvider: null });
+  running.push(otherActor);
+  expect(await otherActor.retryCommit(savedCommit)).toMatchObject({ status: 'FORBIDDEN', error: { code: 'FORBIDDEN' } });
+  otherActor.close();
+  const readOnly = await AgentRuntime.open({ root: directory, auth: { ...auth, capabilities: ['read'] }, allowModelOutbound: false, chatProvider: null });
+  running.push(readOnly);
+  expect(await readOnly.retryCommit(savedCommit)).toMatchObject({ status: 'FORBIDDEN', error: { code: 'FORBIDDEN' } });
 });
 
 it('processes two candidates serially so the second comparison sees the first publication', async () => {
@@ -354,10 +375,6 @@ it('reretrieves and reproposes after a confirmed version conflict', async () => 
   let ref = { source_type: 'document_chunk', document_id: '', chunk_id: '' };
   let memoryId = '';
   let updateCalls = 0;
-  let holdFirst: (() => void) | undefined;
-  let firstPaused: (() => void) | undefined;
-  const paused = new Promise<void>(resolve => { firstPaused = resolve; });
-  const release = new Promise<void>(resolve => { holdFirst = resolve; });
   const runtime = await AgentRuntime.open({ root: directory, auth, allowModelOutbound: true,
     chatProvider: { model: 'controlled', async complete(request) {
       const prompt = request.messages.at(-1)?.content ?? '';
@@ -369,7 +386,6 @@ it('reretrieves and reproposes after a confirmed version conflict', async () => 
       }
       const call = ++updateCalls;
       if (call === 1) return JSON.stringify({ decision_status: 'decided', action: 'ADD', subtype: null, target_memory_id: null, reason: '首版业务', evidence_refs: [ref], proposed_patch: null, suggested_related_memory_ids: [] });
-      if (call === 2) { firstPaused?.(); await release; }
       return JSON.stringify({ decision_status: 'decided', action: 'UPDATE', subtype: 'refine', target_memory_id: memoryId, reason: '完善主题标题', evidence_refs: [ref], proposed_patch: { title: '业务结构', body_markdown: '主营压铸件[S1]。', time_info: null, tracking_status_proposal: null, risk_status_proposal: null, verification_status_proposal: null }, suggested_related_memory_ids: [] });
     } }, embeddingProvider: { descriptor: { model: 'Qwen/Qwen3-Embedding-0.6B', revision: 'controlled', runtime: 'test', dimensions: 2, document_recipe: 'qwen3-document-plain-v1', query_recipe: 'qwen3-query-instruct-v1' }, async embed(texts: readonly string[]) { return texts.map(() => [1, 0]); } },
   });
@@ -378,18 +394,15 @@ it('reretrieves and reproposes after a confirmed version conflict', async () => 
   const initial = await runtime.ingestDocument({ request_id: 'req_conflict_initial', source_operation_id: 'op_conflict_initial', subject, file: { filename: 'conflict.md', content: bytes, sha256: createHash('sha256').update(bytes).digest('hex') }, metadata: { document_type: 'basic_info', published_at: null, report_period: null } });
   memoryId = initial.candidates[0]?.memory_id ?? '';
   expect(memoryId).toBeTruthy();
-  const first = runtime.processExistingSources({ request_id: 'req_conflict_first', source_operation_id: 'op_conflict_first', subject, source_refs: initial.source_refs });
-  await paused;
-  const second = await runtime.processExistingSources({ request_id: 'req_conflict_second', source_operation_id: 'op_conflict_second', subject, source_refs: initial.source_refs });
-  expect(second.candidates[0]?.status).toBe('committed');
-  holdFirst?.();
-  const retried = await first;
+  const injected = vi.spyOn(SourceStorage.prototype, 'commitMemory').mockImplementationOnce(async input => ({ request_id: input.request_id, status: 'ERROR', error: { code: 'VERSION_CONFLICT', message: 'controlled confirmed conflict', retryable: false } }));
+  let retried;
+  try { retried = await runtime.processExistingSources({ request_id: 'req_conflict_first', source_operation_id: 'op_conflict_first', subject, source_refs: initial.source_refs }); }
+  finally { injected.mockRestore(); }
   expect(retried.candidates[0]?.status).toBe('committed');
   expect(retried.candidates[0]?.conflict_retried).toBe(true);
-  expect(second.candidates[0]?.conflict_retried).toBe(false);
-  expect(retried.candidates[0]?.operation_id).not.toBe(second.candidates[0]?.operation_id);
-  expect(updateCalls).toBe(4);
-  expect(await runtime.inspectMemory({ request_id: 'req_conflict_read', subject, memory_id: memoryId })).toMatchObject({ status: 'OK', data: { snapshot: { version: 3 } } });
+  expect(retried.candidates[0]?.operation_id).not.toBe(initial.candidates[0]?.operation_id);
+  expect(updateCalls).toBe(3);
+  expect(await runtime.inspectMemory({ request_id: 'req_conflict_read', subject, memory_id: memoryId })).toMatchObject({ status: 'OK', data: { snapshot: { version: 2 } } });
 }, 15_000);
 
 it('keeps the exact commit payload after an uncertain publication and resumes it after restart', async () => {
@@ -417,12 +430,35 @@ it('keeps the exact commit payload after an uncertain publication and resumes it
   expect(report.candidates[0]).toMatchObject({ status: 'retry_required', failure: { status: 'ERROR' } });
   expect(pending?.operation_id).toBe(report.candidates[0]?.operation_id);
   expect(calls).toBe(2);
+  const savedPending = structuredClone(pending!);
+  pending!.auth.authorized_company_ids.push('cmp_other');
+  pending!.auth.capabilities.push('rebuild_indexes');
+  pending!.auth.principal_id = 'intruder';
+  expect((await runtime.rebuildIndexes({ request_id: 'req_pending_mutation', subject, scope: 'fts' })).status).toBe('FORBIDDEN');
   runtime.close();
-  const restarted = await AgentRuntime.open({ root: directory, auth, allowModelOutbound: false, chatProvider: null });
+  let forbiddenChatCalls = 0;
+  let forbiddenEmbeddingCalls = 0;
+  const restarted = await AgentRuntime.open({ root: directory, auth, allowModelOutbound: false,
+    chatProvider: { model: 'must-not-call', async complete() { forbiddenChatCalls++; throw new Error('outbound denied'); } },
+    embeddingProvider: { descriptor: { model: 'Qwen/Qwen3-Embedding-0.6B', revision: 'controlled', runtime: 'test', dimensions: 2, document_recipe: 'qwen3-document-plain-v1', query_recipe: 'qwen3-query-instruct-v1' }, async embed(texts: readonly string[]) { forbiddenEmbeddingCalls += texts.length; return texts.map(() => [1, 0]); } },
+  });
   running.push(restarted);
-  const resumed = await restarted.retryCommit(pending!);
+  const resumed = await restarted.retryCommit(savedPending);
   expect(resumed).toMatchObject({ status: 'PARTIAL', data: { outcome: 'replayed', version: 1, recovery: 'indexes_pending' } });
   if (resumed.status !== 'PARTIAL' || resumed.data.outcome === 'skipped') throw new Error('Expected published Memory');
   expect((await restarted.inspectMemory({ request_id: 'req_uncertain_read', subject, memory_id: resumed.data.memory_id })).status).toBe('OK');
   expect(calls).toBe(2);
+  expect(forbiddenChatCalls).toBe(0);
+  expect(forbiddenEmbeddingCalls).toBe(0);
+  restarted.close();
+  let permittedEmbeddingCalls = 0;
+  const permitted = await AgentRuntime.open({ root: directory, auth, allowModelOutbound: true, chatProvider: null,
+    embeddingProvider: { descriptor: { model: 'Qwen/Qwen3-Embedding-0.6B', revision: 'controlled', runtime: 'test', dimensions: 2, document_recipe: 'qwen3-document-plain-v1', query_recipe: 'qwen3-query-instruct-v1' }, async embed(texts: readonly string[]) { permittedEmbeddingCalls += texts.length; return texts.map(() => [1, 0]); } },
+  });
+  running.push(permitted);
+  expect(await permitted.retryCommit(savedPending)).toMatchObject({ status: 'OK', data: { outcome: 'replayed', memory_id: resumed.data.memory_id, version: 1, recovery: 'none' } });
+  expect(permittedEmbeddingCalls).toBeGreaterThan(0);
+  const db = openStorageDatabase(join(directory, 'memory.db'));
+  expect((db.prepare('SELECT count(*) AS n FROM memory_events').get() as { n: number }).n).toBe(1);
+  db.close();
 });

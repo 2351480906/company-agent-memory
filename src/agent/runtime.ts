@@ -51,11 +51,12 @@ export type ContextRequest = AgentRequest & {
 
 export interface CandidateReceipt {
   candidate_id: string;
-  status: 'committed' | 'skipped' | 'published_indexes_pending' | 'retry_required' | 'review_required' | 'failed';
+  status: 'committed' | 'skipped' | 'published_indexes_pending' | 'published_receipt_pending' | 'retry_required' | 'review_required' | 'failed';
   action?: c.UpdateProposal['action'];
   subtype?: string | null;
   memory_id?: string;
   version?: number;
+  indexes_pending?: boolean;
   event_id?: string;
   operation_id?: string;
   conflict_retried?: boolean;
@@ -87,8 +88,9 @@ const issue = (status: string, code: string, message: string): Failure => ({ sta
 const fromResult = (result: { status: string; error?: { code: string; message: string } }): Failure =>
   issue(result.status, result.error?.code ?? 'INTERNAL_ERROR', result.error?.message ?? 'Operation incomplete');
 const responseRequestId = (value: string) => c.idSchema.safeParse(value).success ? value : 'invalid_request';
-const operationId = (request: string, sourceOperation: string, candidateIndex: number, attempt: number) =>
-  `agent_${createHash('sha256').update(JSON.stringify([request, sourceOperation, candidateIndex, attempt])).digest('hex').slice(0, 40)}`;
+const authCopy = (auth: c.AuthContext): c.AuthContext => ({ ...auth, authorized_company_ids: [...auth.authorized_company_ids], capabilities: [...auth.capabilities] });
+const operationId = (header: Header, sourceOperation: string, candidateIndex: number, attempt: number) =>
+  `agent_${createHash('sha256').update(JSON.stringify([header.subject.id, header.auth.principal_id, header.auth.actor_type, header.request_id, sourceOperation, candidateIndex, attempt])).digest('hex').slice(0, 40)}`;
 
 /** One trusted owner per Storage root. Requests cannot supply auth, model providers or RetrievalResult. */
 export class AgentRuntime {
@@ -98,28 +100,33 @@ export class AgentRuntime {
   private readonly now: () => Date;
   private readonly resolveSubjectKey: AgentRuntimeOptions['resolveSubjectKey'];
   private readonly resolveTargetMemoryIds: AgentRuntimeOptions['resolveTargetMemoryIds'];
+  private readonly decisionTails = new Map<string, Promise<void>>();
   private closed = false;
 
   private constructor(private readonly storage: SourceStorage, private readonly auth: c.AuthContext, options: AgentRuntimeOptions) {
-    this.extraction = new DefaultMemoryExtraction({ storage, chatProvider: options.chatProvider });
+    const chatProvider = options.allowModelOutbound ? options.chatProvider : null;
+    this.extraction = new DefaultMemoryExtraction({ storage, chatProvider });
     this.retrieval = new RetrievalService(storage);
-    this.update = new DefaultMemoryUpdate({ chatProvider: options.chatProvider });
+    this.update = new DefaultMemoryUpdate({ chatProvider });
     this.now = options.now ?? (() => new Date());
     this.resolveSubjectKey = options.resolveSubjectKey;
     this.resolveTargetMemoryIds = options.resolveTargetMemoryIds;
     this.allowModelOutbound = options.allowModelOutbound;
-    this.modelAvailable = options.chatProvider !== null;
+    this.modelAvailable = chatProvider !== null;
   }
   private readonly allowModelOutbound: boolean;
   private readonly modelAvailable: boolean;
 
   static async open(options: AgentRuntimeOptions): Promise<AgentRuntime> {
     const auth = c.authContextSchema.parse(options.auth);
+    Object.freeze(auth.authorized_company_ids);
+    Object.freeze(auth.capabilities);
+    Object.freeze(auth);
     const db = openStorageDatabase(join(options.root, 'memory.db'));
     try {
       const storage = await SourceStorage.open(options.root, db, {
         ...(options.approveStates ? { approveStates: options.approveStates } : {}),
-        ...(options.embeddingProvider ? { embeddingProvider: options.embeddingProvider } : {}),
+        ...(options.allowModelOutbound && options.embeddingProvider ? { embeddingProvider: options.embeddingProvider } : {}),
       });
       return new AgentRuntime(storage, auth, options);
     } catch (error) {
@@ -132,7 +139,21 @@ export class AgentRuntime {
     if (!this.closed) { this.closed = true; this.storage.close(); }
   }
 
-  private gate(raw: AgentRequest, capability: 'read' | 'write' | 'rebuild_indexes' = 'write'): { header: Header } | { failure: Failure } {
+  private async inCompanyDecision<T>(companyId: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.decisionTails.get(companyId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>(resolve => { release = resolve; });
+    const tail = previous.then(() => current, () => current);
+    this.decisionTails.set(companyId, tail);
+    await previous.catch(() => undefined);
+    try { return await run(); }
+    finally {
+      release();
+      if (this.decisionTails.get(companyId) === tail) this.decisionTails.delete(companyId);
+    }
+  }
+
+  private gate(raw: unknown, capability: 'read' | 'write' | 'rebuild_indexes' = 'write'): { header: Header } | { failure: Failure } {
     const minimal = z.object({ request_id: c.idSchema, subject: c.subjectSchema }).safeParse(raw);
     if (!minimal.success) return { failure: issue('INVALID_INPUT', 'INVALID_INPUT', 'Invalid request header') };
     const { request_id, subject } = minimal.data;
@@ -142,7 +163,7 @@ export class AgentRuntime {
       return { failure: issue('FORBIDDEN', 'FORBIDDEN', `Company ${capability} permission required`) };
     if (capability === 'write' && !this.auth.capabilities.includes('read'))
       return { failure: issue('FORBIDDEN', 'FORBIDDEN', 'Memory processing also requires company read permission') };
-    return { header: { request_id, subject: { type: 'company', id: subject.id }, auth: this.auth } };
+    return { header: { request_id, subject: { type: 'company', id: subject.id }, auth: authCopy(this.auth) } };
   }
 
   private modelGate(): Failure | null {
@@ -209,6 +230,8 @@ export class AgentRuntime {
   async processExistingSources(request: AgentRequest & { source_refs: Source[] }): Promise<AgentReport> {
     const checked = this.gate(request);
     if ('failure' in checked) return this.empty(request, checked.failure);
+    if (!c.idSchema.safeParse(request.source_operation_id).success)
+      return this.empty(request, issue('INVALID_INPUT', 'INVALID_INPUT', 'Invalid source operation ID'));
     const parsed = c.resolveSourcesInputSchema.safeParse({ ...checked.header, source_refs: request.source_refs, as_of: null });
     if (!parsed.success) return this.empty(request, issue('INVALID_INPUT', 'INVALID_INPUT', 'Invalid SourceRef selection'));
     const modelFailure = this.modelGate();
@@ -236,11 +259,11 @@ export class AgentRuntime {
           continue;
         }
       }
-      const receipt = await this.processCandidate(header, candidate, request.source_operation_id, index);
+      const receipt = await this.inCompanyDecision(header.subject.id, () => this.processCandidate(header, candidate, request.source_operation_id, index));
       report.candidates.push(receipt);
       if (receipt.status !== 'committed' && receipt.status !== 'skipped') report.status = 'partial';
       // An uncertain publication must be resolved before another candidate sees a trustworthy head.
-      if (receipt.pending_commit || receipt.status === 'published_indexes_pending' || receipt.failure?.status === 'FORBIDDEN') {
+      if (receipt.pending_commit || receipt.status === 'published_indexes_pending' || receipt.status === 'published_receipt_pending' || receipt.failure?.status === 'FORBIDDEN') {
         report.unprocessed_candidate_ids = extracted.data.candidates.slice(index + 1).map(item => item.candidate_id);
         break;
       }
@@ -261,28 +284,43 @@ export class AgentRuntime {
       const proposed = await this.update.proposeUpdate({ ...header, candidate, retrieval });
       if (proposed.status !== 'OK') return { candidate_id: candidate.candidate_id, status: 'review_required', failure: fromResult(proposed), ...retrievalInfo };
       const proposal = proposed.data.proposal;
-      const commit: Commit = { ...header, operation_id: operationId(header.request_id, sourceOperation, candidateIndex, attempt), proposal, retrieval_status: retrieval.status };
+      const commit: Commit = { ...header, operation_id: operationId(header, sourceOperation, candidateIndex, attempt), proposal, retrieval_status: retrieval.status };
       const result = await this.storage.commitMemory(commit);
       if (result.status === 'ERROR' && result.error.code === 'VERSION_CONFLICT' && attempt === 0) continue;
       if (result.status === 'OK' || result.status === 'PARTIAL') {
-        if (result.data.outcome === 'skipped') return { candidate_id: candidate.candidate_id, status: 'skipped', action: proposal.action, subtype: proposal.subtype, operation_id: commit.operation_id, outcome: result.data.outcome, committed_input: commit, conflict_retried: attempt > 0, ...retrievalInfo };
-        const event = await this.storage.getPublishedEvent({ ...header, operation_id: commit.operation_id });
-        return { candidate_id: candidate.candidate_id, status: result.status === 'PARTIAL' ? 'published_indexes_pending' : 'committed', action: proposal.action, subtype: 'subtype' in proposal ? proposal.subtype : null, operation_id: commit.operation_id, outcome: result.data.outcome, memory_id: result.data.memory_id, version: result.data.version, committed_input: commit, conflict_retried: attempt > 0, ...retrievalInfo, ...(event.status === 'OK' ? { event_id: event.data.event_id } : {}) };
+        if (result.data.outcome === 'skipped') return { candidate_id: candidate.candidate_id, status: 'skipped', action: proposal.action, subtype: proposal.subtype, operation_id: commit.operation_id, outcome: result.data.outcome, committed_input: structuredClone(commit), conflict_retried: attempt > 0, ...retrievalInfo };
+        const event = await this.storage.getPublishedEvent({ ...header, operation_id: commit.operation_id }).catch(() => null);
+        const published = { candidate_id: candidate.candidate_id, action: proposal.action, subtype: proposal.subtype, operation_id: commit.operation_id, outcome: result.data.outcome, memory_id: result.data.memory_id, version: result.data.version, indexes_pending: result.status === 'PARTIAL', committed_input: structuredClone(commit), conflict_retried: attempt > 0, ...retrievalInfo };
+        if (!event || event.status !== 'OK')
+          return { ...published, status: 'published_receipt_pending', failure: issue('ERROR', event?.status === 'ERROR' ? event.error.code : 'INCONSISTENT_STORAGE', 'Published event receipt could not be verified') };
+        return { ...published, status: result.status === 'PARTIAL' ? 'published_indexes_pending' : 'committed', event_id: event.data.event_id };
       }
       if (result.status === 'ERROR' && (result.error.code === 'INCONSISTENT_STORAGE' || result.error.code === 'INTERNAL_ERROR'))
-        return { candidate_id: candidate.candidate_id, status: 'retry_required', action: proposal.action, subtype: proposal.subtype, operation_id: commit.operation_id, failure: fromResult(result), pending_commit: commit, ...retrievalInfo };
+        return { candidate_id: candidate.candidate_id, status: 'retry_required', action: proposal.action, subtype: proposal.subtype, operation_id: commit.operation_id, failure: fromResult(result), pending_commit: structuredClone(commit), ...retrievalInfo };
       return { candidate_id: candidate.candidate_id, status: 'review_required', action: proposal.action, subtype: proposal.subtype, operation_id: commit.operation_id, failure: fromResult(result), ...retrievalInfo };
     }
     return { candidate_id: candidate.candidate_id, status: 'review_required', failure: issue('ERROR', 'VERSION_CONFLICT', 'Memory head changed after renewed comparison') };
   }
 
   /** Retry only the original canonical payload; never regenerate an ADD after uncertain publication. */
-  async retryCommit(input: Commit): Promise<c.CommitMemoryResult> {
-    const checked = this.gate({ request_id: input.request_id, subject: input.subject, source_operation_id: input.operation_id }, 'write');
-    if ('failure' in checked) throw new Error(checked.failure.message);
-    if (JSON.stringify(input.auth) !== JSON.stringify(this.auth)) throw new Error('Commit auth differs from trusted runtime');
-    const recorded = await this.storage.hasRecordedMemoryOperation({ ...checked.header, operation_id: input.operation_id });
-    if (recorded.status !== 'OK') throw new Error(`Commit replay refused: ${recorded.status}`);
-    return this.storage.commitMemory(input);
+  async retryCommit(input: unknown): Promise<c.CommitMemoryResult> {
+    const fail = (request_id: string, status: 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'NO_MATCH' | 'ERROR', code: z.infer<typeof c.errorCodeSchema>, message: string): c.CommitMemoryResult =>
+      c.commitMemoryResultSchema.parse({ request_id: responseRequestId(request_id), status, error: { code, message, retryable: false } });
+    const raw = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
+    const requestId = typeof raw.request_id === 'string' ? raw.request_id : 'invalid_request';
+    const checked = this.gate(raw, 'write');
+    if ('failure' in checked) return fail(requestId, checked.failure.status as 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR', checked.failure.code as z.infer<typeof c.errorCodeSchema>, checked.failure.message);
+    const originalAuth = c.authContextSchema.safeParse(raw.auth);
+    if (!originalAuth.success) return fail(requestId, 'INVALID_INPUT', 'INVALID_INPUT', 'Invalid original commit auth');
+    if (originalAuth.data.principal_id !== this.auth.principal_id || originalAuth.data.actor_type !== this.auth.actor_type)
+      return fail(requestId, 'FORBIDDEN', 'FORBIDDEN', 'Commit actor differs from trusted runtime');
+    const normalized = c.commitMemoryInputSchema.safeParse({ ...raw, auth: checked.header.auth });
+    if (!normalized.success) return fail(requestId, 'INVALID_INPUT', 'INVALID_INPUT', 'Invalid original commit payload');
+    return this.inCompanyDecision(checked.header.subject.id, async () => {
+      const recorded = await this.storage.hasRecordedMemoryOperation({ ...checked.header, operation_id: normalized.data.operation_id });
+      if (recorded.status === 'PARTIAL') return fail(requestId, 'ERROR', 'INCONSISTENT_STORAGE', 'Recorded operation lookup was incomplete');
+      if (recorded.status !== 'OK') return fail(requestId, recorded.status, recorded.error.code, recorded.error.message);
+      return this.storage.commitMemory(normalized.data);
+    });
   }
 }

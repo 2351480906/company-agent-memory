@@ -257,3 +257,5 @@ Update 与 Retrieval 共享确定性完整比较诊断常量，核对全量候�
 `src/agent/runtime.ts` 提供可信宿主装配与文档、Context、已有 SourceRef 的正式记忆处理入口。宿主固定 AuthContext、模型外发许可、Provider、可选业务主体映射及 StateApprover。Agent 逐候选调用真实 Retrieval → Update → Writer；Storage 是唯一正式写入入口。报告区分提取失败、候选决策、已发布但索引待恢复的版本与事件 ID，并保留提交原始 payload 供可信宿主跨重启重放。普通日志不得记录该 payload。重复来源不会自动再次提取，需由可信宿主以新请求显式处理已有 SourceRef。
 
 Agent 不提供跨多候选原子事务或任务持久化日志；可信宿主须持久保存请求身份、提交 payload 和报告。`retryCommit` 只接受 Storage 已记录的操作，并由 Writer 再核对原 payload。若进程在来源发布后、候选提交操作记录前退出，来源重放会停在待处理状态；宿主须以新请求显式处理已有 SourceRef，不能声称自动恢复整个批次。A3 研究问答、D12 来源兜底及 A5 会话/CLI 尚未实施。Agent 的真实模型烟测与 T01–T21 业务验收仍待执行。
+
+PR #13 限定整改：同一 AgentRuntime 内按企业串行化每条候选的完整 Retrieval→Update→Writer 决策区间及提交重放，不同企业仍可并行；不提供跨宿主分布式锁。禁止模型外发时，运行时不向业务模块或 Storage 装配 Chat/Embedding Provider，已发布版本可保守保留索引待恢复。可信授权使用不可变内部快照和调用/回执副本。新正式提交 ID 绑定企业及可信 actor；原恢复 payload 的 ID 不重算。提交后事件回执核验异常标记为 `published_receipt_pending`，保留已发布 ID/version 并停止后续候选。
