@@ -1,0 +1,42 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C001\\original\\C001_item_002_1769430132_617459.pdf",
+  "pages": 25,
+  "classification": "mostly_native_text",
+  "native_text_page_ratio": 1.0,
+  "recommended_parse": {
+    "tier": "flash",
+    "ocr_mode": "txt",
+    "reason": "usable text layer on at least 90% of pages",
+    "exception_pages_for_review": []
+  },
+  "pages_under_80_chars": [],
+  "pages_without_text": [],
+  "text_chars_per_page": [
+    370,
+    1512,
+    554,
+    534,
+    600,
+    563,
+    640,
+    631,
+    630,
+    682,
+    610,
+    658,
+    655,
+    589,
+    618,
+    661,
+    573,
+    572,
+    584,
+    587,
+    611,
+    561,
+    579,
+    555,
+    255
+  ],
+  "note": "Text length is a heuristic; visually inspect low-text pages and tables."
+}

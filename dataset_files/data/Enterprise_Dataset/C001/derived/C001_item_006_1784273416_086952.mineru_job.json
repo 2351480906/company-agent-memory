@@ -1,0 +1,7 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C001\\original\\C001_item_006_1784273416_086952.pdf",
+  "classification_report": "data\\Enterprise_Dataset\\C001\\derived\\C001_item_006_1784273416_086952.text_layer_report.json",
+  "classification": "mostly_native_text",
+  "recommended_command": "powershell -NoProfile -ExecutionPolicy Bypass -File .\\run_mineru_chunked.ps1 `\n  -InputPath 'data\\Enterprise_Dataset\\C001\\original\\C001_item_006_1784273416_086952.pdf' `\n  -ChunkSize 50 -Tier flash -OcrMode txt `\n  -OutputDir 'data\\Enterprise_Dataset\\C001\\parsed_chunked\\C001_item_006_1784273416_086952_flash'",
+  "note": "Command is prepared only; MinerU was not run."
+}
