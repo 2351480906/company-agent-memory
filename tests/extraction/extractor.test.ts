@@ -376,6 +376,28 @@ describe('Extraction adapter (strict & candidate-level isolation)', () => {
 });
 
 describe('Intra-batch deduplication and [Sn] reindexing', () => {
+  it.each(['major_event', 'tracking_issue', 'review_record'] as const)('distinguishes %s with identical local [S1] but different source identity', category => {
+    const firstRef: SourceRef = { type: 'document_chunk', document_id: 'doc_a', chunk_id: 'chunk_a' };
+    const otherRef: SourceRef = { type: 'document_chunk', document_id: 'doc_b', chunk_id: 'chunk_b' };
+    const identity = category === 'major_event' ? { memory_type: 'event' as const, topic_key: 'regulatory_legal_event' as const } : category === 'tracking_issue' ? { memory_type: 'regulatory_issue' as const, topic_key: 'regulatory_attention' as const } : { memory_type: 'review_record' as const, topic_key: 'verification_result' as const };
+    const first: CandidateMemory = { candidate_id: 'candidate_a', company_id: 'C_TEST_01', memory_category: category, ...identity, title: '收到监管问询', body: '收到监管问询[S1]。', source_refs: [firstRef], related_memory_ids: [] };
+    expect(deduplicateAndMergeCandidates([first, { ...first, candidate_id: 'candidate_b', source_refs: [otherRef] }]).candidates).toHaveLength(2);
+    const duplicate = deduplicateAndMergeCandidates([first, { ...first, candidate_id: 'candidate_b' }]);
+    expect(duplicate.candidates).toHaveLength(1);
+    expect(duplicate.droppedDuplicateCount).toBe(1);
+  });
+  it('retains signs, decimals, units, ranges, negation and distinct events with their own citations', () => {
+    const ref1: SourceRef = { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' };
+    const ref2: SourceRef = { type: 'document_chunk', document_id: 'doc_2', chunk_id: 'chk_2' };
+    const base: CandidateMemory = { candidate_id: 'a', company_id: 'C_TEST_01', memory_category: 'financial_characteristics', memory_type: 'company_fact', topic_key: 'revenue_performance', title: '营收', body: '增长+10%[S1]。', source_refs: [ref1], related_memory_ids: [] };
+    for (const body of ['增长-10%[S1]。', '增长1.5%[S1]。', '增长15%[S1]。', '增长10万元[S1]。', '增长10亿元[S1]。', '增长10%至20%[S1]。', '未增长10%[S1]。']) {
+      const merged = deduplicateAndMergeCandidates([base, { ...base, candidate_id: 'b', body, source_refs: [ref2] }]).candidates[0]!;
+      expect(merged.body).toContain('增长+10%[S1]');
+      expect(merged.body).toContain(body.replace('[S1]', '[S2]'));
+    }
+    const sameChunk = { ...base, memory_category: 'major_event' as const, memory_type: 'event' as const, topic_key: 'regulatory_legal_event' as const, title: '诉讼' };
+    expect(deduplicateAndMergeCandidates([sameChunk, { ...sameChunk, candidate_id: 'b', body: '另一诉讼：增长+10%[S1]。' }]).candidates).toHaveLength(2);
+  });
   it('rewrites [Sn] markers in a single pass without swap collisions and ignores leading-zero [S01] (m3)', () => {
     const map = new Map<number, number>([
       [1, 2],
@@ -516,6 +538,15 @@ describe('Intra-batch deduplication and [Sn] reindexing', () => {
     expect(candidates[0]?.effective_from).toBe('2020');
     expect(candidates[0]?.effective_to).toBeUndefined();
     expect(candidates[0]?.subject_key).toBe('ctrl_main');
+  });
+
+  it('does not assert continuous profile validity across an unsupported time gap', () => {
+    const ref: SourceRef = { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' };
+    const first: CandidateMemory = { candidate_id: 'first', company_id: 'C_TEST_01', memory_category: 'company_profile', memory_type: 'company_fact', topic_key: 'ownership', title: '股权', body: '2020年股东甲[S1]。', source_refs: [ref], effective_from: '2020', effective_to: '2021', related_memory_ids: [] };
+    const second: CandidateMemory = { ...first, candidate_id: 'second', body: '2024年股东乙[S1]。', effective_from: '2024', effective_to: undefined };
+    const merged = deduplicateAndMergeCandidates([first, second]).candidates[0]!;
+    expect(merged.effective_from).toBeUndefined();
+    expect(merged.effective_to).toBeUndefined();
   });
 
   it('merges same-topic financial candidates across chunks and reindexes [Sn]', () => {
@@ -755,6 +786,44 @@ describe('DefaultMemoryExtraction port', () => {
       expect(res.data.candidates[0]?.topic_key).toBe('main_business');
       expect(res.data.failures).toHaveLength(1);
       expect(res.data.failures[0]?.stage).toBe('evidence');
+    }
+  });
+
+  it('does not let a clean but empty retry erase a validated partial candidate', async () => {
+    const empty = { company_profile: null, financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null };
+    const { provider } = createScriptedChat((_req, idx) => JSON.stringify(idx ? empty : {
+      ...empty,
+      company_profile: [
+        { topic_key: 'main_business', title: '主营业务', body_markdown: '公司经营压铸件[S1]。', source_refs: [{ source_type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' }], time_info: null },
+        { topic_key: 'ownership', title: '股权结构', body_markdown: '错误来源[S1]。', source_refs: [{ source_type: 'document_chunk', document_id: 'doc_1', chunk_id: 'missing' }], time_info: null },
+      ],
+    }));
+    const extractor = new DefaultMemoryExtraction({ storage: createStubStorage({ chk_1: { companyId: 'C_TEST_01', text: '公司经营压铸件。' } }), chatProvider: provider, systemPrompt: 'system', maxRetries: 1 });
+    const result = await extractor.extractCandidates({ request_id: 'req_retry_empty', subject: { type: 'company', id: 'C_TEST_01' }, auth: baseAuth, source_refs: [{ type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' }] });
+    expect(result.status).toBe('PARTIAL');
+    if (result.status === 'PARTIAL') {
+      expect(result.data.candidates.map(candidate => candidate.topic_key)).toEqual(['main_business']);
+      expect(result.data.failures).toHaveLength(1);
+    }
+  });
+
+  it('keeps an early validated candidate when later partial and clean retries omit it', async () => {
+    const ref = { source_type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' };
+    const invalid = { source_type: 'document_chunk', document_id: 'doc_1', chunk_id: 'missing' };
+    const item = (topic_key: string, source_refs = [ref]) => ({ topic_key, title: topic_key, body_markdown: `${topic_key}[S1]。`, source_refs, time_info: null });
+    const outputs = [
+      { company_profile: [item('main_business'), item('ownership', [invalid])], financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null },
+      { company_profile: [item('ownership')], financial_characteristics: [item('revenue_performance')], major_event: [item('regulatory_legal_event', [invalid])], tracking_issue: null, review_record: null },
+      { company_profile: [item('ownership')], financial_characteristics: [item('revenue_performance')], major_event: null, tracking_issue: null, review_record: null },
+    ];
+    const { provider, calls } = createScriptedChat((_req, index) => JSON.stringify(outputs[index]));
+    const extractor = new DefaultMemoryExtraction({ storage: createStubStorage({ chk_1: { companyId: 'C_TEST_01', text: '主营业务、股权与收入' } }), chatProvider: provider, systemPrompt: 'system', maxRetries: 2 });
+    const result = await extractor.extractCandidates({ request_id: 'req_multi_partial', subject: { type: 'company', id: 'C_TEST_01' }, auth: baseAuth, source_refs: [{ type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' }] });
+    expect(calls).toHaveLength(3);
+    expect(result.status).toBe('PARTIAL');
+    if (result.status === 'PARTIAL') {
+      expect(result.data.candidates.some(candidate => candidate.topic_key === 'main_business')).toBe(true);
+      expect(result.data.failures.some(failure => failure.reason.includes('Retry omitted a previously validated candidate'))).toBe(true);
     }
   });
 
@@ -1353,6 +1422,7 @@ describe('DefaultMemoryExtraction port', () => {
       rawText: unknownStatus,
       companyId: 'C_TEST_01',
       allowedSourceRefs: allowed,
+      contextTrustByRefKey: new Map([['ctx:ctx_1:msg_1', { role: 'user', source_type: 'research_record' }]]),
     });
     expect(adapted.candidates[0]?.status_suggestions?.tracking_status).toBe('unknown');
   });
@@ -1433,5 +1503,13 @@ describe('DefaultMemoryExtraction port', () => {
     if (synthRes.status === 'ERROR') {
       expect(synthRes.error.message).toContain('synthetic conversation');
     }
+  });
+
+  it.each([undefined, 'unknown', 'synthetic_conversation'])('rejects a user Context citation with source_type=%s from the compatibility resolver', async sourceType => {
+    const contextRef: SourceRef = { type: 'context_message', context_id: 'ctx_legacy', message_id: 'msg_legacy' };
+    const { provider } = createScriptedChat(() => JSON.stringify({ company_profile: [{ topic_key: 'main_business', title: '主营业务', body_markdown: '公司经营压铸件[S1]。', source_refs: [{ source_type: 'context_message', context_id: 'ctx_legacy', message_id: 'msg_legacy' }], time_info: null }], financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null }));
+    const extractor = new DefaultMemoryExtraction({ storage: createStubStorage({ msg_legacy: { companyId: 'C_TEST_01', text: '人工记录：公司经营压铸件。' } }), chatProvider: provider, systemPrompt: 'system', maxRetries: 0, resolveContextTrust: async () => new Map([['ctx:ctx_legacy:msg_legacy', { role: 'user', ...(sourceType ? { source_type: sourceType } : {}) } as never]]) });
+    const result = await extractor.extractCandidates({ request_id: 'req_legacy_type', subject: { type: 'company', id: 'C_TEST_01' }, auth: baseAuth, source_refs: [contextRef] });
+    expect(result.status).toBe('ERROR');
   });
 });

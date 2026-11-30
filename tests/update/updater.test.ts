@@ -108,6 +108,46 @@ function makeNoMatchRetrieval(warnings: string[] = []): RetrievalResult {
   };
 }
 
+describe('Update comparison completeness diagnostics', () => {
+  it.each(['UPDATE', 'FLAG_DISPUTE', 'SKIP', 'INVALIDATE'])('rejects contradictory full-scope count before model can propose %s', async () => {
+    let calls = 0;
+    const retrieval = makeOkRetrieval([makeHit()]);
+    if (retrieval.status !== 'OK') throw new Error('Expected OK fixture');
+    retrieval.data.diagnostics.fallback_steps.push('historical_metadata_comparison');
+    retrieval.data.diagnostics.candidate_count = 2;
+    const result = await new DefaultMemoryUpdate({ chatProvider: controlledProvider(['{}'], () => { calls++; }) }).proposeUpdate({
+      request_id: 'req_count_conflict', subject: { type: 'company', id: COMPANY_A }, auth: authReadOnlyA,
+      candidate: makeCandidate(), retrieval,
+    });
+    expect(calls).toBe(0);
+    expect(result.status).toBe('ERROR');
+    expect('data' in result).toBe(false);
+  });
+  it('accepts full historical metadata comparison while retaining the vector limitation', () => {
+    const retrieval = makeOkRetrieval([makeHit()]);
+    if (retrieval.status !== 'OK') throw new Error('Expected OK fixture');
+    retrieval.data.diagnostics.fallback_steps.push('historical_metadata_comparison');
+    retrieval.data.diagnostics.warnings.push('All verified old Memories retained; weights only order results. Historical vectors unavailable; Retrieval does not decide fact identity');
+    expect(assessRetrievalCompleteness(retrieval).retrievalStatus).toBe('complete');
+  });
+
+  it('rejects mismatched and duplicate full comparison hit counts', () => {
+    const retrieval = makeOkRetrieval([makeHit()]);
+    if (retrieval.status !== 'OK') throw new Error('Expected OK fixture');
+    retrieval.data.diagnostics.fallback_steps.push('historical_metadata_comparison');
+    retrieval.data.diagnostics.candidate_count = 2;
+    expect(assessRetrievalCompleteness(retrieval).retrievalStatus).toBe('degraded');
+    retrieval.data.hits.push(makeHit());
+    expect(assessRetrievalCompleteness(retrieval).retrievalStatus).toBe('degraded');
+  });
+});
+
+it('rejects UPDATE of a same-topic memory with a different explicit subject', async () => {
+  const provider = controlledProvider([JSON.stringify({ decision_status: 'decided', action: 'UPDATE', subtype: 'evolve', target_memory_id: 'mem_001', reason: '错误合并主体', evidence_refs: [{ source_type: 'document_chunk', document_id: 'doc_005', chunk_id: 'chk_010' }], proposed_patch: { title: null, body_markdown: '两个主体被错误合并[S1][S2]。', time_info: null, tracking_status_proposal: null, risk_status_proposal: null, verification_status_proposal: null }, suggested_related_memory_ids: [] })]);
+  const result = await new DefaultMemoryUpdate({ chatProvider: provider, maxRetries: 0 }).proposeUpdate({ request_id: 'req_subject_mismatch', subject: { type: 'company', id: COMPANY_A }, auth: authReadOnlyA, candidate: makeCandidate({ subject_key: 'entity_b' }), retrieval: makeOkRetrieval([makeHit({ subject_key: 'entity_a' })]) });
+  expect(result.status).toBe('ERROR');
+});
+
 function controlledProvider(
   responses: Array<string | Error>,
   onRequest?: (req: ChatCompletionRequest, index: number) => void,

@@ -12,6 +12,7 @@ import type { z } from 'zod';
 import type { CandidateMemory, HistoricalSnapshot, MemoryHit } from '../domain/memory.js';
 import type { RetrievalResult, sourceEvidenceSchema } from '../domain/operations.js';
 import type { SourceRef } from '../domain/primitives.js';
+import { HISTORICAL_METADATA_COMPARISON, HISTORICAL_VECTOR_LIMITATION } from '../retrieval/update-diagnostics.js';
 
 export type SourceEvidence = z.infer<typeof sourceEvidenceSchema>;
 
@@ -89,6 +90,7 @@ export interface RetrievalCompletenessAssessment {
   retrievalStatus: 'complete' | 'degraded';
   candidatePoolTruncated: boolean;
   candidateCount: number;
+  candidateCountContradiction: boolean;
   degradationReasons: string[];
 }
 
@@ -113,6 +115,7 @@ export function assessRetrievalCompleteness(
       retrievalStatus: 'degraded',
       candidatePoolTruncated: false,
       candidateCount: 0,
+      candidateCountContradiction: false,
       degradationReasons: [`Unexpected retrieval status: ${retrieval.status}`],
     };
   }
@@ -123,16 +126,26 @@ export function assessRetrievalCompleteness(
       retrievalStatus: 'degraded',
       candidatePoolTruncated: false,
       candidateCount: 0,
+      candidateCountContradiction: false,
       degradationReasons: ['Retrieval NO_MATCH envelope is missing diagnostics data'],
     };
   }
 
   const degradationReasons: string[] = [];
   let candidatePoolTruncated = false;
+  let candidateCountContradiction = false;
+
+  if (data.diagnostics.fallback_steps.includes(HISTORICAL_METADATA_COMPARISON)) {
+    const ids = data.hits.map(hit => hit.metadata.memory_id);
+    if (data.diagnostics.candidate_count !== ids.length || new Set(ids).size !== ids.length) {
+      candidateCountContradiction = true;
+      degradationReasons.push('Full comparison candidate_count does not match unique hits');
+    }
+  }
 
   for (const step of data.diagnostics.fallback_steps) {
     const cleanedStep = sanitizeInlineMetadata(step, 120);
-    if (!cleanedStep || BENIGN_FALLBACK_STEP_PATTERN.test(cleanedStep)) continue;
+    if (!cleanedStep || cleanedStep === HISTORICAL_METADATA_COMPARISON || BENIGN_FALLBACK_STEP_PATTERN.test(cleanedStep)) continue;
     if (TRUNCATION_WARNING_PATTERN.test(cleanedStep)) {
       candidatePoolTruncated = true;
     }
@@ -140,6 +153,7 @@ export function assessRetrievalCompleteness(
   }
 
   for (const warning of data.diagnostics.warnings) {
+    if (warning === HISTORICAL_VECTOR_LIMITATION && data.diagnostics.fallback_steps.includes(HISTORICAL_METADATA_COMPARISON)) continue;
     if (TRUNCATION_WARNING_PATTERN.test(warning)) {
       candidatePoolTruncated = true;
       degradationReasons.push(sanitizeInlineMetadata(warning, 200));
@@ -155,6 +169,7 @@ export function assessRetrievalCompleteness(
     retrievalStatus,
     candidatePoolTruncated,
     candidateCount: data.diagnostics.candidate_count,
+    candidateCountContradiction,
     degradationReasons,
   };
 }

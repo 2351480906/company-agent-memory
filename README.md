@@ -8,7 +8,7 @@
 
 ## 开发状态
 
-当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 六个端口和 Retrieval 的 buildRetrievalFilter、retrieveForRead、retrieveForUpdate 三个端口已实现。Extraction/Update 正式业务逻辑由协作者负责。前端仍使用虚构演示案例，未接入正式记忆库。
+当前提供已冻结 V1.3 公共契约 `1.3.0`：TypeScript/Zod 类型、13 个接口声明、契约测试和演示组件回归测试。CandidateMemory 已移除 claims，类别/类型/主题联合校验，结果明确区分失败、无匹配、版本冲突和幂等回执。Storage 六个端口、Retrieval 三个端口，以及 Extraction、Update 各一个正式端口已实现。前端仍使用虚构演示案例，未接入正式记忆库。
 
 D01–D13 已按最终技术复审和维护者授权冻结；默认 formalPolicy 启用五类 41 主题、七个跟踪状态、四个风险状态及独立 risk。详见 [`docs/architecture/V1.3-contract-decisions.md`](./docs/architecture/V1.3-contract-decisions.md)。Storage 草稿 `storage-wip-before-demo-ui` stash 本次未恢复或修改，后续适配需另行检查。测试 mock 不能进入正式业务运行路径。
 
@@ -243,3 +243,11 @@ R4 本地完整验证：`pnpm typecheck`、`pnpm test`（398通过、1项真实Q
 PR #8 限定整改：Update 返回全部已验证合法旧快照，匹配线索只决定顺序；有限且明确的完整列举语句在结构化范围下走全量读取，否则返回 INVALID_INPUT；来源授权拒绝保持 FORBIDDEN。整改后本地测试 402 通过、1 项真实 Qwen 烟测跳过，新增 4 项 R4 回归。未改冻结契约、迁移或依赖。
 
 PR #8 最后限定整改：单主题完整列举要求可信结构化 topic_keys 只有对应主题；额外主题返回 INVALID_INPUT，保持原明确条件不变。新增当前及历史真实 SQLite 回归；普通 focused 和合法结构化多主题读取保持原行为。
+
+## PR #9/#10 后跨模块安全整改
+
+Extraction 的 Context role、source_type 与底层来源通过 SourceStorage 的内部授权读取适配器验证；未知、AI 或合成消息不能作为正式事实引用，具备底层原始资料时须引用已验证来源。候选去重保留数值、否定、时间与独立引用；不一致重试保留既有合法候选及失败诊断。
+
+Update 与 Retrieval 共享确定性完整比较诊断常量，核对全量候选数量与唯一 ID；历史向量不可用但全部旧快照已提供时可继续关系判断，PARTIAL、缺证据和缺目标仍阻断不安全决策。明确不同 subject_key 的普通原地更新或同身份争议被拒绝。
+
+`tests/integration/four-module.test.ts` 使用真实 SourceStorage、RetrievalService、Extraction、Update、SQLite、Markdown 和测试可控模型响应串联调用。工程测试不等于真实模型烟测或 T01–T21 完整业务验收；Agent、Profile、Synthesis 及资料兜底仍未实现。

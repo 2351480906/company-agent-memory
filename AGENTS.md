@@ -17,8 +17,8 @@
 |---|---|
 | `src/storage/` | 本项目负责人：Markdown/YAML、SQLite、版本快照、Writer、来源解析、索引同步/重建、一致性与恢复。唯一正式记忆写入入口。 |
 | `src/retrieval/` | 本项目负责人：Read/Update Retrieval、过滤、召回、融合、排序、降级和上下文组织。只读，不决定或执行更新。 |
-| `src/extraction/` | 协作者：当前仅公共接口、类型与测试 mock，不实现正式提取业务逻辑。 |
-| `src/update/` | 协作者：当前仅公共接口、类型与测试 mock，不实现正式更新决策。 |
+| `src/extraction/` | 已实现正式主题级候选提取；Context 信任信息经 Storage 内部授权读取，AI 消息仅作辅助上下文。 |
+| `src/update/` | 已实现正式更新提案；不直接调用 Writer，须接收可信宿主传入的真实 Retrieval 结果。 |
 | `src/domain/` | 共同维护的公共类型、运行时 Schema、主题与状态枚举；修改契约须同步协作文档并先对齐。 |
 | `src/profile/`, `src/agent/` | 共同集成；初始化阶段只设接口边界。 |
 | `src/providers/` | 模型适配边界；不得把模型调用耦合进业务规则。 |
@@ -57,7 +57,7 @@
 - 各端口成功/部分/失败与 data 内容联合校验。Retrieval NO_MATCH 保留诊断；ERROR/PARTIAL 不授权 ADD。commit PARTIAL 仅为已发布但索引待恢复；不确定发布须保留同 operation_id 恢复，禁止重复 ADD。SKIP 重放无版本/事件。
 - [Sn] 对应该版本 source_refs[n-1]；重排/去重同步重写正文，保留不可变历史。结构验证不等于来源真实性/权限验证。
 - 全部端口的可信入口先验证最小请求头，识别 User 后返回 UNSUPPORTED_SUBJECT，再授权 FORBIDDEN，再完整 Schema 验证 INVALID_INPUT；不得把这三种状态混淆。
-- PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 完成；Extraction/Update 仍只保留接口；Retrieval R1–R4 已实现，Storage stash 不得恢复或改写。
+- PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 完成；Retrieval R1–R4、Extraction、Update 已实现，Storage stash 不得恢复或改写。
 
 - Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位/Agent 编排尚未实现。
 
