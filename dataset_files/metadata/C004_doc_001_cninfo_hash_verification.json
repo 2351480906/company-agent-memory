@@ -1,0 +1,20 @@
+{
+  "document_id": "C004_doc_001",
+  "company": "宁波方正汽车模具股份有限公司",
+  "stock_code": "300998",
+  "announcement_no": "2026-021",
+  "source_url": "https://static.cninfo.com.cn/finalpage/2026-04-29/1225239507.PDF",
+  "local_file": "data/Enterprise_Dataset/C004/original/C004_doc_001_2025年年度报告全文.pdf",
+  "http_status": 200,
+  "http_content_length_header": 6321996,
+  "http_etag": null,
+  "http_last_modified": "Tue, 28 Apr 2026 12:40:52 GMT",
+  "remote_content_length": 6321996,
+  "local_content_length": 6321996,
+  "remote_sha256": "49971c25e2e50c8fdda18a52a3bcc9ee19f5d6e320551f68901b5eb5a98c49d0",
+  "local_sha256": "49971c25e2e50c8fdda18a52a3bcc9ee19f5d6e320551f68901b5eb5a98c49d0",
+  "remote_sha256_equals_local_sha256": true,
+  "remote_content_length_equals_local_content_length": true,
+  "verified_at": "2026-11-30T07:44:35.833063+00:00",
+  "verification_tool": "python 3.12.16 (urllib.request + hashlib.sha256)"
+}
