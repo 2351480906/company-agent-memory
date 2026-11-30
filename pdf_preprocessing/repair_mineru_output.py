@@ -224,6 +224,39 @@ def block_markdown(blocks: list[dict], physical: int, image_prefix: str) -> str:
     return "\n\n".join(lines)
 
 
+def find_missing_numbers_sign_aware(raw_pypdf_text: str, repaired_markdown: str) -> list[str]:
+    """Compare financial numbers while preserving signs; only tolerate a sign mismatch
+    when raw pypdf text actually detached a standalone minus sign onto its own line."""
+    source = unwrap_wrapped_numbers(raw_pypdf_text)
+    orig_signed = Counter(n.replace("−", "-") for n in NUMBERS.findall(source))
+    rep_signed = Counter(n.replace("−", "-") for n in NUMBERS.findall(repaired_markdown))
+    exact_missing = orig_signed - rep_signed
+    if not exact_missing:
+        return []
+
+    # pypdf sometimes emits a narrow-column minus on its own line (e.g. "-\n474,714.51")
+    # so orig_signed sees "+474,714.51" while PyMuPDF correctly extracts "-474,714.51".
+    has_detached_minus = bool(re.search(r"(?:^|\n)\s*[-−]\s*(?:\n|$)", raw_pypdf_text))
+    if not has_detached_minus:
+        return list(exact_missing.elements())
+
+    # Allow an unsigned positive token from pypdf to match an extra negative token in
+    # repaired_markdown of the same magnitude, but NEVER allow a negative in pypdf to
+    # silently become positive in repaired_markdown.
+    rep_extra_neg = Counter(
+        k[1:] for k, c in (rep_signed - orig_signed).items() if k.startswith("-") for _ in range(c)
+    )
+    remaining: list[str] = []
+    for token, count in exact_missing.items():
+        if not token.startswith("-") and rep_extra_neg[token] > 0:
+            matched = min(count, rep_extra_neg[token])
+            rep_extra_neg[token] -= matched
+            remaining.extend([token] * (count - matched))
+        else:
+            remaining.extend([token] * count)
+    return remaining
+
+
 def repair_document(
     pdf_path: Path,
     root: Path,
@@ -286,12 +319,8 @@ def repair_document(
                     method = "native_pdf_text_fallback"
             output += [content, ""]
             if physical in source_text_pages | table_pages:
-                source = unwrap_wrapped_numbers(pdf_text.pages[physical - 1].extract_text() or "")
-                # Compare magnitudes because pypdf frequently detaches a narrow-column leading minus
-                # onto a separate line while PyMuPDF keeps '-123.45' intact inside the cell.
-                original_numbers = Counter(n.lstrip("-−") for n in NUMBERS.findall(source))
-                repaired_numbers = Counter(n.lstrip("-−") for n in NUMBERS.findall(content))
-                missing = list((original_numbers - repaired_numbers).elements())
+                raw_page_text = pdf_text.pages[physical - 1].extract_text() or ""
+                missing = find_missing_numbers_sign_aware(raw_page_text, content)
                 zero_tables = (physical in table_pages) and (len(tables) == 0)
                 entry = {
                     "physical_page": physical,

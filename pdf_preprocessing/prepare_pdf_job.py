@@ -36,7 +36,8 @@ def main() -> int:
         f"  -ChunkSize {args.chunk_size} -Tier {rec['tier']} -OcrMode {rec['ocr_mode']}{dml_flag} `\n"
         f"  -OutputDir {ps_quote(str(output))}"
     )
-    job = {"source_pdf": str(pdf), "classification_report": str(report),
+    source_ref = f"../original/{pdf.name}" if pdf.parent.name.lower() == "original" else pdf.name
+    job = {"source_pdf": source_ref, "classification_report": report.name,
            "classification": data["classification"], "recommended_command": command,
            "note": "Command is prepared only; MinerU was not run."}
     job_path = report.with_name(pdf.stem + ".mineru_job.json")

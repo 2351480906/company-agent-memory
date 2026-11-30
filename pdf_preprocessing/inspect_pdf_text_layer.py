@@ -31,13 +31,14 @@ def main() -> None:
     else:
         classification = "mostly_scanned"
         recommendation = {"tier": "standard", "ocr_mode": "ocr", "reason": "most pages have little usable text"}
-    report = {"source_pdf": str(pdf), "pages": len(counts),
+    default_dir = pdf.parent.parent / "derived" if pdf.parent.name.lower() == "original" else pdf.parent / "reports"
+    output = args.output or default_dir / (pdf.stem + ".text_layer_report.json")
+    source_ref = f"../original/{pdf.name}" if pdf.parent.name.lower() == "original" else pdf.name
+    report = {"source_pdf": source_ref, "pages": len(counts),
               "classification": classification, "native_text_page_ratio": round(ratio, 4),
               "recommended_parse": recommendation, "pages_under_80_chars": low,
               "pages_without_text": empty, "text_chars_per_page": counts,
               "note": "Text length is a heuristic; visually inspect low-text pages and tables."}
-    default_dir = pdf.parent.parent / "derived" if pdf.parent.name.lower() == "original" else pdf.parent / "reports"
-    output = args.output or default_dir / (pdf.stem + ".text_layer_report.json")
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"{classification}: {len(counts)} pages, {len(low)} under 80 chars, {len(empty)} empty; {output}")

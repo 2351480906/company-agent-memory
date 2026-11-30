@@ -2,3 +2,8 @@
 mineru==4.2.3
 pypdf==7.1.1
 PyMuPDF==1.26.5
+
+# Explicit local FastAPI PDF auto-ingest & deduplication service dependencies
+fastapi>=0.115,<1
+uvicorn>=0.30,<1
+python-multipart>=0.0.9,<1

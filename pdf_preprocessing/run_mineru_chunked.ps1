@@ -1,6 +1,6 @@
 param(
     [Parameter(Mandatory = $true)][string]$InputPath,
-    [ValidateRange(1, 1000)][int]$ChunkSize = 40,
+    [ValidateRange(1, 1000)][int]$ChunkSize = 50,
     [ValidateSet('flash','basic','standard','advanced')][string]$Tier = 'flash',
     [ValidateSet('auto','txt','ocr')][string]$OcrMode = 'txt',
     [ValidateSet('auto','modelscope','huggingface','local')][string]$ModelSource = 'auto',

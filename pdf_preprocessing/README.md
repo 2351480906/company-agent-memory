@@ -174,7 +174,7 @@ Set-Location '.\pdf_preprocessing'
 | --- | --- | --- |
 | `setup_env.ps1` | 部署 | 创建 `.venv_mineru` / `.venv_mineru_dml` 虚拟环境、安装依赖并初始化 `.mineru_home/config.yaml` |
 | `download_mineru_models.ps1` | 模型 | 封装 `mineru-kit models`，一键下载、查看与校验本地 MinerU 权重 |
-| `requirements.txt` | 依赖 | 常规环境核心依赖（`mineru`、`pypdf`、`PyMuPDF`） |
+| `requirements.txt` | 依赖 | 常规环境与本地 FastAPI 服务核心依赖（`mineru`、`pypdf`、`PyMuPDF`、`fastapi`、`uvicorn`、`python-multipart`） |
 | `requirements-dml.txt` | 依赖 | DirectML GPU 环境依赖（含 `onnxruntime-directml`） |
 | `inspect_pdf_text_layer.py` | 判型 | 统计逐页文字层字符数，给出 `flash/txt` 或 `standard/ocr` 推荐 |
 | `prepare_pdf_job.py` | 判型 | 调用 `inspect_pdf_text_layer.py`，生成任务记录并打印可直接复制的解析命令 |
@@ -188,19 +188,23 @@ Set-Location '.\pdf_preprocessing'
 | `verify_mineru_output.py` | 审计（单次） | 配合 `run_mineru.ps1` 做单目录逐页数字比对并生成 `source_text_recovery.md` |
 | `make_hybrid_markdown.py` | 复核（单次） | 配合 `run_mineru.ps1` 生成单目录复核稿 `markdown_hybrid_review.md` |
 | `examples/c001_repair_mineru_tables.py` | 示例兼容 | 早期 C001 招股书修复脚本封装（保留以兼容历史命令；新文档请直接使用 `repair_mineru_output.py`） |
-| `auto_convert_pdf.py` | 全自动编排 | 单入口自动流程：按 SHA-256 查重复用已有数据集 Markdown，未命中时自动判型、分块解析、审计与表格/OCR 修复 |
-| `pdf_ingest_server.py` | 本地 Web 服务 | FastAPI 接口（`/api/pdf/health`、`/api/pdf/index`、`/api/pdf/upload`、`/api/pdf/jobs/{id}`），供前端上传对接 |
-| `start_pdf_service.ps1` | 服务启动 | 一键启动本地 PDF 自动解析与查重服务（默认监听 `http://127.0.0.1:8765`） |
-| `tests/test_preprocessing.py` | 单元测试 | 覆盖折行数字拼接、表格清洗、OCR 去重、ZIP 解压安全与分块审计边界用例 |
-| `tests/test_auto_convert.py` | 集成测试 | 覆盖 25 份数据集 SHA-256 查重复用、FastAPI 上传复用与路径安全校验 |
+| `auto_convert_pdf.py` | 全自动编排 | 单入口自动流程：按 SHA-256（支持 `company_id` 范围）查重复用已通过完整验收的数据集 Markdown；未命中时不可变归档原件、临时目录解析并原子发布 |
+| `pdf_ingest_server.py` | 本地 Web 服务 | 仅用于 PDF 预处理的本地 FastAPI 工具服务（`/api/pdf/health`、`/api/pdf/index`、`/api/pdf/upload`、`/api/pdf/jobs/{id}`、`/api/pdf/markdown`）；不触碰正式 SQLite 记忆表 |
+| `start_pdf_service.ps1` | 服务启动 | 一键启动本地 PDF 自动解析与查重服务（默认强制监听 `127.0.0.1:8765`；非本机监听需显式设置 `-AuthToken` / `PDF_SERVICE_TOKEN`） |
+| `tests/test_preprocessing.py` | 单元测试 | 覆盖折行数字拼接、符号敏感校验、表格清洗、OCR 去重、ZIP Bomb 安全与分块审计边界用例 |
+| `tests/test_auto_convert.py` | 集成测试 | 覆盖 25 份数据集查重复用、不可变归档防覆盖、队列上限、鉴权校验与路径安全校验 |
 
 ### 启动前端上传自动解析服务
 
-在 `pdf_preprocessing/` 下启动本地 FastAPI 服务（默认 `http://127.0.0.1:8765`），即可与 `company-agent-memory` 的 Vite 前端（`/api/pdf` 代理）联调：
+> **模块边界说明**：`pdf_ingest_server.py` 仅作为**本地 PDF 预处理与查重工具服务**，不修改正式 SQLite 记忆表，也不承担 Memory Extraction / Memory Update 决策。
+
+在 `pdf_preprocessing/` 下启动本地 FastAPI 服务（默认仅监听 `http://127.0.0.1:8765`；如需非本机监听，必须同时传入 16 位以上 `-AuthToken` 或设置 `PDF_SERVICE_TOKEN`），即可与 `company-agent-memory` 的 Vite 开发代理（`/api/pdf`）联调：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start_pdf_service.ps1
 ```
+
+> **Git 忽略提示**：本地虚拟环境（`../.venv_mineru*`）与模型权重（`../.mineru_*`、`../.modelscope_cache`）位于上一级运行根目录，由仓库根目录 `.gitignore` 负责排除，不要直接 `git add -f`。
 
 也可直接在命令行对单个 PDF 执行查重/自动转换：
 

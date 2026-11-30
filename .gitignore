@@ -170,3 +170,12 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+# Local Python / MinerU preprocessing runtime & model weights (not committed)
+/.venv_mineru/
+/.venv_mineru_dml/
+/.mineru_home/
+/.mineru_models/
+/.modelscope_cache/
+/.mineru_cache/
+/.mineru_tools/
+/.mineru_python/

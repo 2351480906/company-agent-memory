@@ -10,12 +10,19 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
+import shutil
 from urllib.parse import quote
 
 
 def is_table_markup(text: str) -> bool:
     lowered = text.lower()
-    return "<table" in lowered or "<tr" in lowered or "<td" in lowered
+    if "<table" in lowered or "<tr" in lowered or "<td" in lowered:
+        return True
+    # Protect Markdown pipe tables (header/separator row or pipe-delimited rows)
+    if re.search(r"^\s*\|(?:[^|\n]*\|){2,}\s*$", text, flags=re.MULTILINE):
+        return True
+    return False
 
 
 def collapse_tandem_repetitions(
@@ -79,7 +86,9 @@ def main() -> int:
     parser.add_argument("--min-unit", type=int, default=12)
     parser.add_argument("--min-repeats", type=int, default=3)
     parser.add_argument("--overwrite", action="store_true",
-                        help="Allow overwriting an existing combined_ocr_cleaned.md (e.g. manually proofread copy)")
+                        help="Allow overwriting an existing combined_ocr_cleaned.md (automatically backs up first)")
+    parser.add_argument("--overwrite-proofread", action="store_true",
+                        help="Explicitly allow overwriting a directory that has ocr_proofread_summary.md")
     args = parser.parse_args()
     if args.min_unit < 1:
         parser.error("--min-unit must be >= 1")
@@ -88,11 +97,20 @@ def main() -> int:
 
     root = args.result.resolve()
     markdown = root / "combined_ocr_cleaned.md"
-    if markdown.exists() and not args.overwrite:
+    proofread_marker = root / "ocr_proofread_summary.md"
+    if proofread_marker.is_file() and markdown.exists() and not args.overwrite_proofread:
+        parser.error(
+            f"Refusing to overwrite manually proofread {markdown.name} ({proofread_marker.name} exists). "
+            "Pass --overwrite-proofread to force replacement."
+        )
+    if markdown.exists() and not (args.overwrite or args.overwrite_proofread):
         parser.error(
             f"Refusing to overwrite existing {markdown.name} (may contain manual proofreading). "
             "Pass --overwrite to replace it."
         )
+    if markdown.exists():
+        backup = root / "combined_ocr_cleaned.md.bak"
+        shutil.copy2(markdown, backup)
 
     manifest = json.loads((root / "merge_manifest.json").read_text(encoding="utf-8"))
     output = ["# Cleaned OCR Markdown", "", "<!-- Consecutive duplicate OCR fragments were collapsed. -->", ""]

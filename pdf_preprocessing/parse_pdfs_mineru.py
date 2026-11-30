@@ -17,6 +17,11 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 
 
 REQUIRED = {"markdown.md", "middle_json.json", "structured_content.json"}
+MAX_ZIP_FILES = 5000
+MAX_ZIP_SINGLE_BYTES = 100 * 1024 * 1024
+MAX_ZIP_TOTAL_BYTES = 500 * 1024 * 1024
+MAX_ZIP_RATIO = 100.0
+DEFAULT_PARSE_TIMEOUT_SECONDS = 1800
 
 
 def sha256(path: Path) -> str:
@@ -27,10 +32,21 @@ def sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def safe_extract(archive: Path, destination: Path) -> None:
+def safe_extract(
+    archive: Path,
+    destination: Path,
+    *,
+    max_files: int = MAX_ZIP_FILES,
+    max_single_bytes: int = MAX_ZIP_SINGLE_BYTES,
+    max_total_bytes: int = MAX_ZIP_TOTAL_BYTES,
+    max_ratio: float = MAX_ZIP_RATIO,
+) -> None:
     dest_root = destination.resolve()
     with zipfile.ZipFile(archive) as zf:
         members = zf.infolist()
+        if len(members) > max_files:
+            raise ValueError(f"ZIP contains too many entries ({len(members)} > {max_files})")
+        total_uncompressed = 0
         for member in members:
             raw_name = member.filename
             win_path = PureWindowsPath(raw_name)
@@ -45,6 +61,14 @@ def safe_extract(archive: Path, destination: Path) -> None:
                 raise ValueError(f"Unsafe ZIP member: {raw_name}")
             if (member.external_attr >> 16) & 0o170000 == 0o120000:
                 raise ValueError(f"ZIP symlink is not allowed: {raw_name}")
+            if member.file_size > max_single_bytes:
+                raise ValueError(f"ZIP entry exceeds single-file limit: {raw_name} ({member.file_size} bytes)")
+            total_uncompressed += member.file_size
+            if total_uncompressed > max_total_bytes:
+                raise ValueError(f"ZIP total uncompressed size exceeds limit ({total_uncompressed} > {max_total_bytes})")
+            if member.file_size > 1024 * 1024:
+                if member.compress_size == 0 or (member.file_size / member.compress_size) > max_ratio:
+                    raise ValueError(f"Suspicious ZIP compression ratio for entry: {raw_name}")
             target = (dest_root / Path(*name.parts)).resolve()
             if not target.is_relative_to(dest_root):
                 raise ValueError(f"Unsafe ZIP extraction target: {raw_name}")
@@ -65,7 +89,7 @@ def find_payload(root: Path) -> Path:
 
 
 def parse_one(pdf: Path, output: Path, mineru: str, tier: str, model_source: str | None,
-              pages: str, ocr_mode: str) -> str:
+              pages: str, ocr_mode: str, timeout: int = DEFAULT_PARSE_TIMEOUT_SECONDS) -> str:
     suffix = "" if pages == "all" else ("__pages_" + pages.replace(",", "_").replace("-", "to")
                                             + "__" + tier + "_" + ocr_mode)
     target = output / (pdf.stem + suffix)
@@ -100,8 +124,21 @@ def parse_one(pdf: Path, output: Path, mineru: str, tier: str, model_source: str
         if model_source:
             env["MINERU_MODEL_SOURCE"] = model_source
         log = work / "mineru.log"
-        with log.open("w", encoding="utf-8") as stream:
-            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, env=env, check=False)
+        try:
+            with log.open("w", encoding="utf-8") as stream:
+                result = subprocess.run(
+                    command,
+                    stdout=stream,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                    check=False,
+                    timeout=timeout if timeout > 0 else None,
+                )
+        except subprocess.TimeoutExpired as exc:
+            failure = output / f"{pdf.stem}.timeout.log"
+            if log.is_file():
+                shutil.copy2(log, failure)
+            raise TimeoutError(f"MinerU timed out after {timeout}s on {pdf.name}; see {failure}") from exc
         if result.returncode:
             failure = output / f"{pdf.stem}.failed.log"
             shutil.copy2(log, failure)
@@ -143,6 +180,8 @@ def main() -> int:
     parser.add_argument("--ocr-mode", choices=("auto", "txt", "ocr"), default="auto")
     parser.add_argument("--mineru", default="mineru-kit", help="Path to mineru-kit executable")
     parser.add_argument("--model-source", choices=("huggingface", "modelscope", "local"))
+    parser.add_argument("--timeout", type=int, default=DEFAULT_PARSE_TIMEOUT_SECONDS,
+                        help="Subprocess timeout in seconds (0 disables timeout)")
     parser.add_argument("--all", action="store_true", help="Required to process multiple PDFs")
     args = parser.parse_args()
     source = args.input.resolve()
@@ -169,7 +208,7 @@ def main() -> int:
     for pdf in files:
         try:
             print(parse_one(pdf, output, args.mineru, args.tier, args.model_source,
-                            args.pages, args.ocr_mode), flush=True)
+                            args.pages, args.ocr_mode, timeout=args.timeout), flush=True)
         except Exception as exc:
             failures += 1
             print(f"FAIL {pdf.name}: {exc}", file=sys.stderr, flush=True)

@@ -8,7 +8,8 @@
 param(
     [string]$BindHost = '127.0.0.1',
     [int]$Port = 8765,
-    [string]$DatasetRoot = ''
+    [string]$DatasetRoot = '',
+    [string]$AuthToken = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -19,12 +20,21 @@ if (-not (Test-Path -LiteralPath $Python)) {
     throw 'Python environment .venv_mineru is missing. Run .\setup_env.ps1 first.'
 }
 
+$LoopbackHosts = @('127.0.0.1', 'localhost', '::1')
+$EffectiveToken = if ($AuthToken) { $AuthToken } else { $env:PDF_SERVICE_TOKEN }
+if (($LoopbackHosts -notcontains $BindHost.ToLowerInvariant()) -and (-not $EffectiveToken -or $EffectiveToken.Length -lt 16)) {
+    throw "Refusing to bind non-loopback host '$BindHost' without a PDF_SERVICE_TOKEN (or -AuthToken) of at least 16 characters."
+}
+
 $env:USERPROFILE = $RuntimeRoot
 $env:MINERU_HOME = Join-Path $RuntimeRoot '.mineru_home'
 $env:HF_HOME = Join-Path $RuntimeRoot '.mineru_models'
 $env:MODELSCOPE_CACHE = Join-Path $RuntimeRoot '.modelscope_cache'
 $env:PDF_SERVICE_HOST = $BindHost
 $env:PDF_SERVICE_PORT = "$Port"
+if ($AuthToken) {
+    $env:PDF_SERVICE_TOKEN = $AuthToken
+}
 if ($DatasetRoot) {
     $env:PDF_DATASET_ROOT = (Resolve-Path -LiteralPath $DatasetRoot).Path
 }

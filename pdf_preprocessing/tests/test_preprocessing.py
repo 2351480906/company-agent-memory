@@ -121,6 +121,18 @@ class TestRepairMineruOutput(unittest.TestCase):
         )
         self.assertEqual(rmo.table_markdown([["", None], [None, ""]]), "")
 
+    def test_sign_aware_number_comparison_catches_sign_loss(self) -> None:
+        # Intact negative in pypdf turning positive in repaired markdown MUST be flagged
+        self.assertEqual(
+            rmo.find_missing_numbers_sign_aware("亏损 -123,456.78 元", "| 亏损 | 123,456.78 |"),
+            ["-123,456.78"],
+        )
+        # Detached minus on its own line in pypdf matching intact negative in PyMuPDF is tolerated
+        self.assertEqual(
+            rmo.find_missing_numbers_sign_aware("-\n474,714.51", "| -474,714.51 |"),
+            [],
+        )
+
 
 class TestCleanOcrRepetitions(unittest.TestCase):
     def test_collapses_pathological_repeats_and_respects_min_repeats(self) -> None:
@@ -143,8 +155,22 @@ class TestCleanOcrRepetitions(unittest.TestCase):
     def test_protects_html_tables_from_cell_deletion(self) -> None:
         html_nums = "<tr><td>0.00</td><td>0.00</td><td>0.00</td><td>0.00</td></tr>"
         html_empty = "<tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>"
+        md_pipe = "| 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 |"
         self.assertEqual(cor.collapse_tandem_repetitions(html_nums), (html_nums, []))
         self.assertEqual(cor.collapse_tandem_repetitions(html_empty), (html_empty, []))
+        self.assertEqual(cor.collapse_tandem_repetitions(md_pipe), (md_pipe, []))
+
+    def test_refuses_to_overwrite_proofread_ocr_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "combined_ocr_cleaned.md").write_text("# Proofread\n", encoding="utf-8")
+            (root / "ocr_proofread_summary.md").write_text("# Proofread log\n", encoding="utf-8")
+            proc = subprocess.run(
+                [sys.executable, str(PROJECT_ROOT / "clean_ocr_repetitions.py"), str(root), "--overwrite"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertEqual((root / "combined_ocr_cleaned.md").read_text(encoding="utf-8"), "# Proofread\n")
 
     def test_markdown_for_block_headings_and_url_encoded_images(self) -> None:
         self.assertEqual(
@@ -179,6 +205,14 @@ class TestParsePdfsMineruSecurity(unittest.TestCase):
                 zf.writestr(info, "/etc/passwd")
             with self.assertRaises(ValueError):
                 ppm.safe_extract(bad_sym, root / "out_sym")
+
+            bomb = root / "bomb.zip"
+            with zipfile.ZipFile(bomb, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("huge.txt", "0" * (2 * 1024 * 1024))
+            with self.assertRaises(ValueError):
+                ppm.safe_extract(bomb, root / "out_bomb", max_total_bytes=1024 * 1024)
+            with self.assertRaises(ValueError):
+                ppm.safe_extract(bomb, root / "out_bomb_ratio", max_ratio=20.0)
 
     def test_find_payload_validates_required_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

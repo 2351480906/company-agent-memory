@@ -98,12 +98,13 @@ def merge(pdf: Path, root: Path, sections: list[tuple[int, int]], tier: str, ocr
 def main() -> int:
     parser = argparse.ArgumentParser(description="Sequential page-range parsing and Markdown merge")
     parser.add_argument("pdf", type=Path)
-    parser.add_argument("--chunk-size", type=int, default=40)
+    parser.add_argument("--chunk-size", type=int, default=50)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--tier", choices=("flash", "basic", "standard", "advanced"), default="flash")
     parser.add_argument("--ocr-mode", choices=("auto", "txt", "ocr"), default="txt")
     parser.add_argument("--mineru", default="mineru-kit")
     parser.add_argument("--model-source", choices=("huggingface", "modelscope", "local"), default=None)
+    parser.add_argument("--timeout", type=int, default=1800, help="Per-chunk MinerU timeout in seconds")
     parser.add_argument("--merge-only", action="store_true", help="Rebuild combined.md from existing chunks; does not run MinerU")
     args = parser.parse_args()
     pdf = args.pdf.resolve()
@@ -119,7 +120,8 @@ def main() -> int:
     if not args.merge_only:
         for start, end in sections:
             print(parse_one(pdf, root / "chunks", args.mineru, args.tier,
-                            args.model_source, f"{start}-{end}", args.ocr_mode), flush=True)
+                            args.model_source, f"{start}-{end}", args.ocr_mode,
+                            timeout=args.timeout), flush=True)
     output, findings = merge(pdf, root, sections, args.tier, args.ocr_mode)
     print(f"Merged {len(sections)} chunks: {output}; review pages: {len(findings)}")
     return 2 if findings else 0
