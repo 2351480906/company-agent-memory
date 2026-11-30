@@ -89,6 +89,65 @@ def _create_windows_kill_on_close_job():
     return job
 
 
+def _resume_suspended_process_threads(pid: int) -> int:
+    """Resume all suspended threads belonging to `pid` using documented kernel32 Toolhelp APIs."""
+    import ctypes
+    from ctypes import wintypes
+
+    TH32CS_SNAPTHREAD = 0x00000004
+    THREAD_SUSPEND_RESUME = 0x0002
+    INVALID_HANDLE_VALUE = wintypes.HANDLE(-1).value
+
+    class _THREADENTRY32(ctypes.Structure):
+        _fields_ = [
+            ("dwSize", wintypes.DWORD),
+            ("cntUsage", wintypes.DWORD),
+            ("th32ThreadID", wintypes.DWORD),
+            ("th32OwnerProcessID", wintypes.DWORD),
+            ("tpBasePri", wintypes.LONG),
+            ("tpDeltaPri", wintypes.LONG),
+            ("dwFlags", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Thread32First.argtypes = [wintypes.HANDLE, ctypes.POINTER(_THREADENTRY32)]
+    kernel32.Thread32First.restype = wintypes.BOOL
+    kernel32.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.POINTER(_THREADENTRY32)]
+    kernel32.Thread32Next.restype = wintypes.BOOL
+    kernel32.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.OpenThread.restype = wintypes.HANDLE
+    kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
+    kernel32.ResumeThread.restype = wintypes.DWORD
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)
+    if not snap or snap == INVALID_HANDLE_VALUE:
+        raise OSError("CreateToolhelp32Snapshot failed while resuming suspended process")
+    resumed = 0
+    try:
+        entry = _THREADENTRY32()
+        entry.dwSize = ctypes.sizeof(_THREADENTRY32)
+        ok = kernel32.Thread32First(snap, ctypes.byref(entry))
+        while ok:
+            if entry.th32OwnerProcessID == pid:
+                hthread = kernel32.OpenThread(THREAD_SUSPEND_RESUME, False, entry.th32ThreadID)
+                if hthread:
+                    try:
+                        prev_count = kernel32.ResumeThread(hthread)
+                        if prev_count != 0xFFFFFFFF:
+                            resumed += 1
+                    finally:
+                        kernel32.CloseHandle(hthread)
+            entry.dwSize = ctypes.sizeof(_THREADENTRY32)
+            ok = kernel32.Thread32Next(snap, ctypes.byref(entry))
+    finally:
+        kernel32.CloseHandle(snap)
+    return resumed
+
+
 def _terminate_process_tree(proc: subprocess.Popen, *, job_handle=None) -> None:
     """Unconditionally terminate a subprocess and ALL descendant processes, even if
     the direct parent already exited while grandchildren still hold stdio pipes open."""
@@ -96,7 +155,11 @@ def _terminate_process_tree(proc: subprocess.Popen, *, job_handle=None) -> None:
         if job_handle is not None:
             try:
                 import ctypes
-                ctypes.windll.kernel32.TerminateJobObject(job_handle, 1)
+                from ctypes import wintypes
+                kernel32 = ctypes.windll.kernel32
+                kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+                kernel32.TerminateJobObject.restype = wintypes.BOOL
+                kernel32.TerminateJobObject(job_handle, 1)
             except Exception:
                 pass
         try:
@@ -142,40 +205,56 @@ def run_subprocess_with_tree_kill(
     stderr=subprocess.PIPE,
     text: bool = True,
 ) -> subprocess.CompletedProcess:
-    """Run a subprocess in an isolated Job Object (Windows) / session (POSIX) and
-    unconditionally terminate the entire process tree on timeout."""
+    """Run a subprocess in an isolated Job Object (Windows, bound BEFORE first instruction via
+    CREATE_SUSPENDED) or session (POSIX) and unconditionally terminate the entire tree on timeout."""
+    CREATE_SUSPENDED = 0x00000004
     popen_kwargs: dict = {
         "env": env,
         "stdout": stdout,
         "stderr": stderr,
         "text": text,
     }
-    if os.name == "nt":
-        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-    else:
-        popen_kwargs["start_new_session"] = True
-
     job_handle = None
+    launched_suspended = False
     if os.name == "nt":
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
             job_handle = _create_windows_kill_on_close_job()
         except Exception:
             job_handle = None
+        if job_handle is not None:
+            flags |= CREATE_SUSPENDED
+            launched_suspended = True
+        popen_kwargs["creationflags"] = flags
+    else:
+        popen_kwargs["start_new_session"] = True
 
     proc = subprocess.Popen(command, **popen_kwargs)
     if os.name == "nt" and job_handle is not None:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.windll.kernel32
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
         try:
-            import ctypes
-            if not ctypes.windll.kernel32.AssignProcessToJobObject(job_handle, int(proc._handle)):
-                ctypes.windll.kernel32.CloseHandle(job_handle)
+            assigned = kernel32.AssignProcessToJobObject(job_handle, wintypes.HANDLE(int(proc._handle)))
+            if not assigned:
+                kernel32.CloseHandle(job_handle)
                 job_handle = None
+            if launched_suspended:
+                resumed = _resume_suspended_process_threads(proc.pid)
+                if resumed == 0:
+                    raise OSError(f"Failed to resume suspended child process {proc.pid}")
         except Exception:
-            try:
-                import ctypes
-                ctypes.windll.kernel32.CloseHandle(job_handle)
-            except Exception:
-                pass
-            job_handle = None
+            _terminate_process_tree(proc, job_handle=job_handle)
+            if job_handle is not None:
+                try:
+                    kernel32.CloseHandle(job_handle)
+                except Exception:
+                    pass
+            raise
 
     effective_timeout = timeout if (timeout is not None and timeout > 0) else None
     try:
@@ -187,7 +266,11 @@ def run_subprocess_with_tree_kill(
         if os.name == "nt" and job_handle is not None:
             try:
                 import ctypes
-                ctypes.windll.kernel32.CloseHandle(job_handle)
+                from ctypes import wintypes
+                kernel32 = ctypes.windll.kernel32
+                kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+                kernel32.CloseHandle.restype = wintypes.BOOL
+                kernel32.CloseHandle(job_handle)
             except Exception:
                 pass
     return subprocess.CompletedProcess(command, proc.returncode, out, err)
