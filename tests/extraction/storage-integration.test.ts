@@ -42,6 +42,45 @@ async function createRealStorage() {
 }
 
 describe('MemoryExtraction + real SourceStorage integration', () => {
+  it.each(['document-instead-of-context', 'duplicate-context'] as const)('rejects an invalid initial Context trust record set: %s', async fault => {
+    const { store } = await createRealStorage();
+    const ingest = async (id: string) => {
+      const content = Buffer.from(`【synthetic】${id}资料。`);
+      const result = await store.ingestDocument({ request_id: `req_${id}`, operation_id: `op_${id}`, subject: { type: 'company', id: 'cmp_001' }, auth: authA, file: { filename: `${id}.md`, content, sha256: createHash('sha256').update(content).digest('hex') }, metadata: { document_type: 'basic_info', published_at: null, report_period: null } });
+      if (result.status !== 'OK') throw new Error(JSON.stringify(result));
+      return { type: 'document_chunk' as const, document_id: result.data.document_id, chunk_id: result.data.chunk_ids[0]! };
+    };
+    const requestedDoc = await ingest('requested_doc');
+    const extraDoc = await ingest('extra_doc');
+    const appended = await store.appendContext({ request_id: 'req_initial_ctx', operation_id: 'op_initial_ctx', subject: { type: 'company', id: 'cmp_001' }, auth: authA, session_id: 'sess_initial', source_type: 'real_conversation', messages: [{ message_id: 'msg_initial', role: 'assistant', body: '【synthetic】辅助说明。', source_refs: [requestedDoc], occurred_at: '2026-04-10T09:00:00.000Z' }] });
+    if (appended.status !== 'OK') throw new Error(JSON.stringify(appended));
+    const contextRef = { type: 'context_message' as const, context_id: appended.data.context_id, message_id: 'msg_initial' };
+    const documentResult = await store.resolveSources({ request_id: 'req_initial_trust', subject: { type: 'company', id: 'cmp_001' }, auth: authA, source_refs: [requestedDoc], as_of: null });
+    if (documentResult.status !== 'OK' || documentResult.data.sources[0]?.status !== 'FOUND') throw new Error('Expected verified document evidence');
+    const documentEvidence = documentResult.data.sources[0].evidence;
+    let sourceReads = 0;
+    let modelCalls = 0;
+    const storage = {
+      async resolveSources(input: Parameters<SourceStorage['resolveSources']>[0]) {
+        sourceReads++;
+        return store.resolveSources(input);
+      },
+      async resolveContextTrust(input: Parameters<SourceStorage['resolveContextTrust']>[0]) {
+        const actual = await store.resolveContextTrust(input);
+        if (actual.status !== 'OK') return actual;
+        const record = actual.data.records[0]!;
+        return { ...actual, data: { records: fault === 'document-instead-of-context'
+          ? [{ ...record, ref: requestedDoc, evidence: documentEvidence, independent_refs: [extraDoc] }]
+          : [record, { ...record, role: 'user' as const, independent_refs: [extraDoc] }] } };
+      },
+    };
+    const result = await new DefaultMemoryExtraction({ storage, maxRetries: 0, chatProvider: { model: 'controlled', async complete() { modelCalls++; return '{}'; } } }).extractCandidates({ request_id: 'req_bad_initial_trust', subject: { type: 'company', id: 'cmp_001' }, auth: authA, source_refs: [requestedDoc, contextRef] });
+    expect(result).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE' } });
+    expect('data' in result).toBe(false);
+    expect(sourceReads).toBe(1);
+    expect(modelCalls).toBe(0);
+  });
+
   it('enforces real recursive availability, company isolation, missing backing and depth limits', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));

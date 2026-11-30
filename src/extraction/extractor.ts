@@ -382,15 +382,18 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
             return extractCandidatesResultSchema.parse({ request_id: requestId, status, error: { code: status === 'ERROR' ? (trusted.status === 'ERROR' ? trusted.error.code : 'SOURCE_UNAVAILABLE') : status, message: trusted.error.message, retryable: false } });
           }
           const original = new Map(evidences.map(e => [sourceRefKey(e.ref), e]));
+          const expectedContextKeys = new Set(ctxRefs.map(sourceRefKey));
+          const seenContextKeys = new Set<string>();
           const trustedMap = new Map<string, ContextMessageTrustMeta>();
           const backing: SourceRef[] = [];
           for (const record of trusted.data.records) {
             const key = sourceRefKey(record.ref);
-            if (!original.has(key) || record.evidence.company_id !== companyId || JSON.stringify(original.get(key)) !== JSON.stringify(record.evidence)) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust and resolved evidence disagree', retryable: false } });
+            if (!expectedContextKeys.has(key) || seenContextKeys.has(key) || !original.has(key) || record.evidence.company_id !== companyId || JSON.stringify(original.get(key)) !== JSON.stringify(record.evidence)) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust and resolved evidence disagree', retryable: false } });
+            seenContextKeys.add(key);
             trustedMap.set(key, { role: record.role, source_type: record.source_type, independent_refs: record.independent_refs, has_backing_sources: record.independent_refs.length > 0 });
             for (const ref of record.independent_refs) if (!original.has(sourceRefKey(ref)) && !backing.some(item => sourceRefKey(item) === sourceRefKey(ref))) backing.push(ref);
           }
-          if (trustedMap.size !== ctxRefs.length) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust mapping incomplete', retryable: false } });
+          if (seenContextKeys.size !== ctxRefs.length) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust mapping incomplete', retryable: false } });
           contextTrustByRefKey = trustedMap;
           if (backing.length) {
             const checkedBacking = resolveSourcesResultSchema.safeParse(await this.storage.resolveSources({ request_id: validInput.request_id, subject: validInput.subject, auth: validInput.auth, source_refs: backing, as_of: null }));
