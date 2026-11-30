@@ -382,7 +382,7 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
           const key = sourceRefKey(record.ref);
           if (!original.has(key) || JSON.stringify(original.get(key)) !== JSON.stringify(record.evidence)) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust and resolved evidence disagree', retryable: false } });
           trustedMap.set(key, { role: record.role, source_type: record.source_type, independent_refs: record.independent_refs, has_backing_sources: record.independent_refs.length > 0 });
-          for (const ref of record.independent_refs) if (ref.type === 'document_chunk' && !original.has(sourceRefKey(ref))) backing.push(ref);
+          for (const ref of record.independent_refs) if (!original.has(sourceRefKey(ref)) && !backing.some(item => sourceRefKey(item) === sourceRefKey(ref))) backing.push(ref);
         }
         if (trustedMap.size !== ctxRefs.length) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust mapping incomplete', retryable: false } });
         contextTrustByRefKey = trustedMap;
@@ -391,6 +391,16 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
           if (resolvedBacking.status === 'FORBIDDEN') return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: resolvedBacking.error.message, retryable: false } });
           if (resolvedBacking.status !== 'OK' || resolvedBacking.data.sources.length !== backing.length || resolvedBacking.data.sources.some(item => item.status !== 'FOUND')) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: 'Context backing evidence unavailable', retryable: false } });
           for (const item of resolvedBacking.data.sources) if (item.status === 'FOUND') evidences.push(item.evidence);
+          const contextBacking = backing.filter(ref => ref.type === 'context_message');
+          if (contextBacking.length) {
+            const backingTrust = await this.storage.resolveContextTrust({ request_id: validInput.request_id, subject: validInput.subject, auth: validInput.auth, source_refs: contextBacking, as_of: null });
+            if (backingTrust.status !== 'OK' || backingTrust.data.records.length !== contextBacking.length) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: 'Context backing trust unavailable', retryable: false } });
+            for (const record of backingTrust.data.records) {
+              const evidence = evidences.find(item => sourceRefKey(item.ref) === sourceRefKey(record.ref));
+              if (!evidence || JSON.stringify(evidence) !== JSON.stringify(record.evidence) || record.role !== 'user' || record.source_type === 'synthetic_conversation') return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context backing is not independent evidence', retryable: false } });
+              trustedMap.set(sourceRefKey(record.ref), { role: record.role, source_type: record.source_type, independent_refs: record.independent_refs });
+            }
+          }
         }
       } else if (this.resolveContextTrust) {
         try {
