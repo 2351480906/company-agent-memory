@@ -72,6 +72,16 @@ export class SourceStorage implements MemoryStorage {
     if (!this.closed) { this.db.close(); roots.delete(this.root); this.closed = true; }
   }
 
+  /** Internal Agent read gate: recover before the host samples an Update cutoff. */
+  prepareCurrentDecision(input: { request_id: string; subject: { type: 'company'; id: string }; auth: c.AuthContext }) {
+    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema }).strict();
+    const result = c.resultSchema(z.object({ latest_changed_at: c.utcSchema.nullable() }).strict());
+    return this.invoke(input, schema, result, 'read', async value => {
+      const row = this.db.prepare('SELECT MAX(changed_at) AS latest_changed_at FROM memory_events WHERE company_id=?').get(value.subject.id);
+      return { request_id: value.request_id, status: 'OK', data: { latest_changed_at: row?.latest_changed_at === null ? null : c.utcSchema.parse(row?.latest_changed_at) } };
+    });
+  }
+
   /** Internal Agent receipt lookup; the frozen MemoryStorage ports are unchanged. */
   getPublishedEvent(input: { request_id: string; subject: { type: 'company'; id: string }; auth: c.AuthContext; operation_id: string }) {
     const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, operation_id: c.idSchema }).strict();

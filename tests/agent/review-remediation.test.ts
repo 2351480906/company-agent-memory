@@ -4,13 +4,14 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { AgentRuntime } from '../../src/agent/runtime.js';
 import { openStorageDatabase } from '../../src/storage/database.js';
 import { SourceStorage } from '../../src/storage/source-store.js';
+import * as files from '../../src/storage/source-files.js';
 import { temporaryDirectory } from '../storage/temp-dir.js';
 
 const subject = { type: 'company' as const, id: 'cmp_review' };
 const auth = { principal_id: 'trusted_host', actor_type: 'system' as const, authorized_company_ids: ['cmp_review'], capabilities: ['read' as const, 'write' as const] };
 const embeddingProvider = { descriptor: { model: 'Qwen/Qwen3-Embedding-0.6B' as const, revision: 'controlled', runtime: 'test', dimensions: 2, document_recipe: 'qwen3-document-plain-v1' as const, query_recipe: 'qwen3-query-instruct-v1' as const }, async embed(texts: readonly string[]) { return texts.map(() => [1, 0]); } };
 const running: AgentRuntime[] = [];
-afterEach(() => { for (const runtime of running.splice(0)) runtime.close(); });
+afterEach(() => { for (const runtime of running.splice(0)) runtime.close(); vi.useRealTimers(); });
 
 async function root() {
   const directory = await temporaryDirectory('agent-review-');
@@ -50,6 +51,82 @@ it('serializes same-company decisions across requests before either can ADD twic
   const db = openStorageDatabase(join(directory, 'memory.db'));
   expect((db.prepare('SELECT count(*) AS n FROM memories').get() as { n: number }).n).toBe(1);
   db.close();
+}, 15_000);
+
+it.each([false, true])('does not ADD when a queued publication recovery %s', async persistentFailure => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(new Date('2026-11-30T00:00:00.000Z'));
+  const directory = await root();
+  let releaseFirst!: () => void;
+  const firstDecisionHeld = new Promise<void>(resolve => { releaseFirst = resolve; });
+  let signalFirst!: () => void;
+  const firstDecisionEntered = new Promise<void>(resolve => { signalFirst = resolve; });
+  let signalSecondExtraction!: () => void;
+  const secondExtractionDone = new Promise<void>(resolve => { signalSecondExtraction = resolve; });
+  let extractionCalls = 0;
+  let updateCalls = 0;
+  let clockCalls = 0;
+  const runtime = await AgentRuntime.open({ root: directory, auth, allowModelOutbound: true, embeddingProvider,
+    now: () => new Date(++clockCalls === 1 ? '2026-11-30T00:00:01.000Z' : '2026-11-30T00:00:02.000Z'),
+    chatProvider: { model: 'controlled', async complete(request) {
+      const prompt = request.messages.at(-1)?.content ?? '';
+      const match = /document_id: ([A-Za-z0-9_-]+), chunk_id: ([A-Za-z0-9_-]+)/.exec(prompt);
+      if (!match) throw new Error('Expected verified source');
+      const ref = { source_type: 'document_chunk', document_id: match[1], chunk_id: match[2] };
+      if (prompt.includes('【来源清单（')) {
+        if (++extractionCalls === 2) signalSecondExtraction();
+        return JSON.stringify({ company_profile: [{ topic_key: 'main_business', title: '主营业务', body_markdown: '主营压铸件[S1]。', source_refs: [ref], time_info: null }], financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null });
+      }
+      updateCalls++;
+      if (updateCalls === 1) { signalFirst(); await firstDecisionHeld; }
+      const oldId = /mem_[a-f0-9]+/.exec(prompt)?.[0];
+      if (oldId) return JSON.stringify({ decision_status: 'decided', action: 'SKIP', subtype: null, target_memory_id: oldId, reason: '相同事实已记录', evidence_refs: [], proposed_patch: null, suggested_related_memory_ids: [] });
+      return JSON.stringify({ decision_status: 'decided', action: 'ADD', subtype: null, target_memory_id: null, reason: '首次记录', evidence_refs: [ref], proposed_patch: null, suggested_related_memory_ids: [] });
+    } },
+  });
+  running.push(runtime);
+  const original = files.materializeMemorySync;
+  let publicationAttempts = 0;
+  const fault = vi.spyOn(files, 'materializeMemorySync').mockImplementation((target, bytes) => {
+    if (persistentFailure || ++publicationAttempts === 1) {
+      original(target, bytes);
+      throw new Error('controlled final publication fault');
+    }
+    original(target, bytes);
+  });
+  let first;
+  let second;
+  try {
+    first = runtime.ingestDocument(document('req_recover_a', 'op_recover_a', '主营压铸件。'));
+    await firstDecisionEntered;
+    const firstTail = (runtime as unknown as { decisionTails: Map<string, Promise<void>> }).decisionTails.get(subject.id);
+    second = runtime.ingestDocument(document('req_recover_b', 'op_recover_b', '主营压铸件；提供加工服务。'));
+    await secondExtractionDone;
+    for (let i = 0; i < 100 && (runtime as unknown as { decisionTails: Map<string, Promise<void>> }).decisionTails.get(subject.id) === firstTail; i++)
+      await new Promise(resolve => setImmediate(resolve));
+    expect(extractionCalls).toBe(2);
+    expect((runtime as unknown as { decisionTails: Map<string, Promise<void>> }).decisionTails.get(subject.id)).not.toBe(firstTail);
+    releaseFirst();
+    const pendingReport = await first;
+    expect(pendingReport.candidates[0]?.status).toBe('retry_required');
+    vi.setSystemTime(new Date('2026-11-30T00:00:03.000Z'));
+    if (!persistentFailure) fault.mockRestore();
+    const followingReport = await second;
+    expect(followingReport.candidates[0]?.action).not.toBe('ADD');
+    expect(followingReport.candidates[0]?.failure?.code).toBe('INCONSISTENT_STORAGE');
+    expect(updateCalls).toBe(1);
+    expect(clockCalls).toBe(persistentFailure ? 1 : 2);
+    if (persistentFailure) fault.mockRestore();
+    expect(await runtime.retryCommit(pendingReport.candidates[0]!.pending_commit!)).toMatchObject({ status: 'OK', data: { version: 1, outcome: 'replayed' } });
+    const db = openStorageDatabase(join(directory, 'memory.db'));
+    const memory = db.prepare('SELECT memory_id,version FROM memories').all() as { memory_id: string; version: number }[];
+    expect(memory).toHaveLength(1);
+    expect(memory[0]?.version).toBe(1);
+    expect((db.prepare('SELECT count(*) AS n FROM memory_events').get() as { n: number }).n).toBe(1);
+    expect((db.prepare('SELECT changed_at FROM memory_events').get() as { changed_at: string }).changed_at).toBe('2026-11-30T00:00:03.000Z');
+    db.close();
+    expect(await runtime.retryCommit(pendingReport.candidates[0]!.pending_commit!)).toMatchObject({ status: 'OK', data: { memory_id: memory[0]!.memory_id, version: 1, outcome: 'replayed' } });
+  } finally { releaseFirst(); fault.mockRestore(); }
 }, 15_000);
 
 it('scopes generated commit IDs by trusted company and actor', async () => {

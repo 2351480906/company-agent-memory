@@ -263,7 +263,7 @@ export class AgentRuntime {
       report.candidates.push(receipt);
       if (receipt.status !== 'committed' && receipt.status !== 'skipped') report.status = 'partial';
       // An uncertain publication must be resolved before another candidate sees a trustworthy head.
-      if (receipt.pending_commit || receipt.status === 'published_indexes_pending' || receipt.status === 'published_receipt_pending' || receipt.failure?.status === 'FORBIDDEN') {
+      if (receipt.pending_commit || receipt.status === 'published_indexes_pending' || receipt.status === 'published_receipt_pending' || receipt.failure?.status === 'FORBIDDEN' || receipt.failure?.code === 'INCONSISTENT_STORAGE') {
         report.unprocessed_candidate_ids = extracted.data.candidates.slice(index + 1).map(item => item.candidate_id);
         break;
       }
@@ -273,7 +273,12 @@ export class AgentRuntime {
 
   private async processCandidate(header: Header, candidate: Candidate, sourceOperation: string, candidateIndex: number): Promise<CandidateReceipt> {
     for (let attempt = 0; attempt < 2; attempt++) {
+      const prepared = await this.storage.prepareCurrentDecision(header);
+      if (prepared.status !== 'OK')
+        return { candidate_id: candidate.candidate_id, status: 'failed', failure: fromResult(prepared) };
       const as_of = this.now().toISOString();
+      if (prepared.data.latest_changed_at && as_of < prepared.data.latest_changed_at)
+        return { candidate_id: candidate.candidate_id, status: 'failed', failure: issue('ERROR', 'INCONSISTENT_STORAGE', 'Current Update cutoff precedes the published Memory head') };
       let target_memory_ids: string[];
       try { target_memory_ids = z.array(c.idSchema).parse(this.resolveTargetMemoryIds?.(candidate) ?? []); }
       catch { return { candidate_id: candidate.candidate_id, status: 'review_required', failure: issue('INVALID_INPUT', 'INVALID_INPUT', 'Trusted target selection failed') }; }
