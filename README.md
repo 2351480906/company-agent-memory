@@ -260,11 +260,13 @@ Agent 不提供跨多候选原子事务或任务持久化日志；可信宿主�
 
 ## Agent A3–A5（开发中）
 
-`AgentRuntime.ask` 使用正式 Read Retrieval 和有序来源证据构建研究上下文；每个 Memory 的局部 `[S1]` 被映射到请求级 `[C1]`，未知引用拒绝。Read `NO_MATCH` 时，Storage 内部只读定位器检查当前文档 FTS 与权威原件，随后通过正式 `resolveSources` 读取资料；资料结果标记为“资料证据，非长期记忆”，不进入 Update。显式条件无法可靠映射到资料元数据时返回 `INVALID_INPUT`。`researchSession` 可由可信宿主保存研究对话为 Context；默认不提取正式 Memory，人工反馈须由宿主显式开启。可信宿主须持久保存会话操作 ID、消息 ID、时间戳与原请求，才能安全重放同一记录；本阶段没有新增跨进程整批任务日志。只读身份仍可研究，但不会保存对话。
+`AgentRuntime.ask` 使用正式 Read Retrieval、版本级状态和有序来源证据构建研究上下文；每个 Memory 的局部 `[S1]` 映射到本次不与输入材料碰撞的 `[C数字]`，引用格式校验不等于事实核验。完整列举由已验证的全部命中确定性组织；完整模型输入受可信宿主预算限制，超预算返回 `PARTIAL`。Read `NO_MATCH` 时，Storage 内部只读定位器检查当前文档 FTS 与权威原件，随后通过正式 `resolveSources` 读取资料；资料结果标记为“资料证据，非长期记忆”，不进入 Update。显式条件无法可靠映射到资料元数据时返回 `INVALID_INPUT`。
+
+`researchSession` 保存普通研究提问和 AI 回答为 Context，但普通提问不作为独立企业事实证据。只有可信宿主配置 `allowHumanFeedbackExtraction`、请求明确 `extract_human_feedback: true` 且提供独立 `human_feedback` 人工记录时才处理反馈。可信宿主必须安全持久保存完整原请求（含查询条件、会话及消息 ID、时间、反馈内容和来源）、原回答、`answer_kind`、完整引用表和原始 Context 回执；重放时传入原 `recovery` 回执。已记录操作先核验权威 Context 和来源，不重新调用模型或自动重提取；缺失原回执返回 `recovery_required`，与已记录内容冲突返回错误。回执含敏感正文，不得写入普通日志。尚无跨进程整批任务日志；只读身份可研究，但不保存对话。
 
 Pi Agent SDK 使用 `@earendil-works/pi-agent-core` 与 `pi-ai` 的 DeepSeek 模型适配器。模型回合的工具列表为空，所有 Storage、Retrieval、权限和 Writer 调用均留在确定性 TypeScript 运行时。宿主必须明确设置 `allowModelOutbound` 并提供 `DEEPSEEK_API_KEY`；默认不向外发送企业资料。Qwen Embedding 仍是独立的本机或私网 Provider，必须单独配置。未配置模型、真实 DeepSeek 烟测和完整业务验收不得视为通过。
 
-最小本地 CLI：`pnpm agent <command> <company_id> ...`，支持 `init-company`、`ingest`、`append-context`、`ask`、`inspect-memory`、`resolve-source`、`rebuild-indexes`。运行进程需由可信本地宿主设置绝对路径 `COMPANY_AGENT_HOST_CONFIG`，该 JSON 文件位于受操作系统权限保护的位置，包含 `root`、`auth`、`allow_model_outbound`、可选 `deepseek_model`、`qwen` 以及用于 `init-company` 的 `managed_companies`。CLI 参数不构造授权身份；`init-company` 仅注册配置中预置的企业；`ingest` 只读取数据根目录 `inbox/` 下的文件名。不要将宿主配置、API Key、真实资料或运行数据提交到仓库。
+最小本地 CLI：`pnpm agent <command> <company_id> ...`，支持 `init-company`、`ingest`、`append-context`、`ask`、`inspect-memory`、`resolve-source`、`rebuild-indexes`。运行进程需由可信本地宿主设置绝对路径 `COMPANY_AGENT_HOST_CONFIG`，该 JSON 文件和数据根目录 `inbox/` 均由可信本地操作员管理，包含 `root`、`auth`、`allow_model_outbound`、可选 `deepseek_model`、`qwen` 以及用于 `init-company` 的 `managed_companies`。CLI 参数不构造授权身份；`init-company` 仅注册配置中预置的企业；`ingest` 在读取 `inbox/` 字节前校验公司、读写权限和文件参数。本地 CLI 未提供操作系统级多用户隔离，不能直接暴露给非可信用户。不要将宿主配置、API Key、真实资料或运行数据提交到仓库。
 
 PR #13 限定整改：同一 AgentRuntime 内按企业串行化每条候选的完整 Retrieval→Update→Writer 决策区间及提交重放，不同企业仍可并行；不提供跨宿主分布式锁。禁止模型外发时，运行时不向业务模块或 Storage 装配 Chat/Embedding Provider，已发布版本可保守保留索引待恢复。可信授权使用不可变内部快照和调用/回执副本。新正式提交 ID 绑定企业及可信 actor；原恢复 payload 的 ID 不重算。提交后事件回执核验异常标记为 `published_receipt_pending`，保留已发布 ID/version 并停止后续候选。
 

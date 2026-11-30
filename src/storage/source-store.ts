@@ -466,6 +466,58 @@ export class SourceStorage implements MemoryStorage {
     });
   }
 
+  /** Read-only, authority-checked provenance attributes for research prompts. */
+  describeSourceRefs(input: c.ResolveSourcesInput) {
+    const detail = z.object({ ref: c.sourceRefSchema, source_type: z.string(), role: z.string().nullable(), occurred_at: c.utcSchema.nullable(), available_at: c.utcSchema, document_type: z.string().nullable(), report_period: c.reportPeriodSchema.nullable() }).strict();
+    const result = c.resultSchema(z.object({ details: z.array(detail) }).strict());
+    return this.invoke(input, c.resolveSourcesInputSchema, result, 'read', async value => {
+      const details = [];
+      for (const ref of value.source_refs) {
+        const resolved = await this.source(value.subject.id, ref, value.as_of);
+        if (resolved.status !== 'FOUND') throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Provenance source unavailable');
+        if (ref.type === 'document_chunk') {
+          const row = this.db.prepare('SELECT document_type,report_period FROM documents WHERE company_id=? AND document_id=?').get(value.subject.id, ref.document_id);
+          if (!row) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Document provenance missing');
+          details.push({ ref, source_type: 'document', role: null, occurred_at: null, available_at: resolved.evidence.available_at, document_type: z.string().parse(row.document_type), report_period: c.reportPeriodSchema.nullable().parse(row.report_period) });
+        } else {
+          const row = this.db.prepare('SELECT * FROM contexts WHERE company_id=? AND context_id=?').get(value.subject.id, ref.context_id);
+          if (!row) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Context provenance missing');
+          const context = await this.checkedContext(row, value.subject.id, ref.context_id);
+          const message = context.messages.find(item => item.message_id === ref.message_id);
+          if (!message) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Context message provenance missing');
+          details.push({ ref, source_type: context.source_type, role: message.role, occurred_at: message.occurred_at, available_at: message.available_at, document_type: null, report_period: null });
+        }
+      }
+      return { request_id: value.request_id, status: 'OK', data: { details } };
+    });
+  }
+
+  /** Internal research-session replay lookup; verifies the recorded operation against its authoritative Context file. */
+  getRecordedResearchSession(input: { request_id: string; subject: c.Subject; auth: c.AuthContext; operation_id: string; context_id: string; session_id: string; user_message_id: string; assistant_message_id: string; occurred_at: string; query_text: string; user_source_refs: c.SourceRef[]; human_feedback?: { message_id: string; body: string; source_refs?: c.SourceRef[] } }) {
+    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, operation_id: c.idSchema, context_id: c.idSchema, session_id: c.idSchema, user_message_id: c.idSchema, assistant_message_id: c.idSchema, occurred_at: c.utcSchema, query_text: z.string().min(1), user_source_refs: z.array(c.sourceRefSchema), human_feedback: z.object({ message_id: c.idSchema, body: z.string().min(1), source_refs: z.array(c.sourceRefSchema).optional() }).strict().optional() }).strict();
+    const result = c.resultSchema(z.object({ context_result: c.appendContextResultSchema, answer: z.string(), assistant_source_refs: z.array(c.sourceRefSchema) }).strict());
+    return this.invoke(input, schema, result, 'write', async value => {
+      const rows = this.db.prepare('SELECT company_id,principal_id,kind FROM source_operations WHERE operation_id=?').all(value.operation_id);
+      if (!rows.length) throw failure('NO_MATCH', 'NO_MATCH', 'Research session operation not recorded');
+      if (rows.some(row => row.company_id !== value.subject.id || row.principal_id !== value.auth.principal_id)) throw failure('FORBIDDEN', 'FORBIDDEN', 'Research session belongs to another company or actor');
+      if (rows.length !== 1 || rows[0]!.kind !== 'context') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Operation ID belongs to a different source action');
+      const contextRow = this.db.prepare('SELECT * FROM contexts WHERE company_id=? AND context_id=?').get(value.subject.id, value.context_id);
+      if (!contextRow) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Recorded research operation has different query identity');
+      const context = await this.checkedContext(contextRow, value.subject.id, value.context_id);
+      if (context.messages.length !== (value.human_feedback ? 3 : 2) || context.source_type !== 'research_record') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Recorded Context is not the expected research transcript');
+      const user = context.messages[0]!, assistant = context.messages[1]!;
+      if (user.message_id !== value.user_message_id || user.role !== 'user' || assistant.message_id !== value.assistant_message_id || assistant.role !== 'assistant') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Research message identity changed');
+      const payload = { subject: value.subject, actor: { principal_id: value.auth.principal_id, actor_type: value.auth.actor_type }, session_id: value.session_id, context_id: value.context_id, source_type: 'research_record', messages: [
+        { message_id: user.message_id, role: user.role, body: value.query_text, occurred_at: value.occurred_at, source_refs: value.user_source_refs },
+        { message_id: assistant.message_id, role: assistant.role, body: assistant.body, occurred_at: value.occurred_at, source_refs: assistant.source_refs },
+        ...(value.human_feedback ? [{ message_id: value.human_feedback.message_id, role: 'user' as const, body: value.human_feedback.body, occurred_at: value.occurred_at, source_refs: value.human_feedback.source_refs ?? [] }] : []),
+      ] };
+      const replayed = c.appendContextResultSchema.parse(await this.replay(value.subject.id, value.auth.principal_id, value.operation_id, 'context', payload));
+      if (replayed.status !== 'OK' || replayed.data.context_id !== value.context_id) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Research Context replay could not be verified');
+      return { request_id: value.request_id, status: 'OK', data: { context_result: { ...replayed, request_id: value.request_id }, answer: assistant.body, assistant_source_refs: assistant.source_refs } };
+    });
+  }
+
   /** D12 read-only locator. References still require a separate resolveSources authority check. */
   locateSourceRefs(input: { request_id: string; subject: c.Subject; auth: c.AuthContext; filter: c.RetrievalFilter }) {
     const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, filter: c.retrievalFilterSchema }).strict();
@@ -498,7 +550,7 @@ export class SourceStorage implements MemoryStorage {
           const context = await this.checkedContext(row, company, row.context_id);
           for (const message of context.messages) {
             if (filter.as_of && message.available_at > filter.as_of) continue;
-            if (message.role !== 'user' || context.source_type === 'synthetic_conversation') continue;
+            if (message.role !== 'user' || context.source_type === 'synthetic_conversation' || (context.context_id.startsWith('research_') && message.message_id === context.messages[0]?.message_id)) continue;
             if (normalizeIndexText(message.body).includes(query)) refs.push({ type: 'context_message', context_id: row.context_id, message_id: message.message_id });
           }
         }
@@ -527,6 +579,7 @@ export class SourceStorage implements MemoryStorage {
         const context = await this.checkedContext(row, company, ref.context_id);
         const message = context.messages.find(item => item.message_id === ref.message_id);
         if (!message) throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context message missing');
+        if (context.context_id.startsWith('research_') && message.message_id === context.messages[0]?.message_id) return [];
         if (message.role === 'user' && context.source_type !== 'synthetic_conversation') return [ref];
         active.add(key);
         try {

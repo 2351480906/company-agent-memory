@@ -22,12 +22,17 @@ const hostConfigSchema = z.object({
 }).strict();
 
 /** CLI arguments never supply AuthContext. The operator provisions this file outside the source tree. */
-async function main(args: string[]): Promise<void> {
+export async function main(args: string[]): Promise<void> {
   const configPath = process.env.COMPANY_AGENT_HOST_CONFIG;
   if (!configPath || !isAbsolute(configPath)) throw new Error('Trusted absolute COMPANY_AGENT_HOST_CONFIG is required');
   const config = hostConfigSchema.parse(JSON.parse(readFileSync(configPath, 'utf8')));
   const [command, companyId, ...rest] = args;
   if (!command || !companyId || !c.idSchema.safeParse(companyId).success) throw new Error('Command and valid company ID required');
+  if (command === 'ingest') {
+    const [filename, document_type, report_period] = rest;
+    if (!config.auth.authorized_company_ids.includes(companyId) || !config.auth.capabilities.includes('read') || !config.auth.capabilities.includes('write')) throw new Error('Trusted company read and write permissions required before inbox access');
+    if (!filename || filename !== basename(filename) || !/^[A-Za-z0-9._-]+$/.test(filename) || rest.length < 2 || rest.length > 3 || !c.ingestDocumentInputSchema.shape.metadata.safeParse({ document_type, published_at: null, report_period: report_period ?? null }).success) throw new Error('ingest requires an inbox basename and valid document metadata');
+  }
   if (command === 'init-company') {
     const company = config.managed_companies?.find(item => item.company_id === companyId);
     if (!company || rest.length) throw new Error('Company must be provisioned in trusted host configuration');
@@ -50,10 +55,9 @@ async function main(args: string[]): Promise<void> {
     let output: unknown;
     if (command === 'ingest') {
       const [filename, document_type, report_period] = rest;
-      if (!filename || filename !== basename(filename) || !/^[A-Za-z0-9._-]+$/.test(filename) || !document_type) throw new Error('ingest requires an inbox basename and document type');
-      const path = await resolveDataPath(config.root, `inbox/${filename}`);
+      const path = await resolveDataPath(config.root, `inbox/${filename!}`);
       const content = await readFile(path);
-      output = await runtime.ingestDocument({ request_id, subject, source_operation_id, file: { filename, content, sha256: createHash('sha256').update(content).digest('hex') }, metadata: { document_type: document_type as c.IngestDocumentInput['metadata']['document_type'], published_at: null, report_period: report_period ?? null } });
+      output = await runtime.ingestDocument({ request_id, subject, source_operation_id, file: { filename: filename!, content, sha256: createHash('sha256').update(content).digest('hex') }, metadata: { document_type: document_type as c.IngestDocumentInput['metadata']['document_type'], published_at: null, report_period: report_period ?? null } });
     } else if (command === 'append-context') {
       const [session_id, message_id, ...bodyParts] = rest;
       if (!session_id || !message_id || !bodyParts.length) throw new Error('append-context requires session ID, message ID and user text');
