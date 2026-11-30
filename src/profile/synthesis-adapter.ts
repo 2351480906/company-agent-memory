@@ -44,10 +44,11 @@ function renderSynthesisMarkdown(params: {
   companyId: string;
   asOf: string | null;
   structured: RawSynthesisResult;
+  mergedGaps: readonly string[];
   hitByKey: ReadonlyMap<string, MemoryHit>;
   sourceMemories: ReadonlyArray<{ memory_id: string; version: number }>;
 }): string {
-  const { structured, hitByKey, sourceMemories } = params;
+  const { structured, mergedGaps, hitByKey, sourceMemories } = params;
   const lines: string[] = [];
 
   lines.push(`# 企业综合观察（${params.companyId}）`);
@@ -57,6 +58,26 @@ function renderSynthesisMarkdown(params: {
   lines.push(
     '- 声明：本内容为基于前五类正式记忆按需生成的派生综合观察，非独立权威事实来源，未写入正式记忆库且不修改任何状态。',
   );
+
+  const disputedRefs: string[] = [];
+  const unverifiedRefs: string[] = [];
+  for (const ref of sourceMemories) {
+    const hit = hitByKey.get(`${ref.memory_id}@${ref.version}`);
+    if (!hit) continue;
+    const label = `${ref.memory_id}@v${ref.version}`;
+    if (hit.metadata.verification_status === 'disputed') disputedRefs.push(label);
+    else if (hit.metadata.verification_status !== 'verified') unverifiedRefs.push(label);
+  }
+  if (disputedRefs.length > 0) {
+    lines.push(
+      `> 【争议与核验警示】本次综合观察引用了存在未决争议（disputed）的记忆：${disputedRefs.join('、')}，相关结论不得视为已裁决事实。`,
+    );
+  }
+  if (unverifiedRefs.length > 0) {
+    lines.push(
+      `> 【核验限定提示】本次综合观察引用了尚未正式核验的记忆：${unverifiedRefs.join('、')}，请结合原始来源审慎参考。`,
+    );
+  }
 
   lines.push('');
   lines.push('## 一、整体态势与核心判断');
@@ -93,10 +114,10 @@ function renderSynthesisMarkdown(params: {
   lines.push('');
   lines.push('## 四、信息缺口');
   lines.push('');
-  if (structured.information_gaps.length === 0) {
+  if (mergedGaps.length === 0) {
     lines.push('- 暂无显著信息缺口。');
   } else {
-    for (const gap of structured.information_gaps) lines.push(`- ${gap}`);
+    for (const gap of mergedGaps) lines.push(`- ${gap}`);
   }
 
   lines.push('');
@@ -203,6 +224,7 @@ export function parseAndAdaptSynthesis(params: {
     companyId: params.companyId,
     asOf: params.asOf,
     structured: rawCheck.data,
+    mergedGaps,
     hitByKey,
     sourceMemories,
   });

@@ -233,7 +233,7 @@ describe('CompanyProfile + real SourceStorage + real RetrievalService integratio
     const profileService = new DefaultCompanyProfile({
       retrieval,
       chatProvider,
-      companyName: '星辰精密科技（synthetic）',
+      companyNames: { cmp_001: '星辰精密科技（synthetic）' },
     });
 
     // 1. 验证确定性 profile.md：不包含 invalidated 记忆
@@ -399,7 +399,35 @@ describe('CompanyProfile + real SourceStorage + real RetrievalService integratio
       },
     });
 
-    const profileService = new DefaultCompanyProfile({ retrieval });
+    const capturedPrompts: string[] = [];
+    const histChat: ChatCompletionProvider = {
+      model: 'controlled-hist-synthesis',
+      async complete(req) {
+        capturedPrompts.push(req.messages[1]?.content ?? '');
+        return JSON.stringify({
+          as_of_info: '截至V1历史时间点',
+          overall_stance: '【已有事实】截至该时点，公司主营传统铝合金压铸件。',
+          cross_dimension_clues: [],
+          highlights_and_risks: { highlights: ['传统压铸主业稳定'], risks_and_concerns: [] },
+          information_gaps: ['尚缺该时点后的业务演进信息'],
+          follow_up_focus: ['关注后续产品线拓展'],
+          cited_memory_refs: [
+            {
+              memory_id: memId,
+              version: 1,
+              memory_category: 'company_profile',
+              topic_key: 'main_business',
+            },
+          ],
+        });
+      },
+    };
+
+    const profileService = new DefaultCompanyProfile({
+      retrieval,
+      chatProvider: histChat,
+      companyNames: { cmp_001: '星辰精密科技（synthetic）' },
+    });
     const histProfile = await profileService.getCompanyProfile({
       request_id: 'req_hist_profile',
       subject: { type: 'company', id: 'cmp_001' },
@@ -412,6 +440,27 @@ describe('CompanyProfile + real SourceStorage + real RetrievalService integratio
       expect(histProfile.data.source_memories).toEqual([{ memory_id: memId, version: 1 }]);
       expect(histProfile.data.body).toContain('V1内容');
       expect(histProfile.data.body).not.toContain('人形机器人执行器');
+    }
+
+    // T19 综合观察路径：历史 as_of 严禁向 LLM Prompt、source_memories 或正文泄漏未来 V2
+    const histSynth = await profileService.generateCompanySynthesis({
+      request_id: 'req_hist_synth',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: authA,
+      query_text: '请总结该历史时间点前的企业主营业务态势',
+      as_of: cutoffAfterV1,
+    });
+    expect(capturedPrompts).toHaveLength(1);
+    expect(capturedPrompts[0]).toContain('V1内容');
+    expect(capturedPrompts[0]).not.toContain('人形机器人执行器');
+    expect(capturedPrompts[0]).not.toContain(`${memId}@v2`);
+    expect(histSynth.status).toBe('OK');
+    if (histSynth.status === 'OK') {
+      expect(histSynth.data.as_of).toBe(cutoffAfterV1);
+      expect(histSynth.data.source_memories).toEqual([{ memory_id: memId, version: 1 }]);
+      expect(histSynth.data.body).toContain('传统铝合金压铸件');
+      expect(histSynth.data.body).not.toContain('人形机器人执行器');
+      expect(histSynth.data.body).not.toContain(`${memId}@v2`);
     }
   });
 });

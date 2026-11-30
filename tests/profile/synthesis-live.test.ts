@@ -122,7 +122,7 @@ describe('explicit live LLM Category-6 synthesis smoke test', () => {
         const service = new DefaultCompanyProfile({
           retrieval: new RetrievalService(store),
           chatProvider: liveProvider,
-          companyName: '星辰精密科技（synthetic）',
+          companyNames: { cmp_live_syn: '星辰精密科技（synthetic）' },
           maxRetries: 1,
         });
 

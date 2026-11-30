@@ -37,11 +37,18 @@ import {
   loadSynthesisSystemPromptFromFile,
 } from './synthesis-prompt-builder.js';
 
+export type CompanyNameResolver = (
+  companyId: string,
+) => string | undefined | Promise<string | undefined>;
+
 export interface CompanyProfileServiceOptions {
   retrieval: Pick<MemoryRetrieval, 'retrieveForRead'>;
   chatProvider?: ChatCompletionProvider | null;
   synthesisSystemPrompt?: string;
-  companyName?: string;
+  /** 按 company_id 绑定的企业名称映射，杜绝多企业实例名称错配。 */
+  companyNames?: Readonly<Record<string, string>>;
+  /** 可选可信企业名称查询器（优先于 companyNames）。 */
+  resolveCompanyName?: CompanyNameResolver;
   maxRetries?: number;
   now?: () => Date;
 }
@@ -75,7 +82,8 @@ export class DefaultCompanyProfile implements CompanyProfile {
   private readonly retrieval: Pick<MemoryRetrieval, 'retrieveForRead'>;
   private readonly chatProvider: ChatCompletionProvider | null;
   private readonly synthesisSystemPrompt: string | undefined;
-  private readonly companyName: string | undefined;
+  private readonly companyNames: Readonly<Record<string, string>> | undefined;
+  private readonly resolveCompanyName: CompanyNameResolver | undefined;
   private readonly maxRetries: number;
   private readonly now: () => Date;
 
@@ -90,9 +98,26 @@ export class DefaultCompanyProfile implements CompanyProfile {
     this.retrieval = options.retrieval;
     this.chatProvider = options.chatProvider ?? null;
     this.synthesisSystemPrompt = options.synthesisSystemPrompt;
-    this.companyName = options.companyName;
+    this.companyNames = options.companyNames;
+    this.resolveCompanyName = options.resolveCompanyName;
     this.maxRetries = maxRetries;
     this.now = options.now ?? (() => new Date());
+  }
+
+  private async lookupCompanyName(companyId: string): Promise<string | undefined> {
+    if (this.resolveCompanyName) {
+      try {
+        const resolved = await this.resolveCompanyName(companyId);
+        if (typeof resolved === 'string' && resolved.trim()) return resolved.trim();
+      } catch {
+        // 企业展示名称解析失败不影响主流程，回退到静态映射或 companyId
+      }
+    }
+    if (this.companyNames && Object.prototype.hasOwnProperty.call(this.companyNames, companyId)) {
+      const mapped = this.companyNames[companyId];
+      if (typeof mapped === 'string' && mapped.trim()) return mapped.trim();
+    }
+    return undefined;
   }
 
   private checkEntrance<T extends z.ZodType>(
@@ -204,6 +229,16 @@ export class DefaultCompanyProfile implements CompanyProfile {
     }
 
     const result = checked.data;
+    if (result.request_id !== params.requestId) {
+      return {
+        ok: false,
+        status: 'ERROR',
+        code: 'INCONSISTENT_STORAGE',
+        message: 'Retrieval returned a mismatched request_id',
+        retryable: false,
+      };
+    }
+
     if (result.status !== 'OK' && result.status !== 'PARTIAL' && result.status !== 'NO_MATCH') {
       return {
         ok: false,
@@ -215,14 +250,27 @@ export class DefaultCompanyProfile implements CompanyProfile {
     }
 
     if (result.data) {
-      if (result.data.hits.some((hit) => hit.metadata.company_id !== params.subject.id)) {
-        return {
-          ok: false,
-          status: 'ERROR',
-          code: 'INCONSISTENT_STORAGE',
-          message: 'Retrieval returned cross-company memory hit',
-          retryable: false,
-        };
+      const seenMemoryIds = new Set<string>();
+      for (const hit of result.data.hits) {
+        if (hit.metadata.company_id !== params.subject.id) {
+          return {
+            ok: false,
+            status: 'ERROR',
+            code: 'INCONSISTENT_STORAGE',
+            message: 'Retrieval returned cross-company memory hit',
+            retryable: false,
+          };
+        }
+        if (seenMemoryIds.has(hit.metadata.memory_id)) {
+          return {
+            ok: false,
+            status: 'ERROR',
+            code: 'INCONSISTENT_STORAGE',
+            message: 'Retrieval returned duplicate or multi-version hits for the same memory_id',
+            retryable: false,
+          };
+        }
+        seenMemoryIds.add(hit.metadata.memory_id);
       }
     }
 
@@ -264,10 +312,11 @@ export class DefaultCompanyProfile implements CompanyProfile {
     const hits = retrieval.data?.hits ?? [];
     const warnings = retrieval.data?.diagnostics.warnings ?? [];
     const generatedAt = this.now().toISOString();
+    const companyName = await this.lookupCompanyName(companyId);
 
     const rendered = renderCompanyProfile({
       companyId,
-      ...(this.companyName ? { companyName: this.companyName } : {}),
+      ...(companyName ? { companyName } : {}),
       generatedAt,
       asOf: validInput.as_of,
       hits,
@@ -338,7 +387,31 @@ export class DefaultCompanyProfile implements CompanyProfile {
       (hit) => hit.metadata.lifecycle_status === 'active',
     );
 
-    if (retrieval.status === 'NO_MATCH' || activeHits.length === 0) {
+    if (retrieval.status === 'NO_MATCH') {
+      return companySynthesisResultSchema.parse({
+        request_id: requestId,
+        status: 'NO_MATCH',
+        error: {
+          code: 'NO_MATCH',
+          message: 'No active formal memories available for company synthesis',
+          retryable: false,
+        },
+      });
+    }
+
+    if (activeHits.length === 0) {
+      if (retrieval.status === 'PARTIAL') {
+        // PARTIAL 零有效命中不得伪装成完整检索的 NO_MATCH，保留不完整原因返回 ERROR
+        return companySynthesisResultSchema.parse({
+          request_id: requestId,
+          status: 'ERROR',
+          error: {
+            code: retrieval.error.code,
+            message: `Incomplete retrieval yielded no usable active memories for synthesis: ${retrieval.error.message}`,
+            retryable: retrieval.error.retryable,
+          },
+        });
+      }
       return companySynthesisResultSchema.parse({
         request_id: requestId,
         status: 'NO_MATCH',
@@ -378,6 +451,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
     }
 
     const retrievalWarnings = retrieval.status === 'PARTIAL' ? retrieval.data.diagnostics.warnings : [];
+    const companyName = await this.lookupCompanyName(companyId);
     let retryFeedback: string | undefined;
     let lastError: { code: 'MODEL_UNAVAILABLE' | 'INTERNAL_ERROR'; message: string; retryable: boolean } | null =
       null;
@@ -385,7 +459,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
     for (let attempt = 0; attempt <= this.maxRetries; attempt++) {
       const userPrompt = buildSynthesisUserPrompt({
         companyId,
-        ...(this.companyName ? { companyName: this.companyName } : {}),
+        ...(companyName ? { companyName } : {}),
         queryText: validInput.query_text,
         asOf: validInput.as_of,
         hits: activeHits,

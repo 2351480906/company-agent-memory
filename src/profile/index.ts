@@ -1,5 +1,6 @@
 export {
   DefaultCompanyProfile,
+  type CompanyNameResolver,
   type CompanyProfileServiceOptions,
 } from './service.js';
 export {

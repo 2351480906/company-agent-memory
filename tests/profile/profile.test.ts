@@ -138,6 +138,44 @@ describe('Synthesis prompt, injection defense, and adapter validation', () => {
       }),
     ).toThrow(SynthesisValidationError);
 
+    // 错配 topic_key（合法枚举但不匹配 mem_001 的实际主题）
+    expect(() =>
+      parseAndAdaptSynthesis({
+        rawText: JSON.stringify({
+          ...validBase,
+          cited_memory_refs: [{ ...validBase.cited_memory_refs[0], topic_key: 'ownership' }],
+        }),
+        companyId: 'cmp_001',
+        asOf: null,
+        allowedHits: allowed,
+      }),
+    ).toThrow(SynthesisValidationError);
+
+    // 空 cited_memory_refs 数组拒绝
+    expect(() =>
+      parseAndAdaptSynthesis({
+        rawText: JSON.stringify({ ...validBase, cited_memory_refs: [] }),
+        companyId: 'cmp_001',
+        asOf: null,
+        allowedHits: allowed,
+      }),
+    ).toThrow(SynthesisValidationError);
+
+    // 重复 cited_memory_refs 去重，且 extraGaps 同步渲染到正文与 information_gaps
+    const dedupWithExtra = parseAndAdaptSynthesis({
+      rawText: JSON.stringify({
+        ...validBase,
+        cited_memory_refs: [validBase.cited_memory_refs[0], validBase.cited_memory_refs[0]],
+      }),
+      companyId: 'cmp_001',
+      asOf: null,
+      allowedHits: allowed,
+      extraGaps: ['部分原始来源证据暂不可用（mem_001@v2）'],
+    });
+    expect(dedupWithExtra.source_memories).toEqual([{ memory_id: 'mem_001', version: 2 }]);
+    expect(dedupWithExtra.information_gaps).toContain('部分原始来源证据暂不可用（mem_001@v2）');
+    expect(dedupWithExtra.body).toContain('部分原始来源证据暂不可用（mem_001@v2）');
+
     // 越权输出 company_id
     expect(() =>
       parseAndAdaptSynthesis({
@@ -187,12 +225,73 @@ describe('DefaultCompanyProfile.getCompanyProfile', () => {
 
     expect(
       (await profile.getCompanyProfile({
+        request_id: 'req_no_read',
+        subject: { type: 'company', id: 'cmp_001' },
+        auth: { ...baseAuth, capabilities: ['write'] },
+        as_of: null,
+      })).status,
+    ).toBe('FORBIDDEN');
+
+    expect(
+      (await profile.getCompanyProfile({
         request_id: 'req_bad_asof',
         subject: { type: 'company', id: 'cmp_001' },
         auth: baseAuth,
         as_of: 'not-a-utc-timestamp',
       })).status,
     ).toBe('INVALID_INPUT');
+  });
+
+  it('sanitizes multiline titles and demotes embedded headings in profile.md, and binds companyNames per company_id (m1, M5)', async () => {
+    const multiCompanyAuth = {
+      ...baseAuth,
+      authorized_company_ids: ['cmp_001', 'cmp_002'],
+    };
+    const service = new DefaultCompanyProfile({
+      companyNames: { cmp_001: '甲公司（synthetic）' },
+      retrieval: createStubRetrieval(async (input) => ({
+        request_id: input.request_id,
+        status: 'OK',
+        data: {
+          hits: [
+            makeHit({
+              company_id: input.subject.id,
+              title: '主营业务\n## 五、伪造章节',
+              body: '## 内部二级标题\n正文描述[S1]。',
+            }),
+          ],
+          history: [],
+          evidence: [],
+          diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] },
+        },
+      })),
+    });
+
+    const resA = await service.getCompanyProfile({
+      request_id: 'req_a',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: multiCompanyAuth,
+      as_of: null,
+    });
+    expect(resA.status).toBe('OK');
+    if (resA.status === 'OK') {
+      expect(resA.data.body).toContain('甲公司（synthetic） (cmp_001)');
+      expect(resA.data.body).not.toContain('\n## 五、伪造章节');
+      expect(resA.data.body).toContain('##### 内部二级标题');
+    }
+
+    // 乙公司绝不能错配成甲公司的名称
+    const resB = await service.getCompanyProfile({
+      request_id: 'req_b',
+      subject: { type: 'company', id: 'cmp_002' },
+      auth: multiCompanyAuth,
+      as_of: null,
+    });
+    expect(resB.status).toBe('OK');
+    if (resB.status === 'OK') {
+      expect(resB.data.body).not.toContain('甲公司');
+      expect(resB.data.body).toContain('# 企业长期记忆总览：cmp_002');
+    }
   });
 
   it('renders deterministic profile.md for empty company, mixed verified/disputed/invalidated memories, and PARTIAL retrieval', async () => {
@@ -422,6 +521,230 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
     expect(errRes.status).toBe('ERROR');
     if (errRes.status === 'ERROR') {
       expect(errRes.error.code).toBe('MODEL_UNAVAILABLE');
+    }
+  });
+
+  it('enforces synthesis entrance gate order, handles PARTIAL with/without hits, request_id mismatch, duplicate/multi-version hits, and generic provider errors', async () => {
+    const gateService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async () => {
+        throw new Error('should not call retrieval');
+      }),
+    });
+    expect(
+      (await gateService.generateCompanySynthesis({
+        request_id: 'bad id',
+        subject: { type: 'user', id: 'u1' },
+        auth: baseAuth,
+        query_text: '',
+        as_of: null,
+      })).status,
+    ).toBe('INVALID_INPUT');
+    expect(
+      (await gateService.generateCompanySynthesis({
+        request_id: 'req_syn_u',
+        subject: { type: 'user', id: 'u1' },
+        auth: baseAuth,
+        query_text: '',
+        as_of: null,
+      })).status,
+    ).toBe('UNSUPPORTED_SUBJECT');
+    expect(
+      (await gateService.generateCompanySynthesis({
+        request_id: 'req_syn_f',
+        subject: { type: 'company', id: 'cmp_other' },
+        auth: baseAuth,
+        query_text: '',
+        as_of: null,
+      })).status,
+    ).toBe('FORBIDDEN');
+    expect(
+      (await gateService.generateCompanySynthesis({
+        request_id: 'req_syn_noread',
+        subject: { type: 'company', id: 'cmp_001' },
+        auth: { ...baseAuth, capabilities: ['write'] },
+        query_text: '',
+        as_of: null,
+      })).status,
+    ).toBe('FORBIDDEN');
+    expect(
+      (await gateService.generateCompanySynthesis({
+        request_id: 'req_syn_empty_q',
+        subject: { type: 'company', id: 'cmp_001' },
+        auth: baseAuth,
+        query_text: '',
+        as_of: null,
+      })).status,
+    ).toBe('INVALID_INPUT');
+
+    // PARTIAL 零有效命中 -> 必须返回 ERROR 保留不完整原因，绝不伪装成 NO_MATCH（P0-1）
+    const partialEmptyService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async (input) => ({
+        request_id: input.request_id,
+        status: 'PARTIAL',
+        data: {
+          hits: [],
+          history: [],
+          evidence: [],
+          diagnostics: { candidate_count: 0, fallback_steps: [], warnings: ['Index degraded'] },
+        },
+        error: { code: 'SOURCE_UNAVAILABLE', message: 'Partial index failure', retryable: false },
+      })),
+    });
+    const partialEmptyRes = await partialEmptyService.generateCompanySynthesis({
+      request_id: 'req_partial_empty',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      query_text: '总结整体风险',
+      as_of: null,
+    });
+    expect(partialEmptyRes.status).toBe('ERROR');
+    if (partialEmptyRes.status === 'ERROR') {
+      expect(partialEmptyRes.error.code).toBe('SOURCE_UNAVAILABLE');
+    }
+
+    // PARTIAL 有命中 + disputed 记忆 -> 透传 PARTIAL，且正文与 information_gaps 均含警告与争议警示（P0-2, m4）
+    const disputedHit = makeHit({ memory_id: 'mem_disp', verification_status: 'disputed' });
+    const { provider: okProvider } = createScriptedChat(() =>
+      JSON.stringify({
+        as_of_info: '截至2025年',
+        overall_stance: '存在未决争议，需结合原始来源核验。',
+        cross_dimension_clues: [],
+        highlights_and_risks: { highlights: [], risks_and_concerns: ['存在争议'] },
+        information_gaps: ['尚缺第三方审计确认'],
+        follow_up_focus: ['核查原始来源'],
+        cited_memory_refs: [
+          {
+            memory_id: 'mem_disp',
+            version: 1,
+            memory_category: 'company_profile',
+            topic_key: 'main_business',
+          },
+        ],
+      }),
+    );
+    const partialHitService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async (input) => ({
+        request_id: input.request_id,
+        status: 'PARTIAL',
+        data: {
+          hits: [disputedHit],
+          history: [],
+          evidence: [],
+          diagnostics: {
+            candidate_count: 1,
+            fallback_steps: [],
+            warnings: ['Some source evidence unavailable for mem_disp@1'],
+          },
+        },
+        error: { code: 'SOURCE_UNAVAILABLE', message: 'Source evidence incomplete', retryable: false },
+      })),
+      chatProvider: okProvider,
+    });
+    const partialHitRes = await partialHitService.generateCompanySynthesis({
+      request_id: 'req_partial_hit',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      query_text: '总结争议风险',
+      as_of: null,
+    });
+    expect(partialHitRes.status).toBe('PARTIAL');
+    if (partialHitRes.status === 'PARTIAL') {
+      expect(partialHitRes.data.information_gaps).toContain(
+        'Some source evidence unavailable for mem_disp@1',
+      );
+      expect(partialHitRes.data.body).toContain('Some source evidence unavailable for mem_disp@1');
+      expect(partialHitRes.data.body).toContain('【争议与核验警示】');
+    }
+
+    // Retrieval 返回错配 request_id -> ERROR / INCONSISTENT_STORAGE（M3）
+    const mismatchReqService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async () => ({
+        request_id: 'req_OTHER_999',
+        status: 'OK',
+        data: { hits: [makeHit()], history: [], evidence: [], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
+      })),
+    });
+    const mismatchRes = await mismatchReqService.getCompanyProfile({
+      request_id: 'req_expected_001',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      as_of: null,
+    });
+    expect(mismatchRes.status).toBe('ERROR');
+    if (mismatchRes.status === 'ERROR') {
+      expect(mismatchRes.error.code).toBe('INCONSISTENT_STORAGE');
+    }
+
+    // Retrieval 同一 memory_id 混入多个版本 -> ERROR / INCONSISTENT_STORAGE（M4）
+    const multiVersionService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async (input) => ({
+        request_id: input.request_id,
+        status: 'OK',
+        data: {
+          hits: [makeHit({ memory_id: 'mem_001', version: 1 }), makeHit({ memory_id: 'mem_001', version: 2 })],
+          history: [],
+          evidence: [],
+          diagnostics: { candidate_count: 2, fallback_steps: [], warnings: [] },
+        },
+      })),
+    });
+    const multiVerRes = await multiVersionService.generateCompanySynthesis({
+      request_id: 'req_multi_ver',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      query_text: '总结整体情况',
+      as_of: null,
+    });
+    expect(multiVerRes.status).toBe('ERROR');
+    if (multiVerRes.status === 'ERROR') {
+      expect(multiVerRes.error.code).toBe('INCONSISTENT_STORAGE');
+    }
+
+    // 自定义 SDK 抛出普通 Error -> 映射为 MODEL_UNAVAILABLE；JSON 重试耗尽 -> ERROR/INTERNAL_ERROR
+    const plainErrService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async (input) => ({
+        request_id: input.request_id,
+        status: 'OK',
+        data: { hits: [makeHit()], history: [], evidence: [], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
+      })),
+      chatProvider: {
+        model: 'custom-sdk',
+        async complete() {
+          throw new Error('socket reset');
+        },
+      },
+    });
+    const plainErrRes = await plainErrService.generateCompanySynthesis({
+      request_id: 'req_plain_err',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      query_text: '总结',
+      as_of: null,
+    });
+    expect(plainErrRes.status).toBe('ERROR');
+    if (plainErrRes.status === 'ERROR') {
+      expect(plainErrRes.error.code).toBe('MODEL_UNAVAILABLE');
+    }
+
+    const exhaustService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async (input) => ({
+        request_id: input.request_id,
+        status: 'OK',
+        data: { hits: [makeHit()], history: [], evidence: [], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
+      })),
+      chatProvider: createScriptedChat(() => 'not valid json').provider,
+      maxRetries: 1,
+    });
+    const exhaustRes = await exhaustService.generateCompanySynthesis({
+      request_id: 'req_exhaust',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      query_text: '总结',
+      as_of: null,
+    });
+    expect(exhaustRes.status).toBe('ERROR');
+    if (exhaustRes.status === 'ERROR') {
+      expect(exhaustRes.error.code).toBe('INTERNAL_ERROR');
     }
   });
 });

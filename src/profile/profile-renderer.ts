@@ -127,6 +127,36 @@ function topicSortIndex(category: MemoryCategory, topicKey: string): number {
   return idx === -1 ? list.length : idx;
 }
 
+function sanitizeHeadingText(text: string): string {
+  return text
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/([#`*_[\]<>])/g, '\\$1')
+    .trim();
+}
+
+/**
+ * 将记忆正文中的 Markdown 标题（#..######）统一下移三级（上限 h6），防止破坏总览的五类一级/二级章节结构。
+ */
+function demoteBodyMarkdownHeadings(body: string): string {
+  let inCodeFence = false;
+  return body
+    .trim()
+    .split(/\r?\n/)
+    .map((line) => {
+      if (/^\s*(`{3,}|~{3,})/.test(line)) {
+        inCodeFence = !inCodeFence;
+        return line;
+      }
+      if (inCodeFence) return line;
+      const heading = /^(\s*)(#{1,6})(\s+.*)$/.exec(line);
+      if (!heading) return line;
+      const level = Math.min(6, heading[2]!.length + 3);
+      return `${heading[1]}${'#'.repeat(level)}${heading[3]}`;
+    })
+    .join('\n');
+}
+
 export function renderCompanyProfile(params: {
   companyId: string;
   companyName?: string;
@@ -205,8 +235,9 @@ export function renderCompanyProfile(params: {
   }
 
   const lines: string[] = [];
-  const displayCompany = params.companyName
-    ? `${params.companyName} (${params.companyId})`
+  const safeCompanyName = params.companyName ? sanitizeHeadingText(params.companyName) : undefined;
+  const displayCompany = safeCompanyName
+    ? `${safeCompanyName} (${params.companyId})`
     : params.companyId;
   lines.push(`# 企业长期记忆总览：${displayCompany}`);
   lines.push('');
@@ -246,8 +277,9 @@ export function renderCompanyProfile(params: {
     for (const hit of items) {
       const m = hit.metadata;
       const topicLabel = TOPIC_LABELS[m.topic_key] ?? m.topic_key;
+      const safeTitle = sanitizeHeadingText(m.title);
       lines.push('');
-      lines.push(`### [${topicLabel}] ${m.title}（${m.memory_id}@v${m.version}）`);
+      lines.push(`### [${topicLabel}] ${safeTitle}（${m.memory_id}@v${m.version}）`);
 
       const metaTags = [
         `类型：${m.memory_type}`,
@@ -267,7 +299,7 @@ export function renderCompanyProfile(params: {
       }
 
       lines.push('');
-      lines.push(hit.body.trim());
+      lines.push(demoteBodyMarkdownHeadings(hit.body));
     }
   }
 
