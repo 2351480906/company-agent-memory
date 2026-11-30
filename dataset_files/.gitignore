@@ -1,0 +1,11 @@
+# MinerU can recreate these heavy archives/logs from the original PDF when needed.
+**/mineru_result.zip
+**/mineru.log
+**/middle_json.json
+
+# Unreferenced MinerU table crop screenshots (~540 MB; Markdown renders tables as text/Markdown).
+**/images/*_table_*.jpg
+
+# Intermediate audit review copies (not final deliverables).
+**/combined_hybrid_review.md
+**/combined_hybrid_verified.md
