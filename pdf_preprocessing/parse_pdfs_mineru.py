@@ -215,22 +215,31 @@ def run_subprocess_with_tree_kill(
         "text": text,
     }
     job_handle = None
-    launched_suspended = False
     if os.name == "nt":
-        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
-        try:
-            job_handle = _create_windows_kill_on_close_job()
-        except Exception:
-            job_handle = None
-        if job_handle is not None:
-            flags |= CREATE_SUSPENDED
-            launched_suspended = True
+        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0) | CREATE_SUSPENDED
+        job_handle = _create_windows_kill_on_close_job()
+        if not job_handle:
+            raise OSError("Failed to create or configure Windows Job Object; refusing to launch unprotected subprocess.")
         popen_kwargs["creationflags"] = flags
     else:
         popen_kwargs["start_new_session"] = True
 
-    proc = subprocess.Popen(command, **popen_kwargs)
-    if os.name == "nt" and job_handle is not None:
+    try:
+        proc = subprocess.Popen(command, **popen_kwargs)
+    except Exception:
+        if os.name == "nt" and job_handle is not None:
+            import ctypes
+            from ctypes import wintypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            try:
+                kernel32.CloseHandle(job_handle)
+            except Exception:
+                pass
+        raise
+
+    if os.name == "nt":
         import ctypes
         from ctypes import wintypes
         kernel32 = ctypes.windll.kernel32
@@ -241,19 +250,16 @@ def run_subprocess_with_tree_kill(
         try:
             assigned = kernel32.AssignProcessToJobObject(job_handle, wintypes.HANDLE(int(proc._handle)))
             if not assigned:
-                kernel32.CloseHandle(job_handle)
-                job_handle = None
-            if launched_suspended:
-                resumed = _resume_suspended_process_threads(proc.pid)
-                if resumed == 0:
-                    raise OSError(f"Failed to resume suspended child process {proc.pid}")
+                raise OSError(f"AssignProcessToJobObject failed for suspended child process {proc.pid}; refusing to resume.")
+            resumed = _resume_suspended_process_threads(proc.pid)
+            if resumed == 0:
+                raise OSError(f"Failed to resume suspended child process {proc.pid}")
         except Exception:
             _terminate_process_tree(proc, job_handle=job_handle)
-            if job_handle is not None:
-                try:
-                    kernel32.CloseHandle(job_handle)
-                except Exception:
-                    pass
+            try:
+                kernel32.CloseHandle(job_handle)
+            except Exception:
+                pass
             raise
 
     effective_timeout = timeout if (timeout is not None and timeout > 0) else None

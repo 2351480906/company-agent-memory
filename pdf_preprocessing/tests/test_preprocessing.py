@@ -222,6 +222,28 @@ class TestRepairMineruOutput(unittest.TestCase):
                 time.sleep(0.05)
             self.assertFalse(_is_pid_alive(grandchild_pid), f"Orphaned grandchild {grandchild_pid} survived timeout")
 
+    def test_windows_job_object_failures_are_fail_closed(self) -> None:
+        import os
+        from unittest import mock
+
+        if os.name != "nt":
+            self.skipTest("Windows Job Object fail-closed test only runs on Windows")
+
+        # 1) Job Object creation failure must raise OSError BEFORE spawning subprocess.Popen
+        with mock.patch.object(ppm, "_create_windows_kill_on_close_job", return_value=None), \
+             mock.patch.object(subprocess, "Popen") as mock_popen:
+            with self.assertRaises(OSError):
+                ppm.run_subprocess_with_tree_kill([sys.executable, "-c", "print('never')"], timeout=5)
+            mock_popen.assert_not_called()
+
+        # 2) AssignProcessToJobObject failure must terminate suspended child and NEVER resume it
+        import ctypes
+        with mock.patch.object(ctypes.windll.kernel32, "AssignProcessToJobObject", return_value=0), \
+             mock.patch.object(ppm, "_resume_suspended_process_threads") as mock_resume:
+            with self.assertRaises(OSError):
+                ppm.run_subprocess_with_tree_kill([sys.executable, "-c", "print('never')"], timeout=5)
+            mock_resume.assert_not_called()
+
     def test_prepare_pdf_job_emits_portable_relative_command(self) -> None:
         import fitz
 
