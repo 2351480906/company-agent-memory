@@ -236,13 +236,50 @@ class TestRepairMineruOutput(unittest.TestCase):
                 ppm.run_subprocess_with_tree_kill([sys.executable, "-c", "print('never')"], timeout=5)
             mock_popen.assert_not_called()
 
-        # 2) AssignProcessToJobObject failure must terminate suspended child and NEVER resume it
+        # 2) AssignProcessToJobObject failure must:
+        #    (a) NEVER resume suspended threads,
+        #    (b) invoke _terminate_process_tree() and actually terminate the suspended child process,
+        #    (c) explicitly close the created Job Object handle via kernel32.CloseHandle().
         import ctypes
-        with mock.patch.object(ctypes.windll.kernel32, "AssignProcessToJobObject", return_value=0), \
-             mock.patch.object(ppm, "_resume_suspended_process_threads") as mock_resume:
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        orig_create_job = ppm._create_windows_kill_on_close_job
+        orig_popen = subprocess.Popen
+        orig_close_handle = kernel32.CloseHandle
+        orig_close_handle.argtypes = [wintypes.HANDLE]
+        orig_close_handle.restype = wintypes.BOOL
+
+        created_jobs: list[int] = []
+        spawned_procs: list[subprocess.Popen] = []
+
+        def _capture_job():
+            h = orig_create_job()
+            if h is not None:
+                created_jobs.append(int(h))
+            return h
+
+        def _capture_popen(*args, **kwargs):
+            p = orig_popen(*args, **kwargs)
+            spawned_procs.append(p)
+            return p
+
+        with mock.patch.object(ppm, "_create_windows_kill_on_close_job", side_effect=_capture_job), \
+             mock.patch.object(subprocess, "Popen", side_effect=_capture_popen), \
+             mock.patch.object(kernel32, "AssignProcessToJobObject", return_value=0), \
+             mock.patch.object(ppm, "_resume_suspended_process_threads") as mock_resume, \
+             mock.patch.object(ppm, "_terminate_process_tree", wraps=ppm._terminate_process_tree) as spy_term, \
+             mock.patch.object(kernel32, "CloseHandle", wraps=orig_close_handle) as spy_close:
             with self.assertRaises(OSError):
                 ppm.run_subprocess_with_tree_kill([sys.executable, "-c", "print('never')"], timeout=5)
             mock_resume.assert_not_called()
+            spy_term.assert_called_once()
+            terminated_proc = spy_term.call_args.args[0]
+            self.assertIs(terminated_proc, spawned_procs[0])
+            self.assertIsNotNone(terminated_proc.poll(), "Suspended child process must have terminated")
+            self.assertEqual(len(created_jobs), 1)
+            closed_handles = [int(call.args[0]) for call in spy_close.call_args_list if call.args]
+            self.assertIn(created_jobs[0], closed_handles, "Job Object handle must be closed via CloseHandle()")
 
     def test_prepare_pdf_job_emits_portable_relative_command(self) -> None:
         import fitz
