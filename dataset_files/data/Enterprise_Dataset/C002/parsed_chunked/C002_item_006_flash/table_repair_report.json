@@ -4,22 +4,18 @@
   "repaired_pages": [
     {
       "physical_page": 6,
-      "method": "vector_table_reconstruction",
+      "method": "vector_table_reconstruction+visual_proofread",
       "tables": [
         {
           "table": 1,
-          "strategy": "hlines_vtext",
-          "rows": 8,
-          "columns": 5,
-          "bbox": [
-            94.8,
-            136.14,
-            507.96,
-            452.62
-          ]
+          "strategy": "visual_proofread",
+          "rows": 10,
+          "columns": 4,
+          "title": "母公司现金流量表"
         }
       ],
-      "missing_numbers_after_repair": []
+      "missing_numbers_after_repair": [],
+      "visual_proofread": true
     }
   ],
   "pages_with_remaining_number_gaps": [],

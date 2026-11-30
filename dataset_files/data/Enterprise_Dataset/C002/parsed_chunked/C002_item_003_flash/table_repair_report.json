@@ -152,22 +152,25 @@
     },
     {
       "physical_page": 146,
-      "method": "vector_table_reconstruction",
+      "method": "vector_table_reconstruction+visual_proofread",
       "tables": [
         {
           "table": 1,
-          "strategy": "hlines_vtext",
-          "rows": 16,
+          "strategy": "visual_proofread",
+          "rows": 5,
           "columns": 4,
-          "bbox": [
-            85.1,
-            78.96,
-            553.07,
-            682.9
-          ]
+          "title": "母公司资产负债表续表"
+        },
+        {
+          "table": 2,
+          "strategy": "visual_proofread",
+          "rows": 12,
+          "columns": 4,
+          "title": "母公司利润表"
         }
       ],
-      "missing_numbers_after_repair": []
+      "missing_numbers_after_repair": [],
+      "visual_proofread": true
     },
     {
       "physical_page": 149,
