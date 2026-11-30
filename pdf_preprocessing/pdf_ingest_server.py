@@ -28,13 +28,16 @@ from fastapi.responses import JSONResponse
 import auto_convert_pdf as acp
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
+MAX_MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024  # 2 MB multipart boundary/field allowance
 UPLOAD_CHUNK_BYTES = 64 * 1024
 MAX_CONCURRENT_UPLOADS = 4
 MAX_PENDING_JOBS = 10
 JOB_TTL_SECONDS = 3600
 MAX_JOB_HISTORY = 200
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
-ALLOWED_ORIGINS = {
+LOOPBACK_CLIENT_HOSTS = {"127.0.0.1", "::1", "localhost", "testclient"}
+LOOPBACK_HEADER_HOSTS = {"127.0.0.1", "::1", "localhost", "testserver"}
+DEFAULT_ALLOWED_ORIGINS = {
     "http://127.0.0.1:5173",
     "http://localhost:5173",
     "http://127.0.0.1:4173",
@@ -43,6 +46,29 @@ ALLOWED_ORIGINS = {
 TERMINAL_STATUSES = {"completed", "failed", "timeout", "needs_review"}
 
 DATASET_ROOT = Path(os.environ.get("PDF_DATASET_ROOT", str(acp.DEFAULT_DATASET_ROOT))).resolve()
+
+
+def get_allowed_origins() -> set[str]:
+    origins = set(DEFAULT_ALLOWED_ORIGINS)
+    extra = os.environ.get("PDF_ALLOWED_ORIGINS", "")
+    for item in extra.split(","):
+        cleaned = item.strip().rstrip("/")
+        if cleaned:
+            origins.add(cleaned)
+    return origins
+
+
+ALLOWED_ORIGINS = get_allowed_origins()
+
+
+def _extract_host_without_port(raw_host: str) -> str:
+    host = raw_host.strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end != -1 else host
+    return host.split(":", 1)[0]
 
 
 def validate_bind_config(host: str, token: str | None) -> None:
@@ -55,21 +81,126 @@ def validate_bind_config(host: str, token: str | None) -> None:
 
 
 def _authorize_request(request: Request) -> None:
+    allowed = get_allowed_origins()
     origin = request.headers.get("origin")
-    if origin and origin not in ALLOWED_ORIGINS:
+    if origin and origin.rstrip("/") not in allowed:
         raise HTTPException(status_code=403, detail=f"禁止的请求来源：{origin}")
+
     configured_token = os.environ.get("PDF_SERVICE_TOKEN", "").strip()
     if configured_token:
+        if len(configured_token) < 16:
+            raise HTTPException(status_code=503, detail="服务端访问令牌配置无效（长度须不少于 16 位）。")
         auth = request.headers.get("authorization", "")
         expected = f"Bearer {configured_token}"
         if not hmac.compare_digest(auth, expected):
             raise HTTPException(status_code=401, detail="缺少或无效的访问令牌。")
+        return
+
+    # Even if launched directly via `uvicorn pdf_ingest_server:app --host 0.0.0.0`,
+    # enforce loopback-only access whenever no strong Bearer token is configured.
+    client_host = (request.client.host if request.client else "").strip().lower()
+    header_host = _extract_host_without_port(request.headers.get("host", ""))
+    if client_host and client_host not in LOOPBACK_CLIENT_HOSTS:
+        raise HTTPException(status_code=403, detail="未配置访问令牌时仅允许本机回环地址访问。")
+    if header_host and header_host not in LOOPBACK_HEADER_HOSTS:
+        raise HTTPException(status_code=403, detail="未配置访问令牌时拒绝非本机 Host 请求。")
 
 
-app = FastAPI(title="PDF Auto-Ingest & Deduplication Service", version="1.1.0")
+class _UploadTooLargeError(Exception):
+    pass
+
+
+class UploadGuardMiddleware:
+    """ASGI-level upload guard enforced BEFORE Starlette parses multipart bodies:
+    1. Rejects requests whose Content-Length or streamed body bytes exceed MAX_UPLOAD_BYTES + overhead (413);
+    2. Enforces MAX_CONCURRENT_UPLOADS semaphore before multipart disk buffering begins (429)."""
+
+    def __init__(self, asgi_app, *, max_body_bytes: int | None = None) -> None:
+        self.app = asgi_app
+        self._explicit_max_body_bytes = max_body_bytes
+
+    def _effective_limit(self) -> int:
+        if self._explicit_max_body_bytes is not None:
+            return self._explicit_max_body_bytes
+        return MAX_UPLOAD_BYTES + MAX_MULTIPART_OVERHEAD_BYTES
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        method = str(scope.get("method", "")).upper()
+        path = str(scope.get("path", ""))
+        if not (method == "POST" and path == "/api/pdf/upload"):
+            await self.app(scope, receive, send)
+            return
+
+        if not _UPLOAD_SEMAPHORE.acquire(blocking=False):
+            resp = JSONResponse(
+                status_code=429,
+                content={"detail": "当前并发上传请求过多，请稍后重试。"},
+            )
+            await resp(scope, receive, send)
+            return
+
+        limit = self._effective_limit()
+        headers = {k.decode("latin1").lower(): v.decode("latin1") for k, v in scope.get("headers", [])}
+        raw_cl = headers.get("content-length")
+        try:
+            if raw_cl is not None:
+                try:
+                    cl_val = int(raw_cl)
+                except ValueError:
+                    cl_val = -1
+                if cl_val > limit:
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": "PDF 上传请求体超过 100 MB 上限。"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+            received_bytes = 0
+            response_started = False
+
+            async def guarded_receive():
+                nonlocal received_bytes
+                message = await receive()
+                if message.get("type") == "http.request":
+                    body = message.get("body", b"")
+                    received_bytes += len(body)
+                    if received_bytes > limit:
+                        raise _UploadTooLargeError()
+                return message
+
+            async def tracking_send(message):
+                nonlocal response_started
+                if message.get("type") == "http.response.start":
+                    response_started = True
+                await send(message)
+
+            scope.setdefault("state", {})
+            scope["state"]["upload_slot_acquired"] = True
+            try:
+                await self.app(scope, guarded_receive, tracking_send)
+            except _UploadTooLargeError:
+                if not response_started:
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": "PDF 上传请求体超过 100 MB 上限。"},
+                    )
+                    await resp(scope, receive, send)
+        finally:
+            _UPLOAD_SEMAPHORE.release()
+
+
+app = FastAPI(title="PDF Auto-Ingest & Deduplication Service", version="1.2.0")
+# Starlette applies middleware LIFO: UploadGuard runs inside CORS so 413/429 responses keep CORS headers,
+# while still executing strictly BEFORE FastAPI/Starlette parses Multipart request bodies.
+app.add_middleware(UploadGuardMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=sorted(ALLOWED_ORIGINS),
+    allow_origins=sorted(get_allowed_origins()),
     allow_credentials=False,
     allow_methods=["GET", "POST"],
     allow_headers=["*"],
@@ -158,12 +289,31 @@ def _run_background_conversion(
             ),
         )
         final_status = "needs_review" if result.get("status") == "needs_review" else "completed"
+        # Decouple Job state from full Markdown payload so _JOBS memory stays bounded;
+        # clients fetch Markdown on demand via GET /api/pdf/markdown?path=...
+        md_text = str(result.get("markdown", ""))
+        job_result_meta = {
+            "status": result.get("status"),
+            "cache_hit": bool(result.get("cache_hit", False)),
+            "sha256": result.get("sha256"),
+            "company_id": result.get("company_id"),
+            "source_pdf_name": result.get("source_pdf_name"),
+            "markdown_name": result.get("markdown_name"),
+            "markdown_rel_path": result.get("markdown_rel_path"),
+            "parsed_dir_rel": result.get("parsed_dir_rel"),
+            "pages": result.get("pages"),
+            "tier": result.get("tier"),
+            "ocr_mode": result.get("ocr_mode"),
+            "needs_review_reasons": list(result.get("needs_review_reasons") or []),
+            "markdown_bytes": len(md_text.encode("utf-8")),
+            "message": result.get("message"),
+        }
         _update_job(
             job_id,
             status=final_status,
             stage=final_status,
             message=result["message"],
-            result=result,
+            result=job_result_meta,
         )
     except TimeoutError as exc:
         _update_job(
@@ -214,6 +364,7 @@ def list_index() -> dict:
 
 @app.post("/api/pdf/upload", dependencies=[Depends(_authorize_request)])
 def upload_pdf(
+    request: Request,
     file: UploadFile = File(...),
     company_id: str | None = Form(default=None),
 ) -> JSONResponse:
@@ -227,8 +378,11 @@ def upload_pdf(
             raise HTTPException(status_code=400, detail="非法的 company_id 参数。")
         validated_company = company_id.strip()
 
-    if not _UPLOAD_SEMAPHORE.acquire(blocking=False):
-        raise HTTPException(status_code=429, detail="当前并发上传请求过多，请稍后重试。")
+    acquired_here = False
+    if not getattr(request.state, "upload_slot_acquired", False):
+        if not _UPLOAD_SEMAPHORE.acquire(blocking=False):
+            raise HTTPException(status_code=429, detail="当前并发上传请求过多，请稍后重试。")
+        acquired_here = True
 
     staged_pdf: Path | None = None
     handed_off = False
@@ -292,7 +446,8 @@ def upload_pdf(
     finally:
         if staged_pdf is not None and not handed_off:
             staged_pdf.unlink(missing_ok=True)
-        _UPLOAD_SEMAPHORE.release()
+        if acquired_here:
+            _UPLOAD_SEMAPHORE.release()
 
 
 @app.get("/api/pdf/jobs/{job_id}", dependencies=[Depends(_authorize_request)])

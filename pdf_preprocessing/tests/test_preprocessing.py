@@ -79,6 +79,7 @@ class TestRepairMineruOutput(unittest.TestCase):
             ["项目", "29,079,400.5", "0 /"],
             ["其他", "29,079,400.5", "0"],
             ["账龄", "12.5", "1 年以内"],
+            ["相邻单数字", "12.5", "3"],
             ["合计", "100.00", "无"],
         ]
         self.assertEqual(
@@ -87,8 +88,18 @@ class TestRepairMineruOutput(unittest.TestCase):
                 ["项目", "29,079,400.50", "/"],
                 ["其他", "29,079,400.50", ""],
                 ["账龄", "12.5", "1 年以内"],
+                ["相邻单数字", "12.5", "3"],
                 ["合计", "100.00", "无"],
             ],
+        )
+        # With explicit raw PDF text, non-comma split only merges if merged value exists & left does not
+        self.assertEqual(
+            rmo.repair_split_numeric_cells([["指标", "12.5", "3"]], source_text="指标 12.5 3"),
+            [["指标", "12.5", "3"]],
+        )
+        self.assertEqual(
+            rmo.repair_split_numeric_cells([["指标", "12.5", "3"]], source_text="指标 12.53"),
+            [["指标", "12.53", ""]],
         )
 
     def test_block_markdown_preserves_headings_and_url_encodes_spaces(self) -> None:
@@ -132,6 +143,47 @@ class TestRepairMineruOutput(unittest.TestCase):
             rmo.find_missing_numbers_sign_aware("-\n474,714.51", "| -474,714.51 |"),
             [],
         )
+        # Detached minus on ONE token must NOT excuse flipping a DIFFERENT positive token on the same page
+        self.assertEqual(
+            rmo.find_missing_numbers_sign_aware(
+                "-\n474,714.51\n盈利 123.45",
+                "| -474,714.51 | -123.45 |",
+            ),
+            ["123.45"],
+        )
+
+    def test_subprocess_tree_kill_on_timeout(self) -> None:
+        with self.assertRaises(subprocess.TimeoutExpired):
+            ppm.run_subprocess_with_tree_kill(
+                [sys.executable, "-c", "import time; time.sleep(30)"],
+                timeout=1,
+            )
+
+    def test_prepare_pdf_job_emits_portable_relative_command(self) -> None:
+        import fitz
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            orig = root / "original"
+            orig.mkdir()
+            pdf = orig / "sample.pdf"
+            doc = fitz.open()
+            page = doc.new_page()
+            page.insert_text((72, 72), "Sample native text " * 15)
+            doc.save(pdf)
+            doc.close()
+
+            proc = subprocess.run(
+                [sys.executable, str(PROJECT_ROOT / "prepare_pdf_job.py"), str(pdf)],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(proc.returncode, 0)
+            job_json = json.loads((root / "derived" / "sample.mineru_job.json").read_text(encoding="utf-8"))
+            self.assertNotIn(str(root), job_json["recommended_command"])
+            self.assertIn("original/sample.pdf", job_json["recommended_command"])
+            self.assertEqual(job_json["recommended_args"]["input_path"], "original/sample.pdf")
 
 
 class TestCleanOcrRepetitions(unittest.TestCase):

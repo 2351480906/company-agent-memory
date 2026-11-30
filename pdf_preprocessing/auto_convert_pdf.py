@@ -11,6 +11,7 @@ inside an isolated staging directory before atomically publishing the result.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -20,8 +21,15 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
-from typing import Callable
+import time
+from typing import Callable, Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from pypdf import PdfReader
 
@@ -31,10 +39,12 @@ DEFAULT_DATASET_ROOT = RUNTIME_ROOT / "dataset_files"
 FINAL_MD_PRIORITY = ("combined_ocr_cleaned.md", "combined_repaired.md", "combined.md")
 DEFAULT_PARSE_TIMEOUT_SECONDS = 1800
 DEFAULT_STEP_TIMEOUT_SECONDS = 300
+FULL_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+import parse_pdfs_mineru as ppm
 import repair_mineru_output as rmo
 
 
@@ -52,7 +62,9 @@ class DatasetEntry:
 
 
 _INDEX_CACHE_LOCK = threading.Lock()
-_INDEX_CACHE: dict[Path, tuple[tuple[int, int], list[DatasetEntry]]] = {}
+_INDEX_CACHE: dict[Path, tuple[str, list[DatasetEntry]]] = {}
+_PDF_HASH_CACHE_LOCK = threading.Lock()
+_PDF_HASH_CACHE: dict[tuple[Path, int, int], str] = {}
 
 
 def invalidate_index_cache(dataset_root: Path | None = None) -> None:
@@ -61,6 +73,52 @@ def invalidate_index_cache(dataset_root: Path | None = None) -> None:
             _INDEX_CACHE.clear()
         else:
             _INDEX_CACHE.pop(dataset_root.resolve(), None)
+
+
+@contextmanager
+def _file_lock(lock_path: Path, *, timeout_seconds: float = 60.0) -> Iterator[None]:
+    """Cross-process exclusive file lock (msvcrt on Windows, flock on POSIX)."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    acquired = False
+    try:
+        if os.name == "nt":
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"0")
+            deadline = time.monotonic() + timeout_seconds
+            while True:
+                try:
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out acquiring lock {lock_path}")
+                    time.sleep(0.05)
+        else:
+            deadline = time.monotonic() + timeout_seconds
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out acquiring lock {lock_path}")
+                    time.sleep(0.05)
+        yield
+    finally:
+        if acquired:
+            try:
+                if os.name == "nt":
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        os.close(fd)
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -75,6 +133,22 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _sha256_file_cached(path: Path) -> str:
+    resolved = path.resolve()
+    st = resolved.stat()
+    key = (resolved, st.st_size, st.st_mtime_ns)
+    with _PDF_HASH_CACHE_LOCK:
+        cached = _PDF_HASH_CACHE.get(key)
+    if cached is not None:
+        return cached
+    digest = sha256_file(resolved)
+    with _PDF_HASH_CACHE_LOCK:
+        if len(_PDF_HASH_CACHE) > 2048:
+            _PDF_HASH_CACHE.clear()
+        _PDF_HASH_CACHE[key] = digest
+    return digest
+
+
 def select_final_markdown(parsed_dir: Path) -> Path | None:
     for name in FINAL_MD_PRIORITY:
         candidate = parsed_dir / name
@@ -83,40 +157,78 @@ def select_final_markdown(parsed_dir: Path) -> Path | None:
     return None
 
 
-def _compute_dataset_signature(dataset_root: Path) -> tuple[int, int]:
-    count = 0
-    max_mtime_ns = 0
+def _compute_dataset_signature(dataset_root: Path) -> str:
+    """Compute a deterministic signature covering original PDFs, chunk parse_record.json,
+    manifests, audit/repair/OCR reports, and final Markdown deliverables."""
+    hasher = hashlib.sha256()
     for sub in ("Enterprise_Dataset", "Uploaded_Documents"):
         base = dataset_root / "data" / sub
         if not base.is_dir():
             continue
-        for group_dir in base.iterdir():
-            if not group_dir.is_dir():
-                continue
+        for group_dir in sorted(p for p in base.iterdir() if p.is_dir()):
+            orig_dir = group_dir / "original"
+            if orig_dir.is_dir():
+                for pdf_file in sorted(p for p in orig_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"):
+                    try:
+                        st = pdf_file.stat()
+                        hasher.update(f"O:{sub}/{group_dir.name}/{pdf_file.name}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+                    except OSError:
+                        pass
             parsed_root = group_dir / "parsed_chunked"
             if not parsed_root.is_dir():
                 continue
-            try:
-                st = parsed_root.stat()
-                max_mtime_ns = max(max_mtime_ns, st.st_mtime_ns)
-            except OSError:
-                pass
-            for pd in parsed_root.iterdir():
-                if not pd.is_dir() or pd.name.startswith(".staging_"):
-                    continue
-                count += 1
-                for fname in ("merge_manifest.json", "audit_report.json", "table_repair_report.json", *FINAL_MD_PRIORITY):
+            for pd in sorted(p for p in parsed_root.iterdir() if p.is_dir() and not p.name.startswith(".staging_")):
+                try:
+                    hasher.update(f"D:{sub}/{group_dir.name}/{pd.name}:{pd.stat().st_mtime_ns}\n".encode("utf-8"))
+                except OSError:
+                    pass
+                for fname in (
+                    "merge_manifest.json",
+                    "audit_report.json",
+                    "table_repair_report.json",
+                    "ocr_repetition_cleanup_report.json",
+                    "ocr_proofread_summary.md",
+                    *FINAL_MD_PRIORITY,
+                ):
                     fp = pd / fname
                     if fp.is_file():
                         try:
-                            max_mtime_ns = max(max_mtime_ns, fp.stat().st_mtime_ns)
+                            st = fp.stat()
+                            hasher.update(f"F:{pd.name}/{fname}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
                         except OSError:
                             pass
-    return count, max_mtime_ns
+                chunks_dir = pd / "chunks"
+                if chunks_dir.is_dir():
+                    for ch in sorted(p for p in chunks_dir.iterdir() if p.is_dir()):
+                        rec = ch / "parse_record.json"
+                        if rec.is_file():
+                            try:
+                                st = rec.stat()
+                                hasher.update(f"C:{pd.name}/{ch.name}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+                            except OSError:
+                                pass
+    return hasher.hexdigest()
+
+
+def _resolve_archived_source_pdf(parsed_dir: Path, manifest: dict) -> Path | None:
+    """Resolve the archived original PDF inside the same company/upload group directory."""
+    raw_source = str(manifest.get("source_pdf", "")).strip()
+    if not raw_source:
+        return None
+    group_root = parsed_dir.parent.parent.resolve()
+    candidates = [
+        (parsed_dir / raw_source).resolve(),
+        (group_root / "original" / Path(raw_source).name).resolve(),
+    ]
+    for candidate in candidates:
+        if candidate.is_file() and candidate.is_relative_to(group_root):
+            return candidate
+    return None
 
 
 def _extract_verified_chunk_sha256(parsed_dir: Path, manifest: dict) -> str | None:
-    """Verify every chunk's parse_record.json exists and shares the exact same source_sha256."""
+    """Verify every chunk's parse_record.json shares the exact same full 64-char SHA-256
+    AND verify the archived source PDF on disk matches that exact SHA-256 byte-for-byte."""
     chunks = manifest.get("chunks")
     if not isinstance(chunks, list) or not chunks:
         return None
@@ -133,51 +245,95 @@ def _extract_verified_chunk_sha256(parsed_dir: Path, manifest: dict) -> str | No
         except Exception:
             return None
         digest = str(rec.get("source_sha256", "")).strip().lower()
-        if not digest:
+        if not FULL_SHA256_RE.fullmatch(digest):
             return None
         seen_hashes.add(digest)
     if len(seen_hashes) != 1:
         return None
-    return next(iter(seen_hashes))
+    chunk_digest = next(iter(seen_hashes))
+
+    archived_pdf = _resolve_archived_source_pdf(parsed_dir, manifest)
+    if archived_pdf is None:
+        return None
+    try:
+        actual_digest = _sha256_file_cached(archived_pdf)
+    except OSError:
+        return None
+    if actual_digest != chunk_digest:
+        return None
+    return chunk_digest
 
 
-def _is_validated_deliverable(parsed_dir: Path, final_md: Path) -> bool:
-    """Only allow deliverables that passed structural audit and (if repaired) repair QA into cache index."""
+def _collect_deliverable_review_reasons(parsed_dir: Path, final_md: Path) -> list[str]:
+    """Single source of truth for deliverable QA across all final Markdown types."""
+    reasons: list[str] = []
     audit_path = parsed_dir / "audit_report.json"
     if not audit_path.is_file():
-        return False
+        return ["missing_audit_report"]
     try:
         audit = json.loads(audit_path.read_text(encoding="utf-8"))
     except Exception:
-        return False
-    if audit.get("structural_errors") or audit.get("broken_image_links"):
-        return False
-    if audit.get("audited_markdown") and audit.get("audited_markdown") != final_md.name:
-        return False
+        return ["invalid_audit_report"]
 
-    if final_md.name == "combined_repaired.md":
+    if audit.get("structural_errors"):
+        reasons.append(f"structural_errors={audit['structural_errors']}")
+    if audit.get("broken_image_links"):
+        reasons.append(f"broken_image_links={audit['broken_image_links']}")
+    if audit.get("audited_markdown") and audit.get("audited_markdown") != final_md.name:
+        reasons.append(f"audited_markdown_mismatch={audit.get('audited_markdown')}!={final_md.name}")
+
+    confirmed_issues = sorted({int(p) for p in (audit.get("confirmed_content_issue_pages") or [])})
+
+    if final_md.name == "combined.md":
+        if confirmed_issues:
+            reasons.append(f"unrepaired_content_issue_pages={confirmed_issues}")
+    elif final_md.name == "combined_repaired.md":
         repair_path = parsed_dir / "table_repair_report.json"
         if not repair_path.is_file():
-            return False
-        try:
-            rep = json.loads(repair_path.read_text(encoding="utf-8"))
-        except Exception:
-            return False
-        if rep.get("status") != "pass" or rep.get("pages_with_remaining_number_gaps"):
-            return False
-    elif final_md.name == "combined.md":
-        if audit.get("confirmed_content_issue_pages"):
-            return False
+            reasons.append("missing_table_repair_report")
+        else:
+            try:
+                rep = json.loads(repair_path.read_text(encoding="utf-8"))
+            except Exception:
+                reasons.append("invalid_table_repair_report")
+            else:
+                if rep.get("status") != "pass":
+                    reasons.append(f"table_repair_status={rep.get('status')}")
+                if rep.get("pages_with_remaining_number_gaps"):
+                    reasons.append(f"remaining_number_gaps={rep.get('pages_with_remaining_number_gaps')}")
+                cleanly_repaired = {
+                    int(pg["physical_page"])
+                    for pg in (rep.get("repaired_pages") or [])
+                    if isinstance(pg, dict)
+                    and "physical_page" in pg
+                    and not pg.get("missing_numbers_after_repair")
+                }
+                uncovered = sorted(set(confirmed_issues) - cleanly_repaired)
+                if uncovered:
+                    reasons.append(f"uncovered_content_issue_pages={uncovered}")
     elif final_md.name == "combined_ocr_cleaned.md":
         ocr_path = parsed_dir / "ocr_repetition_cleanup_report.json"
-        if ocr_path.is_file():
+        if not ocr_path.is_file():
+            reasons.append("missing_ocr_cleanup_report")
+        else:
             try:
                 ocr_rep = json.loads(ocr_path.read_text(encoding="utf-8"))
-                if ocr_rep.get("status") != "pass":
-                    return False
             except Exception:
-                return False
-    return True
+                reasons.append("invalid_ocr_cleanup_report")
+            else:
+                if ocr_rep.get("status") != "pass":
+                    reasons.append(f"ocr_cleanup_status={ocr_rep.get('status')}")
+        if confirmed_issues and not (parsed_dir / "ocr_proofread_summary.md").is_file():
+            reasons.append(f"ocr_pages_require_visual_proofread={confirmed_issues}")
+    else:
+        reasons.append(f"unsupported_final_markdown={final_md.name}")
+
+    return reasons
+
+
+def _is_validated_deliverable(parsed_dir: Path, final_md: Path) -> bool:
+    """Only allow deliverables with zero remaining QA / review reasons into cache index."""
+    return len(_collect_deliverable_review_reasons(parsed_dir, final_md)) == 0
 
 
 def build_dataset_index(
@@ -258,31 +414,50 @@ def find_existing_by_sha256(
     return None
 
 
-def sanitize_stem(filename: str) -> str:
+def sanitize_stem(filename: str, *, max_len: int = 40) -> str:
     stem = Path(filename).stem
     stem = re.sub(r"\s+", "", stem)
     stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", stem)
     stem = stem.strip("._")
-    return stem[:64] or "uploaded_document"
+    return stem[:max_len] or "uploaded_document"
 
 
 def archive_pdf_immutably(
     source_pdf: Path, original_dir: Path, safe_stem: str, sha256_hex: str
 ) -> Path:
-    """Archive a PDF using a content-hash-bound filename; never overwrite a different PDF."""
+    """Archive a PDF using a full 64-char SHA-256 content-bound filename under a
+    cross-process file lock and unique temp file; never overwrite a different PDF."""
+    digest = sha256_hex.strip().lower()
+    if not FULL_SHA256_RE.fullmatch(digest):
+        raise ValueError(f"Expected full 64-char SHA-256 hex digest, got: {sha256_hex!r}")
     original_dir.mkdir(parents=True, exist_ok=True)
-    target = original_dir / f"{safe_stem}_{sha256_hex[:12]}.pdf"
-    if target.exists():
-        existing_hash = sha256_file(target)
-        if existing_hash != sha256_hex:
-            raise FileExistsError(
-                f"Immutable archive conflict at {target.name}: existing hash {existing_hash[:12]} != {sha256_hex[:12]}"
-            )
+    target = original_dir / f"{safe_stem}_{digest}.pdf"
+    lock_path = original_dir / f".{target.name}.lock"
+
+    with _file_lock(lock_path):
+        if target.exists():
+            existing_hash = sha256_file(target)
+            if existing_hash != digest:
+                raise FileExistsError(
+                    f"Immutable archive conflict at {target.name}: existing hash {existing_hash} != {digest}"
+                )
+            return target
+
+        tmp_fd, tmp_name = tempfile.mkstemp(
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            dir=original_dir,
+        )
+        os.close(tmp_fd)
+        tmp_path = Path(tmp_name)
+        try:
+            shutil.copy2(source_pdf, tmp_path)
+            if sha256_file(tmp_path) != digest:
+                raise ValueError(f"Source PDF hash changed during archiving for {source_pdf.name}")
+            os.replace(tmp_path, target)
+        finally:
+            tmp_path.unlink(missing_ok=True)
         return target
-    tmp_target = original_dir / f".{target.name}.tmp"
-    shutil.copy2(source_pdf, tmp_target)
-    os.replace(tmp_target, target)
-    return target
 
 
 def classify_pdf(pdf_path: Path) -> dict:
@@ -387,12 +562,13 @@ def auto_repair_native_pages(pdf_path: Path, output_dir: Path, flagged_pages: li
 
 def _run_subprocess(cmd: list[str], *, env: dict[str, str], timeout: int, stage_label: str) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
+        return ppm.run_subprocess_with_tree_kill(
             cmd,
             env=env,
-            capture_output=True,
-            text=True,
             timeout=timeout if timeout > 0 else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
         )
     except subprocess.TimeoutExpired as exc:
         raise TimeoutError(f"{stage_label} timed out after {timeout}s") from exc
@@ -460,7 +636,7 @@ def convert_or_reuse_pdf(
         group_dir = dataset_root / "data" / "Enterprise_Dataset" / validated_company
         group_label = validated_company
     else:
-        group_label = f"{safe_stem}_{digest[:12]}"
+        group_label = f"{safe_stem}_{digest}"
         group_dir = dataset_root / "data" / "Uploaded_Documents" / group_label
 
     archived_pdf = archive_pdf_immutably(pdf_path, group_dir / "original", safe_stem, digest)
@@ -468,13 +644,13 @@ def convert_or_reuse_pdf(
     dir_suffix = f"{info['tier']}_{info['ocr_mode']}" if info["ocr_mode"] == "ocr" else info["tier"]
     parsed_parent = group_dir / "parsed_chunked"
     parsed_parent.mkdir(parents=True, exist_ok=True)
-    output_dir = parsed_parent / f"{safe_stem}_{digest[:12]}_{dir_suffix}"
-    staging_dir = parsed_parent / f".staging_{safe_stem}_{digest[:12]}_{dir_suffix}"
-    if staging_dir.exists():
-        shutil.rmtree(staging_dir, ignore_errors=True)
+    output_dir = parsed_parent / f"{safe_stem}_{digest}_{dir_suffix}"
+    # Unique per-invocation staging directory so concurrent processes never delete each other's workspace
+    staging_dir = Path(tempfile.mkdtemp(prefix=f".staging_{safe_stem}_{digest[:12]}_", dir=parsed_parent))
 
     py_exe, mineru_exe, env = _runtime_executables(bool(info["use_directml"]))
     needs_review_reasons: list[str] = []
+    inner_timeout = max(1, parse_timeout - 120) if parse_timeout > 180 else max(1, parse_timeout - 5)
 
     try:
         emit(
@@ -489,7 +665,8 @@ def convert_or_reuse_pdf(
             "--tier", str(info["tier"]),
             "--ocr-mode", str(info["ocr_mode"]),
             "--mineru", str(mineru_exe),
-            "--timeout", str(parse_timeout),
+            "--timeout", str(inner_timeout),
+            "--total-timeout", str(inner_timeout),
             "--output", str(staging_dir),
         ]
         proc = _run_subprocess(chunk_cmd, env=env, timeout=parse_timeout, stage_label="MinerU chunked parsing")
@@ -521,12 +698,7 @@ def convert_or_reuse_pdf(
                 raise RuntimeError(f"OCR cleanup failed: {clean_proc.stderr or clean_proc.stdout}")
         elif confirmed_issues:
             emit("repairing", f"检测到 {len(confirmed_issues)} 个候选缺漏页，正在自动重建表格/补回文字层...")
-            repair_report = auto_repair_native_pages(archived_pdf, staging_dir, confirmed_issues)
-            if repair_report.get("status") != "pass" or repair_report.get("pages_with_remaining_number_gaps"):
-                needs_review_reasons.append(
-                    f"table_repair_status={repair_report.get('status')}, "
-                    f"gaps={repair_report.get('pages_with_remaining_number_gaps')}"
-                )
+            auto_repair_native_pages(archived_pdf, staging_dir, confirmed_issues)
 
         emit("auditing", "正在对最终 Markdown 执行复核审计...")
         final_audit = _run_subprocess(audit_cmd, env=env, timeout=step_timeout, stage_label="Final audit")
@@ -539,20 +711,48 @@ def convert_or_reuse_pdf(
         final_md_in_stage = select_final_markdown(staging_dir)
         if final_md_in_stage is None:
             raise RuntimeError(f"Final Markdown not found in {staging_dir}")
-        if final_md_in_stage.name == "combined.md" and final_audit_report.get("confirmed_content_issue_pages"):
-            needs_review_reasons.append(
-                f"unrepaired_content_issue_pages={final_audit_report['confirmed_content_issue_pages']}"
-            )
 
-        if output_dir.exists():
-            # Same hash-bound output dir already published concurrently -> verify hash match, never clobber different doc
-            existing_manifest = json.loads((output_dir / "merge_manifest.json").read_text(encoding="utf-8"))
-            existing_hash = _extract_verified_chunk_sha256(output_dir, existing_manifest)
-            if existing_hash != digest:
-                raise FileExistsError(f"Output directory hash conflict: {output_dir}")
-            shutil.rmtree(staging_dir, ignore_errors=True)
-        else:
-            staging_dir.rename(output_dir)
+        # Unified QA check across ALL final Markdown types (combined / combined_repaired / combined_ocr_cleaned)
+        needs_review_reasons.extend(_collect_deliverable_review_reasons(staging_dir, final_md_in_stage))
+
+        publish_lock = parsed_parent / f".{output_dir.name}.lock"
+        with _file_lock(publish_lock):
+            if output_dir.exists():
+                existing_manifest_path = output_dir / "merge_manifest.json"
+                existing_hash = None
+                if existing_manifest_path.is_file():
+                    try:
+                        existing_manifest = json.loads(existing_manifest_path.read_text(encoding="utf-8"))
+                        existing_hash = _extract_verified_chunk_sha256(output_dir, existing_manifest)
+                    except Exception:
+                        existing_hash = None
+                if existing_hash is not None and existing_hash != digest:
+                    raise FileExistsError(f"Output directory hash conflict: {output_dir}")
+
+                existing_md = select_final_markdown(output_dir)
+                existing_valid = (
+                    existing_hash == digest
+                    and existing_md is not None
+                    and _is_validated_deliverable(output_dir, existing_md)
+                )
+                if existing_valid:
+                    # Keep the already-validated deliverable and discard duplicate staging work
+                    needs_review_reasons = []
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+                else:
+                    # Existing directory failed validation (or was incomplete); atomically replace with fresh result
+                    backup_dir = parsed_parent / f".replacing_{output_dir.name}_{os.getpid()}_{time.time_ns()}"
+                    output_dir.rename(backup_dir)
+                    try:
+                        staging_dir.rename(output_dir)
+                    except Exception:
+                        if not output_dir.exists() and backup_dir.exists():
+                            backup_dir.rename(output_dir)
+                        raise
+                    finally:
+                        shutil.rmtree(backup_dir, ignore_errors=True)
+            else:
+                staging_dir.rename(output_dir)
     except Exception:
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise

@@ -191,20 +191,22 @@ Set-Location '.\pdf_preprocessing'
 | `auto_convert_pdf.py` | 全自动编排 | 单入口自动流程：按 SHA-256（支持 `company_id` 范围）查重复用已通过完整验收的数据集 Markdown；未命中时不可变归档原件、临时目录解析并原子发布 |
 | `pdf_ingest_server.py` | 本地 Web 服务 | 仅用于 PDF 预处理的本地 FastAPI 工具服务（`/api/pdf/health`、`/api/pdf/index`、`/api/pdf/upload`、`/api/pdf/jobs/{id}`、`/api/pdf/markdown`）；不触碰正式 SQLite 记忆表 |
 | `start_pdf_service.ps1` | 服务启动 | 一键启动本地 PDF 自动解析与查重服务（默认强制监听 `127.0.0.1:8765`；非本机监听需显式设置 `-AuthToken` / `PDF_SERVICE_TOKEN`） |
-| `tests/test_preprocessing.py` | 单元测试 | 覆盖折行数字拼接、符号敏感校验、表格清洗、OCR 去重、ZIP Bomb 安全与分块审计边界用例 |
-| `tests/test_auto_convert.py` | 集成测试 | 覆盖 25 份数据集查重复用、不可变归档防覆盖、队列上限、鉴权校验与路径安全校验 |
+| `tests/test_preprocessing.py` | 单元测试 | 覆盖折行数字拼接、符号敏感校验、跨列保守修复、表格清洗、OCR 去重、ZIP Bomb 安全与分块审计边界用例 |
+| `tests/test_auto_convert.py` | 单元测试 + 可选集成测试 | 独立单测覆盖不可变全哈希归档、双进程并发安全、ASGI 请求体/并发限流、TestClient 真实 HTTP Origin/Bearer 鉴权、有界队列/无 Markdown 驻留与严格 QA 验收；当本地存在 `dataset_files/`（或显式设置 `PDF_DATASET_ROOT`）时自动加跑 25 份真实数据集集成核验 |
 
 ### 启动前端上传自动解析服务
 
-> **模块边界说明**：`pdf_ingest_server.py` 仅作为**本地 PDF 预处理与查重工具服务**，不修改正式 SQLite 记忆表，也不承担 Memory Extraction / Memory Update 决策。
+> **模块边界说明**：`pdf_ingest_server.py` 仅作为**本地 PDF 预处理与查重工具服务**，不修改正式 SQLite 记忆表，也不承担 Memory Extraction / Memory Update 决策（仓库根 `AGENTS.md` 中的服务端 API 例外条款待维护者在 PR 合并时统一确认）。
 
-在 `pdf_preprocessing/` 下启动本地 FastAPI 服务（默认仅监听 `http://127.0.0.1:8765`；如需非本机监听，必须同时传入 16 位以上 `-AuthToken` 或设置 `PDF_SERVICE_TOKEN`），即可与 `company-agent-memory` 的 Vite 开发代理（`/api/pdf`）联调：
+在 `pdf_preprocessing/` 下启动本地 FastAPI 服务（默认仅监听 `http://127.0.0.1:8765`；即便直接通过 `uvicorn pdf_ingest_server:app` 启动，未设置 ≥16 位 `PDF_SERVICE_TOKEN` 时应用层仍强制拒绝非回环客户端/Host 请求；如需额外开发来源可通过逗号分隔环境变量 `PDF_ALLOWED_ORIGINS` 扩展），即可与 `company-agent-memory` 的 Vite 开发代理（`/api/pdf`）联调：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\start_pdf_service.ps1
 ```
 
-> **Git 忽略提示**：本地虚拟环境（`../.venv_mineru*`）与模型权重（`../.mineru_*`、`../.modelscope_cache`）位于上一级运行根目录，由仓库根目录 `.gitignore` 负责排除，不要直接 `git add -f`。
+- **归档目录约定**：上传时如指定 `company_id`（如 `C001`），原件与解析产物落盘于 `dataset_files/data/Enterprise_Dataset/<company_id>/`；未指定 `company_id` 时归档于未归属通用上传集合 `dataset_files/data/Uploaded_Documents/<stem>_<full_sha256>/`，不属于 `C001–C004` 正式基准样本。
+- **异步任务与正文解耦**：`POST /api/pdf/upload` 命中缓存时返回 `200` 及 Markdown；未命中时返回 `202` 与 `job_id`。`GET /api/pdf/jobs/{job_id}` 仅返回任务状态与 `markdown_rel_path` 元数据（不在内存中长期缓存大段 Markdown 正文），任务完成后客户端按需调用 `GET /api/pdf/markdown?path=<markdown_rel_path>` 获取全文。
+- **Git 忽略提示**：本地虚拟环境（`../.venv_mineru*`）与模型权重（`../.mineru_*`、`../.modelscope_cache`）位于上一级运行根目录，由仓库根目录 `.gitignore` 负责排除，不要直接 `git add -f`。
 
 也可直接在命令行对单个 PDF 执行查重/自动转换：
 
@@ -212,13 +214,15 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start_pdf_service.ps1
 ..\.venv_mineru\Scripts\python.exe .\auto_convert_pdf.py '路径\文件.pdf'
 ```
 
-### 运行单元测试
+### 运行单元测试与可选集成测试
 
-在 `pdf_preprocessing/` 目录下执行（使用 Python 标准库 `unittest`，无需额外安装 `pytest`）：
+在 `pdf_preprocessing/` 目录下执行（使用 Python 标准库 `unittest`，**不依赖 `dataset_files/` 分支**，可在干净的 `feature/input-preprocessing` 检出中独立运行）：
 
 ```powershell
 ..\.venv_mineru\Scripts\python.exe -m unittest discover -s tests -v
 ```
+
+当本地同时存在 `dataset_files/`（或通过 `PDF_DATASET_ROOT` 指向数据集目录）时，集成测试会自动额外校验 25 份规范化企业文档的完整索引与 SHA-256 复用。
 
 ---
 

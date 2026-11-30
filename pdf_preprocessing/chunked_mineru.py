@@ -105,6 +105,7 @@ def main() -> int:
     parser.add_argument("--mineru", default="mineru-kit")
     parser.add_argument("--model-source", choices=("huggingface", "modelscope", "local"), default=None)
     parser.add_argument("--timeout", type=int, default=1800, help="Per-chunk MinerU timeout in seconds")
+    parser.add_argument("--total-timeout", type=int, default=0, help="Optional total wall-clock budget in seconds across all chunks (0 = unlimited)")
     parser.add_argument("--merge-only", action="store_true", help="Rebuild combined.md from existing chunks; does not run MinerU")
     args = parser.parse_args()
     pdf = args.pdf.resolve()
@@ -118,10 +119,18 @@ def main() -> int:
     sections = list(ranges(total, args.chunk_size))
     root = (args.output or (pdf.parent.parent / "parsed_chunked" / pdf.stem)).resolve()
     if not args.merge_only:
+        import time
+        deadline = (time.monotonic() + args.total_timeout) if args.total_timeout > 0 else None
         for start, end in sections:
+            chunk_timeout = args.timeout
+            if deadline is not None:
+                remaining = int(deadline - time.monotonic())
+                if remaining <= 0:
+                    raise TimeoutError(f"Total chunked parsing budget ({args.total_timeout}s) exhausted before pages {start}-{end}")
+                chunk_timeout = min(chunk_timeout, remaining) if chunk_timeout > 0 else remaining
             print(parse_one(pdf, root / "chunks", args.mineru, args.tier,
                             args.model_source, f"{start}-{end}", args.ocr_mode,
-                            timeout=args.timeout), flush=True)
+                            timeout=chunk_timeout), flush=True)
     output, findings = merge(pdf, root, sections, args.tier, args.ocr_mode)
     print(f"Merged {len(sections)} chunks: {output}; review pages: {len(findings)}")
     return 2 if findings else 0

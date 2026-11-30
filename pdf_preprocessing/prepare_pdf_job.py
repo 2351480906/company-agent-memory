@@ -30,16 +30,37 @@ def main() -> int:
     dir_suffix = f"{rec['tier']}_{rec['ocr_mode']}" if is_scanned else rec["tier"]
     output = (args.output_dir or (base_dir / "parsed_chunked" / f"{pdf.stem}_{dir_suffix}")).resolve()
     dml_flag = " -UseDirectML" if is_scanned else ""
+    source_ref = f"../original/{pdf.name}" if pdf.parent.name.lower() == "original" else pdf.name
+    try:
+        output_ref = output.relative_to(base_dir).as_posix()
+    except ValueError:
+        output_ref = f"parsed_chunked/{output.name}"
+    try:
+        pdf_arg = pdf.relative_to(base_dir).as_posix()
+    except ValueError:
+        pdf_arg = source_ref
     command = (
         "powershell -NoProfile -ExecutionPolicy Bypass -File .\\run_mineru_chunked.ps1 `\n"
-        f"  -InputPath {ps_quote(str(pdf))} `\n"
+        f"  -InputPath {ps_quote(pdf_arg)} `\n"
         f"  -ChunkSize {args.chunk_size} -Tier {rec['tier']} -OcrMode {rec['ocr_mode']}{dml_flag} `\n"
-        f"  -OutputDir {ps_quote(str(output))}"
+        f"  -OutputDir {ps_quote(output_ref)}"
     )
-    source_ref = f"../original/{pdf.name}" if pdf.parent.name.lower() == "original" else pdf.name
-    job = {"source_pdf": source_ref, "classification_report": report.name,
-           "classification": data["classification"], "recommended_command": command,
-           "note": "Command is prepared only; MinerU was not run."}
+    job = {
+        "source_pdf": source_ref,
+        "output_dir": output_ref,
+        "classification_report": report.name,
+        "classification": data["classification"],
+        "recommended_args": {
+            "input_path": pdf_arg,
+            "chunk_size": args.chunk_size,
+            "tier": rec["tier"],
+            "ocr_mode": rec["ocr_mode"],
+            "use_directml": is_scanned,
+            "output_dir": output_ref,
+        },
+        "recommended_command": command,
+        "note": "Command uses portable relative paths only; MinerU was not run.",
+    }
     job_path = report.with_name(pdf.stem + ".mineru_job.json")
     job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2), encoding="utf-8")
     print("\nRecommended command (MinerU has NOT been run):\n")

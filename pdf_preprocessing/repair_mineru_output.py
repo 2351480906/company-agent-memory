@@ -126,28 +126,52 @@ def table_markdown(rows: list[list[object]]) -> str:
     return "\n".join(output)
 
 
-def repair_split_numeric_cells(rows: list[list[object]]) -> list[list[object]]:
-    """Repair a narrow-column PDF extraction artifact where the last decimal digit spills into the next cell."""
+def repair_split_numeric_cells(
+    rows: list[list[object]], *, source_text: str | None = None
+) -> list[list[object]]:
+    """Repair a narrow-column PDF extraction artifact where the 2nd decimal digit of a
+    comma-grouped monetary figure spills into the next cell, without falsely merging
+    ordinary adjacent numbers like ['12.5', '3']."""
+    normalized_source = unwrap_wrapped_numbers(source_text) if source_text else None
     repaired = []
     for original in rows:
         row = list(original)
         for index in range(len(row) - 1):
             left = "" if row[index] is None else str(row[index]).strip()
             right = "" if row[index + 1] is None else str(row[index + 1]).strip()
-            match = re.fullmatch(r"([-−]?\d{1,3}(?:,\d{3})*\.\d|[-−]?\d+\.\d)", left)
+            # Only comma-grouped monetary values (e.g. 29,079,400.5) are eligible by shape;
+            # plain short decimals like 12.5 are never merged blindly with an adjacent single digit.
+            comma_match = re.fullmatch(r"([-−]?\d{1,3}(?:,\d{3})+\.\d)", left)
+            plain_match = None if comma_match else re.fullmatch(r"([-−]?\d+\.\d)", left)
+            match = comma_match or plain_match
             if not match:
                 continue
+
             lone_digit = re.fullmatch(r"(\d)", right)
-            if lone_digit:
-                row[index] = match.group(1) + lone_digit.group(1)
-                row[index + 1] = ""
+            continuation = None if lone_digit else re.fullmatch(r"(\d)\s+([-−]?\d[\d,.%％]*|/|—|-)", right)
+            if not lone_digit and not continuation:
                 continue
-            # Require the trailing token to be numeric or a placeholder symbol (/, -, —)
-            # so ordinary Chinese text like '1 年以内' is never corrupted.
-            continuation = re.fullmatch(r"(\d)\s+([-−]?\d[\d,.%％]*|/|—|-)", right)
-            if continuation:
-                row[index] = match.group(1) + continuation.group(1)
-                row[index + 1] = continuation.group(2)
+
+            spilled_digit = lone_digit.group(1) if lone_digit else continuation.group(1)
+            candidate_merged = match.group(1) + spilled_digit
+
+            if plain_match is not None:
+                # For non-comma numbers (e.g. 12.5 + 3), require explicit raw PDF text confirmation
+                # that the merged value exists and the unmerged left value does not appear standalone.
+                if normalized_source is None:
+                    continue
+                has_merged = bool(re.search(rf"(?<!\d){re.escape(candidate_merged)}(?!\d)", normalized_source))
+                has_left = bool(re.search(rf"(?<!\d){re.escape(left)}(?!\d)", normalized_source))
+                if not (has_merged and not has_left):
+                    continue
+            elif normalized_source is not None:
+                # When PDF page text is available, confirm the merged monetary number actually exists.
+                has_merged = bool(re.search(rf"(?<!\d){re.escape(candidate_merged)}(?!\d)", normalized_source))
+                if not has_merged:
+                    continue
+
+            row[index] = candidate_merged
+            row[index + 1] = "" if lone_digit else continuation.group(2)
         repaired.append(row)
     return repaired
 
@@ -188,10 +212,11 @@ def reconstruct_table_page(
         if any(overlaps(rect, table.bbox) for table in tables):
             continue
         elements.append((round(rect.y0, 1), round(rect.x0, 1), re.sub(r"\n+", "\n", text)))
+    page_raw_text = page.get_text("text") or ""
     table_info = []
     table_num = 0
     for table in tables:
-        rows = repair_split_numeric_cells(table.extract())
+        rows = repair_split_numeric_cells(table.extract(), source_text=page_raw_text)
         markdown = table_markdown(rows)
         if not markdown:
             continue
@@ -226,7 +251,7 @@ def block_markdown(blocks: list[dict], physical: int, image_prefix: str) -> str:
 
 def find_missing_numbers_sign_aware(raw_pypdf_text: str, repaired_markdown: str) -> list[str]:
     """Compare financial numbers while preserving signs; only tolerate a sign mismatch
-    when raw pypdf text actually detached a standalone minus sign onto its own line."""
+    for specific numeric tokens directly preceded by a detached minus-only line in raw pypdf text."""
     source = unwrap_wrapped_numbers(raw_pypdf_text)
     orig_signed = Counter(n.replace("−", "-") for n in NUMBERS.findall(source))
     rep_signed = Counter(n.replace("−", "-") for n in NUMBERS.findall(repaired_markdown))
@@ -234,23 +259,28 @@ def find_missing_numbers_sign_aware(raw_pypdf_text: str, repaired_markdown: str)
     if not exact_missing:
         return []
 
-    # pypdf sometimes emits a narrow-column minus on its own line (e.g. "-\n474,714.51")
-    # so orig_signed sees "+474,714.51" while PyMuPDF correctly extracts "-474,714.51".
-    has_detached_minus = bool(re.search(r"(?:^|\n)\s*[-−]\s*(?:\n|$)", raw_pypdf_text))
-    if not has_detached_minus:
+    # pypdf sometimes emits a narrow-column minus on its own line immediately above a specific
+    # number (e.g. "-\n474,714.51"). Match per exact token & count rather than page-wide.
+    detached_minus_tokens: Counter[str] = Counter()
+    for match in re.finditer(
+        r"(?:^|\n)\s*[-−–—]\s*\n\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+\.\d+)(?!\d)",
+        source,
+    ):
+        detached_minus_tokens[match.group(1)] += 1
+    if not detached_minus_tokens:
         return list(exact_missing.elements())
 
-    # Allow an unsigned positive token from pypdf to match an extra negative token in
-    # repaired_markdown of the same magnitude, but NEVER allow a negative in pypdf to
-    # silently become positive in repaired_markdown.
+    # Allow an unsigned token from pypdf to match an extra negative token in repaired_markdown
+    # ONLY up to the number of times that exact token followed a detached minus line.
     rep_extra_neg = Counter(
         k[1:] for k, c in (rep_signed - orig_signed).items() if k.startswith("-") for _ in range(c)
     )
     remaining: list[str] = []
     for token, count in exact_missing.items():
-        if not token.startswith("-") and rep_extra_neg[token] > 0:
-            matched = min(count, rep_extra_neg[token])
+        if not token.startswith("-") and rep_extra_neg[token] > 0 and detached_minus_tokens[token] > 0:
+            matched = min(count, rep_extra_neg[token], detached_minus_tokens[token])
             rep_extra_neg[token] -= matched
+            detached_minus_tokens[token] -= matched
             remaining.extend([token] * (count - matched))
         else:
             remaining.extend([token] * count)

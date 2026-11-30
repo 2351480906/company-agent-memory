@@ -8,6 +8,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,67 @@ MAX_ZIP_SINGLE_BYTES = 100 * 1024 * 1024
 MAX_ZIP_TOTAL_BYTES = 500 * 1024 * 1024
 MAX_ZIP_RATIO = 100.0
 DEFAULT_PARSE_TIMEOUT_SECONDS = 1800
+
+
+def _terminate_process_tree(proc: subprocess.Popen) -> None:
+    """Terminate a subprocess and all descendant processes cleanly."""
+    if proc.poll() is not None:
+        return
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=15,
+                check=False,
+            )
+        except Exception:
+            pass
+    else:
+        try:
+            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+        except Exception:
+            pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        pass
+
+
+def run_subprocess_with_tree_kill(
+    command: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: int | float | None = None,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text: bool = True,
+) -> subprocess.CompletedProcess:
+    """Run a subprocess in its own process group and kill the entire process tree on timeout."""
+    popen_kwargs: dict = {
+        "env": env,
+        "stdout": stdout,
+        "stderr": stderr,
+        "text": text,
+    }
+    if os.name == "nt":
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+    else:
+        popen_kwargs["start_new_session"] = True
+
+    proc = subprocess.Popen(command, **popen_kwargs)
+    effective_timeout = timeout if (timeout is not None and timeout > 0) else None
+    try:
+        out, err = proc.communicate(timeout=effective_timeout)
+    except subprocess.TimeoutExpired:
+        _terminate_process_tree(proc)
+        raise
+    return subprocess.CompletedProcess(command, proc.returncode, out, err)
 
 
 def sha256(path: Path) -> str:
@@ -126,13 +188,13 @@ def parse_one(pdf: Path, output: Path, mineru: str, tier: str, model_source: str
         log = work / "mineru.log"
         try:
             with log.open("w", encoding="utf-8") as stream:
-                result = subprocess.run(
+                result = run_subprocess_with_tree_kill(
                     command,
                     stdout=stream,
                     stderr=subprocess.STDOUT,
                     env=env,
-                    check=False,
                     timeout=timeout if timeout > 0 else None,
+                    text=True,
                 )
         except subprocess.TimeoutExpired as exc:
             failure = output / f"{pdf.stem}.timeout.log"
