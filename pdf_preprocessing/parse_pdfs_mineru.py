@@ -1,0 +1,180 @@
+"""Reusable MinerU 4.x PDF -> Markdown archive pipeline (Python 3.12+)."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+
+REQUIRED = {"markdown.md", "middle_json.json", "structured_content.json"}
+
+
+def sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def safe_extract(archive: Path, destination: Path) -> None:
+    dest_root = destination.resolve()
+    with zipfile.ZipFile(archive) as zf:
+        members = zf.infolist()
+        for member in members:
+            raw_name = member.filename
+            win_path = PureWindowsPath(raw_name)
+            name = PurePosixPath(raw_name.replace("\\", "/"))
+            if (
+                win_path.drive
+                or win_path.is_absolute()
+                or name.is_absolute()
+                or ".." in name.parts
+                or not name.parts
+            ):
+                raise ValueError(f"Unsafe ZIP member: {raw_name}")
+            if (member.external_attr >> 16) & 0o170000 == 0o120000:
+                raise ValueError(f"ZIP symlink is not allowed: {raw_name}")
+            target = (dest_root / Path(*name.parts)).resolve()
+            if not target.is_relative_to(dest_root):
+                raise ValueError(f"Unsafe ZIP extraction target: {raw_name}")
+        zf.extractall(dest_root)
+
+
+def find_payload(root: Path) -> Path:
+    candidates = [p.parent for p in root.rglob("markdown.md") if p.is_file()]
+    valid = [p for p in candidates if all((p / n).is_file() for n in REQUIRED)]
+    if len(valid) != 1:
+        raise ValueError(f"Expected one complete MinerU payload, found {len(valid)}")
+    payload = valid[0]
+    if not (payload / "markdown.md").read_text(encoding="utf-8").strip():
+        raise ValueError("Markdown is empty")
+    for name in REQUIRED - {"markdown.md"}:
+        json.loads((payload / name).read_text(encoding="utf-8"))
+    return payload
+
+
+def parse_one(pdf: Path, output: Path, mineru: str, tier: str, model_source: str | None,
+              pages: str, ocr_mode: str) -> str:
+    suffix = "" if pages == "all" else ("__pages_" + pages.replace(",", "_").replace("-", "to")
+                                            + "__" + tier + "_" + ocr_mode)
+    target = output / (pdf.stem + suffix)
+    if target.exists():
+        # Existing chunks checked out from Git may omit middle_json.json; require markdown + structured_content.
+        if not ((target / "markdown.md").is_file() and (target / "structured_content.json").is_file()):
+            raise ValueError(f"Existing result is missing markdown.md or structured_content.json: {target}")
+        if not (target / "markdown.md").read_text(encoding="utf-8").strip():
+            raise ValueError(f"Existing markdown.md is empty: {target}")
+        json.loads((target / "structured_content.json").read_text(encoding="utf-8"))
+        record_path = target / "parse_record.json"
+        if not record_path.is_file():
+            raise ValueError(f"Existing result has no parse_record.json: {target}")
+        record = json.loads(record_path.read_text(encoding="utf-8"))
+        if (
+            record.get("source_sha256") != sha256(pdf)
+            or record.get("pages", "all") != pages
+            or record.get("tier") != tier
+            or record.get("ocr_mode") != ocr_mode
+        ):
+            raise ValueError(f"Existing result does not match source PDF/pages/tier/ocr_mode: {target}")
+        return f"SKIP {pdf.name}: {target} already exists"
+    output.mkdir(parents=True, exist_ok=True)
+    started = datetime.now(timezone.utc).isoformat()
+    with tempfile.TemporaryDirectory(prefix="mineru_", dir=output) as tmp:
+        work = Path(tmp)
+        raw = work / "raw"
+        raw.mkdir()
+        command = [mineru, "parse", str(pdf), "-o", str(raw), "--format", "zip",
+                   "--tier", tier, "--pages", pages, "--ocr-mode", ocr_mode]
+        env = os.environ.copy()
+        if model_source:
+            env["MINERU_MODEL_SOURCE"] = model_source
+        log = work / "mineru.log"
+        with log.open("w", encoding="utf-8") as stream:
+            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, env=env, check=False)
+        if result.returncode:
+            failure = output / f"{pdf.stem}.failed.log"
+            shutil.copy2(log, failure)
+            raise RuntimeError(f"MinerU exited {result.returncode}; see {failure}")
+        archives = list(raw.rglob("*.zip"))
+        if len(archives) != 1:
+            raise ValueError(f"Expected one ZIP for {pdf.name}, found {len(archives)}")
+        extracted = work / "extracted"
+        extracted.mkdir()
+        safe_extract(archives[0], extracted)
+        payload = find_payload(extracted)
+        staged = work / "staged"
+        shutil.copytree(payload, staged)
+        shutil.copy2(archives[0], staged / "mineru_result.zip")
+        shutil.copy2(log, staged / "mineru.log")
+        record = {
+            "source_pdf": pdf.name,
+            "source_sha256": sha256(pdf),
+            "tier": tier,
+            "pages": pages,
+            "ocr_mode": ocr_mode,
+            "model_source": model_source or os.environ.get("MINERU_MODEL_SOURCE", "default"),
+            "started_at_utc": started,
+            "completed_at_utc": datetime.now(timezone.utc).isoformat(),
+            "command": [Path(mineru).name, "parse", pdf.name, "--format", "zip",
+                        "--tier", tier, "--pages", pages, "--ocr-mode", ocr_mode],
+        }
+        (staged / "parse_record.json").write_text(json.dumps(record, ensure_ascii=False, indent=2), encoding="utf-8")
+        staged.rename(target)
+    return f"OK {pdf.name} -> {target / 'markdown.md'}"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Parse PDF files with MinerU 4.x and preserve full ZIP evidence")
+    parser.add_argument("input", type=Path, help="One PDF or a directory containing PDFs")
+    parser.add_argument("--output", type=Path, help="Parsed output directory (default: sibling parsed/)")
+    parser.add_argument("--tier", choices=("flash", "basic", "standard", "advanced"), default="basic")
+    parser.add_argument("--pages", default="all", help="PDF pages, e.g. 49,197 or 246-250; default all")
+    parser.add_argument("--ocr-mode", choices=("auto", "txt", "ocr"), default="auto")
+    parser.add_argument("--mineru", default="mineru-kit", help="Path to mineru-kit executable")
+    parser.add_argument("--model-source", choices=("huggingface", "modelscope", "local"))
+    parser.add_argument("--all", action="store_true", help="Required to process multiple PDFs")
+    args = parser.parse_args()
+    source = args.input.resolve()
+    if source.is_file() and source.suffix.lower() == ".pdf":
+        files = [source]
+        default_output = source.parent.parent / "parsed" if source.parent.name.lower() == "original" else source.parent / "parsed"
+    elif source.is_dir():
+        files = sorted(p for p in source.iterdir() if p.is_file() and p.suffix.lower() == ".pdf")
+        default_output = source.parent / "parsed" if source.name.lower() == "original" else source / "parsed"
+    else:
+        parser.error("Input must be a PDF or a directory")
+    if not files:
+        parser.error("No PDF files found")
+    if len(files) > 1 and not args.all:
+        parser.error(f"Found {len(files)} PDFs; pass one PDF for a pilot or add --all")
+    if args.pages != "all" and len(files) != 1:
+        parser.error("--pages is only supported with a single PDF in this wrapper")
+    if args.pages != "all" and not re.fullmatch(r"[0-9rR,\-]+", args.pages):
+        parser.error("Invalid --pages syntax; use numbers, ranges, commas or rN")
+    if shutil.which(args.mineru) is None and not Path(args.mineru).is_file():
+        parser.error(f"MinerU executable not found: {args.mineru}")
+    output = (args.output or default_output).resolve()
+    failures = 0
+    for pdf in files:
+        try:
+            print(parse_one(pdf, output, args.mineru, args.tier, args.model_source,
+                            args.pages, args.ocr_mode), flush=True)
+        except Exception as exc:
+            failures += 1
+            print(f"FAIL {pdf.name}: {exc}", file=sys.stderr, flush=True)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

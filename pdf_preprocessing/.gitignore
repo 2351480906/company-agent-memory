@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+tmp/
+.venv*/
+.mineru_*/
+*.failed.log

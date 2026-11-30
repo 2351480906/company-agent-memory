@@ -1,0 +1,333 @@
+r"""Unit tests for core PDF preprocessing, repair, OCR cleanup, and audit logic.
+
+Run from pdf_preprocessing/:
+    ..\.venv_mineru\Scripts\python.exe -m unittest discover -s tests -v
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import audit_chunked_output as aco
+import clean_ocr_repetitions as cor
+import parse_pdfs_mineru as ppm
+import repair_mineru_output as rmo
+from verify_mineru_output import NUMBERS
+
+
+class TestRepairMineruOutput(unittest.TestCase):
+    def test_parse_page_set_commas_and_ranges(self) -> None:
+        self.assertEqual(rmo.parse_page_set(""), set())
+        self.assertEqual(rmo.parse_page_set("17, 19-21, 92"), {17, 19, 20, 21, 92})
+        with self.assertRaises(ValueError):
+            rmo.parse_page_set("10-5")
+
+    def test_unwrap_wrapped_numbers_rejoins_split_values(self) -> None:
+        self.assertEqual(rmo.unwrap_wrapped_numbers("137,\n169,\n230.\n00"), "137,169,230.00")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("1,212,231,90\n3.77"), "1,212,231,903.77")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("1,00\n9,72\n9,72\n1.28"), "1,009,729,721.28")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("267,979,623\n.32"), "267,979,623.32")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("13,376,124.5\n0"), "13,376,124.50")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("94.23\n%"), "94.23%")
+        # Leading minus only joins when explicitly enabled for a lone negative cell
+        self.assertEqual(
+            rmo.unwrap_wrapped_numbers("-\n474,714.51", join_leading_minus=True),
+            "-474,714.51",
+        )
+
+    def test_unwrap_wrapped_numbers_does_not_merge_adjacent_numbers(self) -> None:
+        # Adjacent complete 2-decimal values must remain separate
+        self.assertEqual(
+            rmo.unwrap_wrapped_numbers("913,344,961.96\n2,154,130.00"),
+            "913,344,961.96\n2,154,130.00",
+        )
+        # Adjacent 1-decimal value followed by another value (C004 p.92 regression case)
+        self.assertEqual(
+            rmo.unwrap_wrapped_numbers("16,013.2\n12,063.99"),
+            "16,013.2\n12,063.99",
+        )
+        # Years, plain integers, multi-decimal ratios, units, and empty-cell dashes must never merge
+        self.assertEqual(rmo.unwrap_wrapped_numbers("2025\n12,345.67"), "2025\n12,345.67")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("100\n50.00"), "100\n50.00")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("0.1234\n56.78"), "0.1234\n56.78")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("1.5\n2人"), "1.5\n2人")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("-\n1,234.56"), "-\n1,234.56")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("12,345\n67,890"), "12,345\n67,890")
+        self.assertEqual(rmo.unwrap_wrapped_numbers("2024\n2025"), "2024\n2025")
+
+    def test_clean_cell_escapes_pipe_and_avoids_false_merges(self) -> None:
+        self.assertEqual(rmo.clean_cell("A|B  12.3 4"), r"A\|B 12.34")
+        self.assertEqual(rmo.clean_cell("- 1,000.00"), "-1,000.00")
+        self.assertEqual(rmo.clean_cell("2024 - 2025"), "2024 - 2025")
+        self.assertEqual(rmo.clean_cell("12.5 3.6"), "12.5 3.6")
+        self.assertEqual(rmo.clean_cell("12.5 3,000.00"), "12.5 3,000.00")
+        self.assertEqual(rmo.clean_cell(None), "")
+
+    def test_repair_split_numeric_cells(self) -> None:
+        rows = [
+            ["项目", "29,079,400.5", "0 /"],
+            ["其他", "29,079,400.5", "0"],
+            ["账龄", "12.5", "1 年以内"],
+            ["合计", "100.00", "无"],
+        ]
+        self.assertEqual(
+            rmo.repair_split_numeric_cells(rows),
+            [
+                ["项目", "29,079,400.50", "/"],
+                ["其他", "29,079,400.50", ""],
+                ["账龄", "12.5", "1 年以内"],
+                ["合计", "100.00", "无"],
+            ],
+        )
+
+    def test_block_markdown_preserves_headings_and_url_encodes_spaces(self) -> None:
+        blocks = [
+            {"type": "doc_title", "level": 1, "content": "2025年年度报告"},
+            {"type": "paragraph_title", "level": 2, "content": "第一节 重要提示"},
+            {"type": "image", "image_source": "images/page 15.jpg"},
+        ]
+        rendered = rmo.block_markdown(blocks, 15, "chunks/C004_doc_001_2025 年报告/images/")
+        self.assertIn("# 2025年年度报告", rendered)
+        self.assertIn("## 第一节 重要提示", rendered)
+        self.assertIn(
+            "![PDF page 15](chunks/C004_doc_001_2025%20%E5%B9%B4%E6%8A%A5%E5%91%8A/images/page%2015.jpg)",
+            rendered,
+        )
+
+    def test_table_markdown_drops_empty_rows_and_spacer_columns(self) -> None:
+        rows = [
+            ["", "", "", ""],
+            ["项目", "", "金额", ""],
+            ["模具", "", "556,900,978.54", ""],
+        ]
+        md = rmo.table_markdown(rows)
+        self.assertEqual(
+            md,
+            "| 列1 | 列2 |\n"
+            "| --- | --- |\n"
+            "| 项目 | 金额 |\n"
+            "| 模具 | 556,900,978.54 |",
+        )
+        self.assertEqual(rmo.table_markdown([["", None], [None, ""]]), "")
+
+
+class TestCleanOcrRepetitions(unittest.TestCase):
+    def test_collapses_pathological_repeats_and_respects_min_repeats(self) -> None:
+        unit = "ABCDEFGHIJKL"
+        text_3x = unit * 3 + "Z" * 40
+        cleaned, findings = cor.collapse_tandem_repetitions(text_3x, min_unit=12, min_repeats=5)
+        self.assertEqual(cleaned, text_3x)
+        self.assertEqual(findings, [])
+
+        text_50x = "前文。" + ("截至本报告日，三个资金监管账户已被冻结；" * 50) + "后文。"
+        cleaned2, findings2 = cor.collapse_tandem_repetitions(text_50x)
+        self.assertEqual(cleaned2, "前文。截至本报告日，三个资金监管账户已被冻结；后文。")
+        self.assertEqual(findings2[0]["repetitions_removed"], 49)
+
+        with self.assertRaises(ValueError):
+            cor.collapse_tandem_repetitions("abc", min_unit=0)
+        with self.assertRaises(ValueError):
+            cor.collapse_tandem_repetitions("abc", min_repeats=1)
+
+    def test_protects_html_tables_from_cell_deletion(self) -> None:
+        html_nums = "<tr><td>0.00</td><td>0.00</td><td>0.00</td><td>0.00</td></tr>"
+        html_empty = "<tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>"
+        self.assertEqual(cor.collapse_tandem_repetitions(html_nums), (html_nums, []))
+        self.assertEqual(cor.collapse_tandem_repetitions(html_empty), (html_empty, []))
+
+    def test_markdown_for_block_headings_and_url_encoded_images(self) -> None:
+        self.assertEqual(
+            cor.markdown_for_block({"type": "paragraph_title", "level": 9, "content": "标题"}, "chunks/c1/images/"),
+            "###### 标题",
+        )
+        self.assertEqual(
+            cor.markdown_for_block({"type": "image", "image_source": "images/fig 1.jpg"}, "chunks/c 1/images/"),
+            "![image](chunks/c%201/images/fig%201.jpg)",
+        )
+
+
+class TestParsePdfsMineruSecurity(unittest.TestCase):
+    def test_safe_extract_rejects_traversal_windows_drive_and_symlinks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for label, member in [
+                ("traversal", "../escape.txt"),
+                ("posix_abs", "/etc/passwd"),
+                ("win_drive", "C:/Windows/evil.txt"),
+            ]:
+                archive = root / f"{label}.zip"
+                with zipfile.ZipFile(archive, "w") as zf:
+                    zf.writestr(member, "boom")
+                with self.assertRaises(ValueError, msg=f"Failed to reject {label}"):
+                    ppm.safe_extract(archive, root / f"out_{label}")
+
+            bad_sym = root / "sym.zip"
+            with zipfile.ZipFile(bad_sym, "w") as zf:
+                info = zipfile.ZipInfo("link.txt")
+                info.external_attr = 0o120777 << 16
+                zf.writestr(info, "/etc/passwd")
+            with self.assertRaises(ValueError):
+                ppm.safe_extract(bad_sym, root / "out_sym")
+
+    def test_find_payload_validates_required_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = root / "sub"
+            payload.mkdir()
+            (payload / "markdown.md").write_text("# OK\n", encoding="utf-8")
+            (payload / "middle_json.json").write_text("{}", encoding="utf-8")
+            (payload / "structured_content.json").write_text('{"pages": []}', encoding="utf-8")
+            self.assertEqual(ppm.find_payload(root), payload)
+
+            (payload / "markdown.md").write_text("   \n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                ppm.find_payload(root)
+
+
+class TestNumbersRegex(unittest.TestCase):
+    def test_matches_financial_numbers_and_ignores_plain_years(self) -> None:
+        sample = "2025年度营业收入1,286,452,425.85元，同比增加32.65%，亏损-474,714.51元，共17页。"
+        self.assertEqual(NUMBERS.findall(sample), ["1,286,452,425.85", "32.65%", "-474,714.51"])
+
+
+class TestAuditChunkedOutput(unittest.TestCase):
+    def _create_mock_result(
+        self,
+        root: Path,
+        *,
+        broken_image: bool = False,
+        unescaped_space_image: bool = False,
+        encoded_space_image: bool = False,
+        finding_pages: list[int] | None = None,
+        manifest_total_pages: int = 2,
+    ) -> tuple[Path, Path]:
+        pdf_path = root / "sample doc.pdf"
+        doc = rmo.fitz.open()
+        for idx in range(2):
+            page = doc.new_page()
+            page.insert_text((72, 72), f"Sample page {idx + 1} amount 1,234.56")
+        doc.save(str(pdf_path))
+        doc.close()
+
+        sha = hashlib.sha256(pdf_path.read_bytes()).hexdigest()
+        res_dir = root / "sample doc_flash"
+        chunk_name = "sample doc__pages_1to2__flash_txt"
+        chunk_dir = res_dir / "chunks" / chunk_name
+        (chunk_dir / "images").mkdir(parents=True)
+        (chunk_dir / "images" / "ok.png").write_bytes(b"png")
+
+        (chunk_dir / "parse_record.json").write_text(json.dumps({
+            "source_sha256": sha,
+            "pages": "1-2",
+            "tier": "flash",
+            "ocr_mode": "txt",
+        }), encoding="utf-8")
+        (chunk_dir / "structured_content.json").write_text(json.dumps({
+            "pages": [
+                {"page_idx": 0, "blocks": [{"type": "text", "content": "Sample page 1 amount 1,234.56"}]},
+                {"page_idx": 1, "blocks": [{"type": "text", "content": "Sample page 2 amount 1,234.56"}]},
+            ]
+        }), encoding="utf-8")
+        (res_dir / "merge_manifest.json").write_text(json.dumps({
+            "source_pdf": pdf_path.name,
+            "tier": "flash",
+            "ocr_mode": "txt",
+            "total_pages": manifest_total_pages,
+            "chunks": [{"pages": "1-2", "folder": f"chunks/{chunk_name}", "page_idx_convention": "original"}],
+            "boundary_review_pages": [],
+        }), encoding="utf-8")
+        findings = [{"physical_page": p, "missing_numbers": ["9,999.99"]} for p in (finding_pages or [])]
+        (res_dir / "quality_report.json").write_text(json.dumps({
+            "source_pdf": pdf_path.name,
+            "total_pages": manifest_total_pages,
+            "findings": findings,
+        }), encoding="utf-8")
+
+        if unescaped_space_image:
+            img_target = f"chunks/{chunk_name}/images/ok.png"
+        elif encoded_space_image:
+            img_target = "chunks/sample%20doc__pages_1to2__flash_txt/images/ok.png"
+        elif broken_image:
+            img_target = "chunks/sample%20doc__pages_1to2__flash_txt/images/missing.png"
+        else:
+            img_target = "chunks/sample%20doc__pages_1to2__flash_txt/images/ok.png"
+        (res_dir / "combined.md").write_text(f"# Sample\n\n[normal link](ref)\n\n![img]({img_target})\n", encoding="utf-8")
+        return pdf_path, res_dir
+
+    def test_audit_pass_priority_and_encoded_space_links(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path, res_dir = self._create_mock_result(Path(tmp), encoded_space_image=True)
+            # Put a broken image in combined.md, but a valid combined_repaired.md — priority must audit combined_repaired.md
+            (res_dir / "combined.md").write_text("![bad](chunks/missing.png)\n", encoding="utf-8")
+            (res_dir / "combined_repaired.md").write_text(
+                "# Repaired\n\n![ok](chunks/sample%20doc__pages_1to2__flash_txt/images/ok.png)\n",
+                encoding="utf-8",
+            )
+            proc = subprocess.run(
+                [sys.executable, str(PROJECT_ROOT / "audit_chunked_output.py"), str(pdf_path), str(res_dir)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads((res_dir / "audit_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["audited_markdown"], "combined_repaired.md")
+            self.assertEqual(report["covered_pages"], 2)
+            summary = (res_dir / "audit_summary.md").read_text(encoding="utf-8")
+            self.assertIn("sample doc.pdf", summary)
+            self.assertNotIn("C001 Flash", summary)
+            self.assertNotIn("第 300 页", summary)
+
+    def test_audit_rejects_unescaped_spaces_and_missing_images(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path, res_dir = self._create_mock_result(Path(tmp), unescaped_space_image=True)
+            proc = subprocess.run(
+                [sys.executable, str(PROJECT_ROOT / "audit_chunked_output.py"), str(pdf_path), str(res_dir)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            report = json.loads((res_dir / "audit_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "structural_errors")
+            self.assertTrue(any("unescaped_space:" in x for x in report["broken_image_links"]))
+
+    def test_audit_detects_source_pdf_page_count_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path, res_dir = self._create_mock_result(Path(tmp), manifest_total_pages=1)
+            proc = subprocess.run(
+                [sys.executable, str(PROJECT_ROOT / "audit_chunked_output.py"), str(pdf_path), str(res_dir)],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 1)
+            report = json.loads((res_dir / "audit_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "structural_errors")
+            self.assertTrue(any("page count" in e for e in report["structural_errors"]))
+
+    def test_audit_false_positive_filtering(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            pdf_path, res_dir = self._create_mock_result(Path(tmp), finding_pages=[2])
+            proc = subprocess.run(
+                [
+                    sys.executable, str(PROJECT_ROOT / "audit_chunked_output.py"),
+                    str(pdf_path), str(res_dir), "--false-positive-pages", "2",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            report = json.loads((res_dir / "audit_report.json").read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "pass")
+            self.assertEqual(report["confirmed_content_issue_pages"], [])
+            self.assertEqual(report["visually_confirmed_false_positive_pages"], [2])
+
+
+if __name__ == "__main__":
+    unittest.main()

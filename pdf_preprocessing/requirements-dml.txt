@@ -1,0 +1,3 @@
+# DirectML GPU runtime dependencies for scanned PDF OCR on Windows (.venv_mineru_dml)
+-r requirements.txt
+onnxruntime-directml>=1.23,<2
