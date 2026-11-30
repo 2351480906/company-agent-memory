@@ -20,7 +20,7 @@
 | `src/extraction/` | 已实现正式主题级候选提取；Context 信任信息经 Storage 内部授权读取，AI 消息仅作辅助上下文。 |
 | `src/update/` | 已实现正式更新提案；不直接调用 Writer，须接收可信宿主传入的真实 Retrieval 结果。 |
 | `src/domain/` | 共同维护的公共类型、运行时 Schema、主题与状态枚举；修改契约须同步协作文档并先对齐。 |
-| `src/profile/`, `src/agent/` | 共同集成；初始化阶段只设接口边界。 |
+| `src/profile/`, `src/agent/` | Profile 仍仅有接口边界；Agent A1–A2 已开始可信运行时及写入编排，A3–A5 未实施。 |
 | `src/providers/` | 模型适配边界；不得把模型调用耦合进业务规则。 |
 
 跨模块通过公共类型和接口调用，禁止直接修改其他模块内部数据。`UpdateProposal` 由 Update 决策；Storage 只校验并执行持久化操作、版本记录和索引同步。
@@ -59,7 +59,7 @@
 - 全部端口的可信入口先验证最小请求头，识别 User 后返回 UNSUPPORTED_SUBJECT，再授权 FORBIDDEN，再完整 Schema 验证 INVALID_INPUT；不得把这三种状态混淆。
 - PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 完成；Retrieval R1–R4、Extraction、Update 已实现，Storage stash 不得恢复或改写。
 
-- Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位/Agent 编排尚未实现。
+- Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位尚未实现；Agent A1–A2 写入编排开发中。
 
 ## Storage V2.1 参考方案
 
