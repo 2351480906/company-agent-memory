@@ -30,9 +30,17 @@ function App() {
   const [sourceId, setSourceId] = useState(sources[0]!.id);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [sourceQuery, setSourceQuery] = useState('');
-  const [preview, setPreview] = useState<{ name: string; text: string } | null>(null);
+  const [preview, setPreview] = useState<{
+    name: string;
+    text: string;
+    origin?: 'local' | 'reused' | 'converted';
+    savedPath?: string;
+    meta?: string;
+  } | null>(null);
+  const [pdfUploading, setPdfUploading] = useState(false);
   const [notice, setNotice] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const pollRef = useRef<number | null>(null);
   const dialogRef = useRef<HTMLElement>(null);
   const lastFocus = useRef<HTMLElement | null>(null);
 
@@ -45,6 +53,113 @@ function App() {
   const viewedVersion = selected?.versions[versionIndex];
 
   useEffect(() => { window.scrollTo({ top: 0, behavior: 'instant' }); }, [page]);
+  useEffect(() => () => { if (pollRef.current !== null) window.clearTimeout(pollRef.current); }, []);
+
+  const downloadMarkdownText = (filename: string, text: string) => {
+    const base = filename.replace(/\.pdf$/i, '') + '.md';
+    const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+    const link = document.createElement('a'); link.href = url; link.download = base; link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const handleFileUpload = async (file: File) => {
+    if (/\.(md|txt)$/i.test(file.name)) {
+      if (file.size > 1024 * 1024) {
+        setNotice('请选择不超过 1 MB 的 .txt 或 .md 文件。');
+        return;
+      }
+      try {
+        setPreview({ name: file.name, text: await file.text(), origin: 'local' });
+      } catch {
+        setNotice('文件读取失败，请重新选择。');
+      }
+      return;
+    }
+
+    if (!/\.pdf$/i.test(file.name)) {
+      setNotice('仅支持上传 .pdf 文件（自动解析/查重）或不超过 1 MB 的 .txt / .md 文件。');
+      return;
+    }
+    if (file.size > 100 * 1024 * 1024) {
+      setNotice('PDF 文件大小不能超过 100 MB。');
+      return;
+    }
+
+    if (pollRef.current !== null) {
+      window.clearTimeout(pollRef.current);
+      pollRef.current = null;
+    }
+    setPdfUploading(true);
+    setNotice(`正在校验 ${file.name} 是否已存在于数据集...`);
+
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const res = await fetch('/api/pdf/upload', { method: 'POST', body: form });
+      const data = await res.json();
+      if (!res.ok) {
+        setNotice(data.detail || `PDF 上传失败（HTTP ${res.status}）。`);
+        setPdfUploading(false);
+        return;
+      }
+
+      if (data.cache_hit || data.status === 'reused') {
+        setPreview({
+          name: data.source_pdf_name || file.name,
+          text: data.markdown || '',
+          origin: 'reused',
+          savedPath: data.markdown_rel_path,
+          meta: `${data.company_id} · ${data.pages} 页 · ${data.tier}/${data.ocr_mode}`,
+        });
+        setNotice(data.message || '命中已有数据集，直接复用对应 Markdown（未重复解析）。');
+        setPdfUploading(false);
+        return;
+      }
+
+      const jobId = data.job_id as string;
+      setNotice(data.message || '数据集未命中，正在后台自动解析 PDF 为 Markdown...');
+
+      const pollJob = async () => {
+        try {
+          const jr = await fetch(`/api/pdf/jobs/${encodeURIComponent(jobId)}`);
+          const job = await jr.json();
+          if (!jr.ok) {
+            setNotice(job.detail || '查询解析任务状态失败。');
+            setPdfUploading(false);
+            return;
+          }
+          if (job.status === 'completed' && job.result) {
+            const r = job.result;
+            setPreview({
+              name: r.source_pdf_name || file.name,
+              text: r.markdown || '',
+              origin: r.cache_hit ? 'reused' : 'converted',
+              savedPath: r.markdown_rel_path,
+              meta: `${r.company_id} · ${r.pages} 页 · ${r.tier}/${r.ocr_mode}`,
+            });
+            setNotice(r.message || 'PDF 自动解析完成并已保存为 Markdown。');
+            setPdfUploading(false);
+            return;
+          }
+          if (job.status === 'failed') {
+            setNotice(job.message || job.error || 'PDF 自动解析失败。');
+            setPdfUploading(false);
+            return;
+          }
+          setNotice(job.message || '正在后台自动解析 PDF...');
+          pollRef.current = window.setTimeout(pollJob, 1500);
+        } catch {
+          setNotice('轮询解析进度时连接中断，请确认本地 PDF 解析服务仍在运行。');
+          setPdfUploading(false);
+        }
+      };
+
+      pollRef.current = window.setTimeout(pollJob, 800);
+    } catch {
+      setNotice('无法连接本地 PDF 自动解析服务（http://127.0.0.1:8765）。请先在 pdf_preprocessing 目录运行 .\\start_pdf_service.ps1。');
+      setPdfUploading(false);
+    }
+  };
 
   const navigate = (target: Page) => { setPage(target); setNotice(''); };
   const openMemory = (memory: Memory) => { setVersionIndex(0); setSelected(memory); };
@@ -111,8 +226,8 @@ function App() {
         {page === '更新对比' && <div className="change-layout"><aside className="panel change-list"><div className="section-kicker">PRESET CHANGES</div><h3>预设更新记录</h3><p>查看新增资料如何补充原有认知</p>{changes.map((memory) => <button key={memory.id} className={activeChangeId === memory.id ? 'is-selected' : ''} onClick={() => setActiveChangeId(memory.id)}><small>{memory.versions[0]!.date} · v{memory.versions[0]!.version}</small><b>{memory.topic}</b><span>{memory.versions[0]!.reason}</span></button>)}</aside><section className="panel change-detail"><div className="section-kicker">KNOWLEDGE EVOLUTION</div><h2>{change.title}</h2><div className="change-card"><i>补充认知 · 预设案例</i><p>{current.reason}</p></div><div className="compare-grid"><article><div className="compare-top"><b>变更前</b><span>v{previous.version} · {previous.date}</span></div><p>{previous.body}</p><small>来源锚点：{previous.sourceIds.join('、')}</small></article><article className="new-version"><div className="compare-top"><b>变更后</b><span>v{current.version} · {current.date}</span></div><p>{current.body}</p><small>来源锚点：{current.sourceIds.join('、')}</small></article></div><div className="change-summary"><b>变化要点</b><p>{change.id === 'MEM-001' ? <>保留汽车零部件、3C 电子业务描述，新增 <mark>新能源装备</mark> 应用场景。</> : <>新增 <mark>备件与运维</mark> 的公司主张，并明确没有足够材料说明收入贡献。</>}</p></div><div className="drawer-section-head"><b>本次依据</b><button className="link-button" onClick={() => openMemory(change)}>查看全部历史快照 ↗</button></div>{current.sourceIds.map((id) => { const evidence = sourceFor(id)!; return <button key={id} className="evidence-row" onClick={() => openSource(evidence.source, id)}><i className="source-type report">{evidence.source.kind}</i><span><b>{evidence.source.title}</b><small>{id} · {evidence.section.title}</small></span><em>↗</em></button>; })}<div className="scenario-note">本页展示预设版本变化，不执行提取或更新决策。正式决策模块由协作者实现。</div></section></div>}
 
         {page === '来源档案' && <>
-          <section className="panel archive-toolbar"><div><div className="section-kicker">EVIDENCE LIBRARY</div><h3>{sources.length} 份虚构演示材料</h3></div><input aria-label="筛选来源" placeholder="搜索资料名称或类型" value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)}/><button className="outline-button" onClick={() => fileRef.current?.click()}>＋ 预览本地文本</button><input ref={fileRef} className="visually-hidden" type="file" accept=".txt,.md" onChange={async (event) => { const file = event.target.files?.[0]; if (!file) return; if (!/\.(md|txt)$/i.test(file.name) || file.size > 1024 * 1024) { setNotice('请选择不超过 1 MB 的 .txt 或 .md 文件。'); event.target.value = ''; return; } try { setPreview({ name: file.name, text: await file.text() }); } catch { setNotice('文件读取失败，请重新选择。'); } event.target.value = ''; }}/></section>
-          {preview && <section className="panel local-preview"><div className="drawer-section-head"><b>本地预览 · {preview.name}</b><button className="link-button" onClick={() => setPreview(null)}>关闭预览 ×</button></div><p>文件只在当前浏览器内显示，尚未导入或解析，不会产生正式记忆。</p><pre>{preview.text || '（文件内容为空）'}</pre></section>}
+          <section className="panel archive-toolbar"><div><div className="section-kicker">EVIDENCE LIBRARY</div><h3>{sources.length} 份虚构演示材料</h3></div><input aria-label="筛选来源" placeholder="搜索资料名称或类型" value={sourceQuery} onChange={(event) => setSourceQuery(event.target.value)}/><button className="outline-button" disabled={pdfUploading} onClick={() => fileRef.current?.click()}>{pdfUploading ? '⏳ 解析中...' : '＋ 上传 PDF / 预览文本'}</button><input ref={fileRef} className="visually-hidden" type="file" accept=".pdf,.txt,.md" aria-label="上传 PDF 或本地文本" onChange={async (event) => { const file = event.target.files?.[0]; event.target.value = ''; if (!file) return; await handleFileUpload(file); }}/></section>
+          {preview && <section className="panel local-preview"><div className="drawer-section-head"><b>{preview.origin === 'reused' ? '命中数据集（直接复用）' : preview.origin === 'converted' ? '已自动解析并保存' : '本地预览'} · {preview.name}</b><div>{preview.origin !== 'local' && <button className="link-button" onClick={() => downloadMarkdownText(preview.name, preview.text)}>↓ 下载 Markdown</button>}{' '}<button className="link-button" onClick={() => setPreview(null)}>关闭预览 ×</button></div></div><p>{preview.origin === 'reused' ? `数据集已存在对应 Markdown（未重复解析）${preview.meta ? ` · ${preview.meta}` : ''}${preview.savedPath ? ` · 路径：${preview.savedPath}` : ''}` : preview.origin === 'converted' ? `新 PDF 已自动完成解析与保存${preview.meta ? ` · ${preview.meta}` : ''}${preview.savedPath ? ` · 路径：${preview.savedPath}` : ''}` : '文件只在当前浏览器内显示，尚未导入或解析，不会产生正式记忆。'}</p><pre>{preview.text || '（文件内容为空）'}</pre></section>}
           <div className="archive-layout"><aside className="source-list">{visibleSources.map((source) => <button className={`panel source-item ${sourceId === source.id ? 'is-selected' : ''}`} key={source.id} onClick={() => { setSourceId(source.id); setAnchor(null); }}><div className="source-item-heading"><i className="source-type report">{source.kind}</i><span>{source.id}</span></div><h3>{source.title}</h3><p>{source.date} · {source.sections.length} 个证据片段</p><small>synthetic · 虚构演示材料</small></button>)}{!visibleSources.length && <div className="panel empty-state"><b>没有匹配的来源</b><button onClick={() => setSourceQuery('')}>清除筛选</button></div>}</aside><section className="panel source-reader"><div className="section-kicker">SYNTHETIC DOCUMENT · {activeSource.id}</div><h2>{activeSource.title}</h2><p className="source-reader-meta">案例披露时间 {activeSource.date} · 片段保留独立定位锚点</p><div className="source-warning">以下为人工编写的虚构证据片段，用于演示来源回溯，不对应真实原件。</div>{activeSource.sections.map((section) => <article key={section.anchor} className={`evidence-section ${anchor === section.anchor ? 'highlighted' : ''}`}><div><span>{section.anchor}</span><h3>{section.title}</h3></div><blockquote>{section.text}</blockquote><div className="source-linked">引用此片段的当前记忆 {memories.filter((memory) => memory.versions[0]!.sourceIds.includes(section.anchor)).map((memory) => <button key={memory.id} onClick={() => openMemory(memory)}>{memory.topic} ↗</button>)}{!memories.some((memory) => memory.versions[0]!.sourceIds.includes(section.anchor)) && <span>当前无引用，可用于历史回溯</span>}</div></article>)}</section></div>
         </>}
         <footer className="page-footer"><span>Northstar · 企业长期记忆系统</span><span>虚构案例 · 演示资料不代表真实企业信息</span></footer>

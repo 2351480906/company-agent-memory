@@ -62,4 +62,37 @@ describe('demo component interactions (synthetic data, no backend)', () => {
     expect(text).toContain('暂无足够资料');
     expect(screen.getByRole('status').textContent).toContain('已导出');
   });
+  it('reuses existing dataset Markdown immediately when an already-indexed PDF is uploaded', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        status: 'reused',
+        cache_hit: true,
+        company_id: 'C003',
+        source_pdf_name: 'C003_doc_003_二元酸项目投产公告.pdf',
+        markdown_rel_path: 'data/Enterprise_Dataset/C003/parsed_chunked/C003_doc_003_二元酸项目投产公告_flash/combined.md',
+        pages: 1,
+        tier: 'flash',
+        ocr_mode: 'txt',
+        markdown: '# 二元酸项目投产公告\n\n项目已进入试生产阶段。',
+        message: '命中已有数据集，直接复用已有 Markdown，无需重复解析。',
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      render(createElement(App));
+      await user.click(screen.getByRole('button', { name: '来源档案' }));
+      const input = screen.getByLabelText('上传 PDF 或本地文本') as HTMLInputElement;
+      const pdf = new File(['%PDF-1.4 sample'], 'C003_doc_003_二元酸项目投产公告.pdf', { type: 'application/pdf' });
+      await user.upload(input, pdf);
+      expect(fetchMock).toHaveBeenCalledWith('/api/pdf/upload', expect.objectContaining({ method: 'POST' }));
+      expect(await screen.findByText(/命中数据集（直接复用）/)).toBeTruthy();
+      expect(screen.getByText(/项目已进入试生产阶段/)).toBeTruthy();
+      expect(screen.getByRole('status').textContent).toContain('无需重复解析');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
