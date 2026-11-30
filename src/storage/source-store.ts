@@ -72,6 +72,30 @@ export class SourceStorage implements MemoryStorage {
     if (!this.closed) { this.db.close(); roots.delete(this.root); this.closed = true; }
   }
 
+  /** Internal Agent receipt lookup; the frozen MemoryStorage ports are unchanged. */
+  getPublishedEvent(input: { request_id: string; subject: { type: 'company'; id: string }; auth: c.AuthContext; operation_id: string }) {
+    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, operation_id: c.idSchema }).strict();
+    const result = c.resultSchema(z.object({ event_id: c.idSchema }).strict());
+    return this.invoke(input, schema, result, 'read', async value => {
+      const row = this.db.prepare('SELECT e.event_id FROM memory_events e WHERE e.operation_id=? AND e.company_id=?').get(value.operation_id, value.subject.id);
+      if (!row) throw failure('NO_MATCH', 'NO_MATCH', 'No published event for operation');
+      return { request_id: value.request_id, status: 'OK', data: { event_id: c.idSchema.parse(row.event_id) } };
+    });
+  }
+
+  /** Internal replay gate: a retry cannot create a previously unrecorded Memory operation. */
+  hasRecordedMemoryOperation(input: { request_id: string; subject: { type: 'company'; id: string }; auth: c.AuthContext; operation_id: string }) {
+    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, operation_id: c.idSchema }).strict();
+    const result = c.resultSchema(z.object({ recorded: z.literal(true) }).strict());
+    return this.invoke(input, schema, result, 'read', async value => {
+      const row = this.db.prepare('SELECT company_id,principal_id FROM memory_operations WHERE operation_id=?').get(value.operation_id);
+      if (!row) throw failure('NO_MATCH', 'NO_MATCH', 'Memory operation was never recorded');
+      if (row.company_id !== value.subject.id || row.principal_id !== value.auth.principal_id)
+        throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Memory operation belongs to a different actor or company');
+      return { request_id: value.request_id, status: 'OK', data: { recorded: true } };
+    });
+  }
+
   private async recover(): Promise<void> {
     for (const row of this.db.prepare('SELECT rowid,company_id,files_json FROM source_operations WHERE files_json IS NOT NULL ORDER BY rowid').all()) {
       const company = c.idSchema.parse(row.company_id);
