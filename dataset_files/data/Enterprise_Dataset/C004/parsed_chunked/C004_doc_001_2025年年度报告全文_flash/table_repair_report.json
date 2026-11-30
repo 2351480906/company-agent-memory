@@ -1,0 +1,1745 @@
+{
+  "source_pdf": "../../original/C004_doc_001_2025年年度报告全文.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 17,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 15,
+          "columns": 6,
+          "bbox": [
+            52.87,
+            72.1,
+            531.62,
+            327.91
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 12,
+          "columns": 7,
+          "bbox": [
+            52.87,
+            469.02,
+            531.62,
+            729.23
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 18,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines_tight",
+          "rows": 13,
+          "columns": 21,
+          "bbox": [
+            51.26,
+            120.21,
+            533.29,
+            334.74
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines_tight",
+          "rows": 6,
+          "columns": 15,
+          "bbox": [
+            51.26,
+            459.28,
+            533.29,
+            556.53
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines_tight",
+          "rows": 9,
+          "columns": 18,
+          "bbox": [
+            51.26,
+            617.79,
+            533.29,
+            755.99
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 19,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 12,
+          "columns": 6,
+          "bbox": [
+            51.61,
+            72.14,
+            532.94,
+            255.16
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 12,
+          "columns": 7,
+          "bbox": [
+            51.61,
+            518.89,
+            532.94,
+            769.67
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 20,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 18,
+          "columns": 7,
+          "bbox": [
+            52.28,
+            72.1,
+            533.29,
+            460.76
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 2,
+          "bbox": [
+            52.28,
+            718.58,
+            533.29,
+            767.28
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 27,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 12,
+          "columns": 5,
+          "bbox": [
+            53.09,
+            72.12,
+            532.9,
+            257.68
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 20,
+          "columns": 7,
+          "bbox": [
+            53.09,
+            347.03,
+            532.9,
+            693.24
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 28,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 9,
+          "columns": 9,
+          "bbox": [
+            53.48,
+            163.7,
+            534.3,
+            423.15
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 6,
+          "bbox": [
+            53.48,
+            572.83,
+            534.3,
+            743.56
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 37,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 15,
+          "columns": 13,
+          "bbox": [
+            51.24,
+            72.18,
+            533.29,
+            761.98
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 38,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 13,
+          "bbox": [
+            52.17,
+            72.11,
+            532.41,
+            238.67
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 10,
+          "columns": 5,
+          "bbox": [
+            52.17,
+            429.49,
+            532.41,
+            555.93
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 72,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 12,
+          "bbox": [
+            53.73,
+            216.2,
+            531.85,
+            757.14
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 92,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 14,
+          "bbox": [
+            53.01,
+            195.2,
+            530.83,
+            462.3
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 97,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 12,
+          "bbox": [
+            53.7,
+            175.07,
+            530.91,
+            474.63
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 99,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 41,
+          "columns": 10,
+          "bbox": [
+            54.66,
+            201.33,
+            532.44,
+            759.32
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 100,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 10,
+          "bbox": [
+            53.51,
+            72.14,
+            532.12,
+            114.6
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 7,
+          "bbox": [
+            53.51,
+            406.66,
+            532.12,
+            640.96
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 101,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 13,
+          "columns": 10,
+          "bbox": [
+            53.25,
+            262.14,
+            531.85,
+            768.47
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 102,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 27,
+          "columns": 9,
+          "bbox": [
+            53.62,
+            72.11,
+            532.32,
+            763.98
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 120,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 44,
+          "columns": 16,
+          "bbox": [
+            55.0,
+            137.23,
+            531.81,
+            766.51
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 121,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 54,
+          "columns": 16,
+          "bbox": [
+            55.35,
+            72.13,
+            533.29,
+            762.92
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 122,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 53,
+          "columns": 16,
+          "bbox": [
+            55.16,
+            72.13,
+            533.29,
+            768.02
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 123,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 16,
+          "bbox": [
+            54.93,
+            72.13,
+            531.92,
+            86.41
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 45,
+          "columns": 16,
+          "bbox": [
+            54.93,
+            122.71,
+            531.92,
+            764.0
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 124,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 53,
+          "columns": 16,
+          "bbox": [
+            55.24,
+            72.13,
+            533.29,
+            758.96
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 126,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 16,
+          "bbox": [
+            54.97,
+            72.13,
+            531.68,
+            86.41
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 42,
+          "columns": 13,
+          "bbox": [
+            54.97,
+            166.75,
+            531.68,
+            759.2
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 127,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 54,
+          "columns": 13,
+          "bbox": [
+            55.35,
+            72.13,
+            533.29,
+            762.92
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 128,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 48,
+          "columns": 13,
+          "bbox": [
+            55.01,
+            72.13,
+            532.29,
+            692.97
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 11,
+          "bbox": [
+            55.01,
+            731.31,
+            532.29,
+            763.16
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 129,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 52,
+          "columns": 13,
+          "bbox": [
+            55.28,
+            77.78,
+            533.29,
+            762.92
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 130,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 54,
+          "columns": 13,
+          "bbox": [
+            55.35,
+            72.13,
+            533.29,
+            762.92
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 131,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 38,
+          "columns": 13,
+          "bbox": [
+            55.09,
+            72.13,
+            533.29,
+            572.46
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 169,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines_tight",
+          "rows": 6,
+          "columns": 12,
+          "bbox": [
+            51.28,
+            72.19,
+            533.3,
+            153.1
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines_tight",
+          "rows": 9,
+          "columns": 21,
+          "bbox": [
+            51.28,
+            308.98,
+            533.3,
+            414.17
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines_tight",
+          "rows": 3,
+          "columns": 15,
+          "bbox": [
+            51.28,
+            455.53,
+            533.3,
+            495.61
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines_tight",
+          "rows": 1,
+          "columns": 6,
+          "bbox": [
+            51.28,
+            601.46,
+            533.3,
+            617.52
+          ]
+        },
+        {
+          "table": 5,
+          "strategy": "lines_tight",
+          "rows": 4,
+          "columns": 18,
+          "bbox": [
+            51.28,
+            658.96,
+            533.3,
+            687.04
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 172,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 11,
+          "bbox": [
+            53.17,
+            72.14,
+            531.47,
+            186.46
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 4,
+          "bbox": [
+            53.17,
+            215.71,
+            531.47,
+            300.61
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 4,
+          "bbox": [
+            53.17,
+            367.06,
+            531.47,
+            427.45
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 5,
+          "bbox": [
+            53.17,
+            520.34,
+            531.47,
+            604.93
+          ]
+        },
+        {
+          "table": 5,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 4,
+          "bbox": [
+            53.17,
+            738.62,
+            531.47,
+            754.7
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 180,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 11,
+          "columns": 7,
+          "bbox": [
+            53.11,
+            142.17,
+            531.94,
+            347.15
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 5,
+          "bbox": [
+            53.11,
+            409.49,
+            531.94,
+            432.17
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 9,
+          "columns": 7,
+          "bbox": [
+            53.11,
+            531.69,
+            531.94,
+            660.13
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 7,
+          "bbox": [
+            53.11,
+            736.48,
+            531.94,
+            768.62
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 184,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 9,
+          "bbox": [
+            53.22,
+            115.16,
+            531.1,
+            273.96
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 4,
+          "bbox": [
+            53.22,
+            317.29,
+            531.1,
+            333.33
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 7,
+          "bbox": [
+            53.22,
+            374.75,
+            531.1,
+            438.83
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 8,
+          "bbox": [
+            53.22,
+            572.89,
+            531.1,
+            691.98
+          ]
+        },
+        {
+          "table": 5,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 3,
+          "bbox": [
+            53.22,
+            752.41,
+            531.1,
+            768.5
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 186,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 12,
+          "columns": 13,
+          "bbox": [
+            53.21,
+            72.17,
+            531.15,
+            402.17
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 8,
+          "bbox": [
+            53.21,
+            509.39,
+            531.15,
+            635.02
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 189,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 3,
+          "bbox": [
+            54.04,
+            72.15,
+            532.97,
+            104.63
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 36,
+          "columns": 6,
+          "bbox": [
+            54.04,
+            162.91,
+            532.97,
+            759.43
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 191,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines_tight",
+          "rows": 3,
+          "columns": 7,
+          "bbox": [
+            51.29,
+            115.17,
+            533.3,
+            163.91
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines_tight",
+          "rows": 11,
+          "columns": 21,
+          "bbox": [
+            51.29,
+            222.21,
+            533.3,
+            411.89
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines_tight",
+          "rows": 18,
+          "columns": 37,
+          "bbox": [
+            51.29,
+            470.29,
+            533.3,
+            702.92
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 195,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 3,
+          "bbox": [
+            53.43,
+            115.17,
+            531.91,
+            131.35
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 7,
+          "bbox": [
+            53.43,
+            321.78,
+            531.91,
+            413.0
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 7,
+          "bbox": [
+            53.43,
+            472.58,
+            531.91,
+            541.25
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 4,
+          "bbox": [
+            53.43,
+            588.77,
+            531.91,
+            662.04
+          ]
+        },
+        {
+          "table": 5,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 4,
+          "bbox": [
+            53.43,
+            684.42,
+            531.91,
+            700.46
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 196,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 8,
+          "bbox": [
+            52.74,
+            208.08,
+            531.73,
+            333.74
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 9,
+          "columns": 6,
+          "bbox": [
+            52.74,
+            581.07,
+            531.73,
+            711.2
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 198,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 10,
+          "columns": 4,
+          "bbox": [
+            52.77,
+            115.18,
+            531.78,
+            245.14
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 8,
+          "columns": 7,
+          "bbox": [
+            52.77,
+            341.64,
+            531.78,
+            445.76
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 9,
+          "bbox": [
+            52.77,
+            542.97,
+            531.78,
+            765.57
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 208,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 4,
+          "bbox": [
+            53.19,
+            162.82,
+            531.53,
+            255.22
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 6,
+          "bbox": [
+            53.19,
+            351.73,
+            531.53,
+            432.18
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 3,
+          "bbox": [
+            53.19,
+            528.59,
+            531.53,
+            544.68
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 8,
+          "bbox": [
+            53.19,
+            640.71,
+            531.53,
+            696.22
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 210,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines_tight",
+          "rows": 28,
+          "columns": 23,
+          "bbox": [
+            51.29,
+            72.18,
+            533.3,
+            381.65
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines_tight",
+          "rows": 3,
+          "columns": 15,
+          "bbox": [
+            51.29,
+            477.63,
+            533.3,
+            526.24
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines_tight",
+          "rows": 3,
+          "columns": 15,
+          "bbox": [
+            51.29,
+            660.66,
+            533.3,
+            709.27
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 212,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 8,
+          "columns": 5,
+          "bbox": [
+            53.92,
+            72.15,
+            531.86,
+            287.66
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 23,
+          "columns": 9,
+          "bbox": [
+            53.92,
+            315.96,
+            531.86,
+            767.24
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 213,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 10,
+          "columns": 9,
+          "bbox": [
+            53.6,
+            72.14,
+            531.35,
+            275.56
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 3,
+          "bbox": [
+            53.6,
+            605.66,
+            531.35,
+            621.84
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 3,
+          "bbox": [
+            53.6,
+            726.89,
+            531.35,
+            759.18
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 230,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 11,
+          "columns": 8,
+          "bbox": [
+            52.0,
+            175.16,
+            532.58,
+            761.51
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 231,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 8,
+          "bbox": [
+            51.99,
+            72.11,
+            532.17,
+            301.5
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 5,
+          "bbox": [
+            51.99,
+            568.72,
+            532.17,
+            643.44
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 232,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 13,
+          "bbox": [
+            52.95,
+            115.17,
+            531.26,
+            328.14
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 9,
+          "bbox": [
+            52.95,
+            344.52,
+            531.26,
+            473.48
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 236,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 6,
+          "bbox": [
+            52.79,
+            160.76,
+            531.35,
+            193.16
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 8,
+          "bbox": [
+            52.79,
+            704.59,
+            531.35,
+            760.31
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 255,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines_tight",
+          "rows": 5,
+          "columns": 5,
+          "bbox": [
+            51.28,
+            72.15,
+            533.29,
+            153.35
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines_tight",
+          "rows": 30,
+          "columns": 33,
+          "bbox": [
+            51.28,
+            211.77,
+            533.29,
+            530.23
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines_tight",
+          "rows": 9,
+          "columns": 21,
+          "bbox": [
+            51.28,
+            558.5,
+            533.29,
+            760.19
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 256,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 7,
+          "bbox": [
+            52.87,
+            72.76,
+            531.32,
+            87.75
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 9,
+          "columns": 4,
+          "bbox": [
+            52.87,
+            116.71,
+            531.32,
+            213.87
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 4,
+          "bbox": [
+            52.87,
+            280.3,
+            531.32,
+            340.74
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 7,
+          "bbox": [
+            52.87,
+            485.16,
+            531.32,
+            589.09
+          ]
+        },
+        {
+          "table": 5,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 5,
+          "bbox": [
+            52.87,
+            618.73,
+            531.32,
+            658.84
+          ]
+        },
+        {
+          "table": 6,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 2,
+          "bbox": [
+            52.87,
+            745.6,
+            531.32,
+            761.79
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 260,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines_tight",
+          "rows": 9,
+          "columns": 9,
+          "bbox": [
+            51.28,
+            115.17,
+            533.29,
+            261.35
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines_tight",
+          "rows": 17,
+          "columns": 33,
+          "bbox": [
+            51.28,
+            319.8,
+            533.29,
+            525.91
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines_tight",
+          "rows": 9,
+          "columns": 12,
+          "bbox": [
+            51.28,
+            554.28,
+            533.29,
+            651.42
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines_tight",
+          "rows": 5,
+          "columns": 12,
+          "bbox": [
+            51.28,
+            717.87,
+            533.29,
+            762.6
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 262,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 1,
+          "columns": 6,
+          "bbox": [
+            53.01,
+            106.62,
+            531.64,
+            127.9
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 6,
+          "bbox": [
+            53.01,
+            247.11,
+            531.64,
+            440.33
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 7,
+          "bbox": [
+            53.01,
+            610.82,
+            531.64,
+            718.72
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 263,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines_tight",
+          "rows": 16,
+          "columns": 25,
+          "bbox": [
+            51.28,
+            115.89,
+            533.29,
+            521.71
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines_tight",
+          "rows": 14,
+          "columns": 35,
+          "bbox": [
+            51.28,
+            579.97,
+            533.29,
+            765.22
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 264,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines_tight",
+          "rows": 8,
+          "columns": 15,
+          "bbox": [
+            51.29,
+            72.11,
+            533.3,
+            217.1
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines_tight",
+          "rows": 10,
+          "columns": 24,
+          "bbox": [
+            51.29,
+            304.49,
+            533.3,
+            453.14
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines_tight",
+          "rows": 7,
+          "columns": 15,
+          "bbox": [
+            51.29,
+            646.37,
+            533.3,
+            727.51
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 265,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 30,
+          "columns": 9,
+          "bbox": [
+            53.58,
+            72.19,
+            531.44,
+            666.09
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

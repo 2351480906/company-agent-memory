@@ -1,0 +1,25 @@
+{
+  "source_pdf": "legacy_downloads\\c004\\C004_doc_003_重大资产重组进展公告.pdf",
+  "source_sha256": "07b9d0f57bc2df5f72f5476c694614a61fec277497d9592d08602af1e44d7a02",
+  "tier": "flash",
+  "pages": "1-3",
+  "ocr_mode": "txt",
+  "model_source": "modelscope",
+  "started_at_utc": "2026-11-29T01:04:26.719481+00:00",
+  "completed_at_utc": "2026-11-29T01:04:33.217891+00:00",
+  "command": [
+    ".venv_mineru\\Scripts\\mineru-kit.exe",
+    "parse",
+    "legacy_downloads\\c004\\C004_doc_003_重大资产重组进展公告.pdf",
+    "-o",
+    "data\\Enterprise_Dataset\\C004\\parsed_chunked\\C004_doc_003_重大资产重组进展公告_flash\\chunks\\mineru_r0h7rrt3\\raw",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-3",
+    "--ocr-mode",
+    "txt"
+  ]
+}
