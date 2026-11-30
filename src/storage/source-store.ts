@@ -15,6 +15,8 @@ import { MemoryPersistence, MemoryError, type StateApprover } from './memory-sto
 import { IndexManager } from './indexes.js';
 import type { EmbeddingProvider } from '../providers/embedding.js';
 import { resolveDataPath } from './paths.js';
+import { normalizeIndexText } from './index-text.js';
+import { parseRetrievalQueryText } from '../retrieval/filter-builder.js';
 
 const roots = new Set<string>();
 const requestHeader = z.object({ request_id: c.idSchema, subject: c.subjectSchema }).passthrough();
@@ -461,6 +463,50 @@ export class SourceStorage implements MemoryStorage {
       const found = sources.filter(source => source.status === 'FOUND').length;
       if (!found) throw failure('NO_MATCH', 'NO_MATCH', 'No source available in this scope and time');
       return { request_id: value.request_id, status: found === sources.length ? 'OK' : 'PARTIAL', data: { sources }, ...(found === sources.length ? {} : { error: { code: 'SOURCE_UNAVAILABLE', message: 'Some references unavailable', retryable: false } }) };
+    });
+  }
+
+  /** D12 read-only locator. References still require a separate resolveSources authority check. */
+  locateSourceRefs(input: { request_id: string; subject: c.Subject; auth: c.AuthContext; filter: c.RetrievalFilter }) {
+    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, filter: c.retrievalFilterSchema }).strict();
+    const result = c.resultSchema(z.object({ refs: z.array(c.sourceRefSchema), warnings: z.array(z.string()) }).strict());
+    return this.invoke(input, schema, result, 'read', async value => {
+      const filter = value.filter;
+      if (filter.mode !== 'read' || filter.company_id !== value.subject.id || filter.hard_filters.company_id !== value.subject.id) throw failure('FORBIDDEN', 'FORBIDDEN', 'Source scope differs from authorized company');
+      const supported = new Set(['report_periods']);
+      if (filter.condition_origins.some(origin => origin.explicit && !supported.has(origin.field))) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Explicit Memory condition cannot be mapped to source metadata');
+      const parsedQuery = parseRetrievalQueryText(filter.query_text);
+      if (parsedQuery.invalid) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Source query contains an ambiguous restriction');
+      const query = normalizeIndexText(parsedQuery.residual).trim().replace(/^(?:请问|请查询|请说明)/u, '').replace(/(?:是多少|是什么|怎么样|如何|情况|吗|呢)?[？?。]?$/u, '').trim();
+      if (!query) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Source fallback requires searchable terms');
+      const company = value.subject.id;
+      const documents = this.db.prepare("SELECT document_id,report_period,uploaded_at,parsed_at FROM documents WHERE company_id=? AND parse_status='completed' ORDER BY document_id").all(company);
+      const eligible: string[] = [];
+      for (const row of documents) {
+        const doc = z.object({ document_id: c.idSchema, report_period: c.reportPeriodSchema.nullable(), uploaded_at: c.utcSchema, parsed_at: c.utcSchema.nullable() }).parse(row);
+        if (filter.as_of && (doc.uploaded_at > filter.as_of || !doc.parsed_at || doc.parsed_at > filter.as_of)) continue;
+        if (filter.conditional_filters.report_periods && (!doc.report_period || !filter.conditional_filters.report_periods.includes(doc.report_period))) continue;
+        eligible.push(doc.document_id);
+      }
+      const ranked = await this.indexes.rankDocumentFts(company, eligible, query);
+      const refs: c.SourceRef[] = ranked.matches.map(item => ({ type: 'document_chunk', ...item }));
+      if (!filter.conditional_filters.report_periods) {
+        const contexts = this.db.prepare('SELECT context_id,file_path,content_hash,created_at FROM contexts WHERE company_id=? ORDER BY context_id').all(company);
+        for (const raw of contexts) {
+          const row = z.object({ context_id: c.idSchema, file_path: z.string(), content_hash: c.hashSchema, created_at: c.utcSchema }).parse(raw);
+          if (filter.as_of && row.created_at > filter.as_of) continue;
+          const context = await this.checkedContext(row, company, row.context_id);
+          for (const message of context.messages) {
+            if (filter.as_of && message.available_at > filter.as_of) continue;
+            if (message.role !== 'user' || context.source_type === 'synthetic_conversation') continue;
+            if (normalizeIndexText(message.body).includes(query)) refs.push({ type: 'context_message', context_id: row.context_id, message_id: message.message_id });
+          }
+        }
+      }
+      const data = { refs, warnings: ranked.missing.length ? ['Document FTS binding incomplete'] : [] };
+      if (ranked.missing.length) return { request_id: value.request_id, status: 'PARTIAL', data, error: { code: 'SOURCE_UNAVAILABLE', message: 'Document FTS binding incomplete', retryable: false } };
+      if (!refs.length) throw failure('NO_MATCH', 'NO_MATCH', 'No source evidence matched');
+      return { request_id: value.request_id, status: 'OK', data };
     });
   }
 

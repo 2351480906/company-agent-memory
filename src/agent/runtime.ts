@@ -10,6 +10,7 @@ import { openStorageDatabase } from '../storage/database.js';
 import type { StateApprover } from '../storage/memory-store.js';
 import { SourceStorage } from '../storage/source-store.js';
 import { DefaultMemoryUpdate } from '../update/index.js';
+import { researchRequestSchema, runResearchQuery, type ResearchRequest, type ResearchResult } from './query-workflow.js';
 
 type Header = { request_id: string; subject: { type: 'company'; id: string }; auth: c.AuthContext };
 type Commit = c.CommitMemoryInput;
@@ -47,6 +48,25 @@ export type ContextRequest = AgentRequest & {
   context_id?: string;
   source_type: c.AppendContextInput['source_type'];
   messages: c.AppendContextInput['messages'];
+};
+
+export type ResearchSessionRequest = ResearchRequest & {
+  source_operation_id: string;
+  session_id: string;
+  user_message_id: string;
+  assistant_message_id: string;
+  /** Host-persisted timestamp makes a Context append replay use the same canonical payload. */
+  occurred_at: string;
+  /** Trusted host opts in only for human feedback or work records with lasting value. */
+  extract_human_feedback?: boolean;
+  user_source_refs?: Source[];
+};
+
+export type ResearchSessionResult = {
+  research: ResearchResult;
+  context_status: 'saved' | 'not_authorized' | 'not_saved' | 'failed';
+  context_result?: c.AppendContextResult;
+  memory_report?: AgentReport;
 };
 
 export interface CandidateReceipt {
@@ -97,6 +117,7 @@ export class AgentRuntime {
   private readonly extraction: DefaultMemoryExtraction;
   private readonly retrieval: RetrievalService;
   private readonly update: DefaultMemoryUpdate;
+  private readonly researchProvider: ChatCompletionProvider | null;
   private readonly now: () => Date;
   private readonly resolveSubjectKey: AgentRuntimeOptions['resolveSubjectKey'];
   private readonly resolveTargetMemoryIds: AgentRuntimeOptions['resolveTargetMemoryIds'];
@@ -105,6 +126,7 @@ export class AgentRuntime {
 
   private constructor(private readonly storage: SourceStorage, private readonly auth: c.AuthContext, options: AgentRuntimeOptions) {
     const chatProvider = options.allowModelOutbound ? options.chatProvider : null;
+    this.researchProvider = chatProvider;
     this.extraction = new DefaultMemoryExtraction({ storage, chatProvider });
     this.retrieval = new RetrievalService(storage);
     this.update = new DefaultMemoryUpdate({ chatProvider });
@@ -174,6 +196,42 @@ export class AgentRuntime {
 
   private empty(request: AgentRequest, failure: Failure): AgentReport {
     return { request_id: request?.request_id ?? 'invalid_request', company_id: request?.subject?.id ?? 'unknown', status: 'failed', source_operation_id: request?.source_operation_id ?? 'invalid_operation', source_refs: [], extracted_count: 0, extraction_failures: [], candidates: [], unprocessed_candidate_ids: [], failure };
+  }
+
+  async ask(request: ResearchRequest): Promise<ResearchResult> {
+    const started = performance.now();
+    const checked = this.gate(request, 'read');
+    const base = { request_id: responseRequestId(request?.request_id), company_id: request?.subject?.id ?? 'unknown', citations: [], diagnostics: [] };
+    if ('failure' in checked) return { ...base, status: checked.failure.status as ResearchResult['status'], error: checked.failure };
+    const parsed = researchRequestSchema.safeParse(request);
+    if (!parsed.success) return { ...base, status: 'INVALID_INPUT', error: issue('INVALID_INPUT', 'INVALID_INPUT', 'Invalid research query') };
+    const modelFailure = this.modelGate();
+    if (modelFailure) return { ...base, status: modelFailure.status as ResearchResult['status'], error: modelFailure };
+    const result = await runResearchQuery(checked.header, parsed.data, this.retrieval, this.storage, this.researchProvider!);
+    return { ...result, observability: { principal_id: checked.header.auth.principal_id, actor_type: checked.header.auth.actor_type, model: this.researchProvider!.model, token_usage: null, elapsed_ms: Math.max(0, performance.now() - started) } };
+  }
+
+  async researchSession(request: ResearchSessionRequest): Promise<ResearchSessionResult> {
+    if (![request.source_operation_id, request.session_id, request.user_message_id, request.assistant_message_id].every(value => c.idSchema.safeParse(value).success) || !c.utcSchema.safeParse(request.occurred_at).success || !z.array(c.sourceRefSchema).safeParse(request.user_source_refs ?? []).success) {
+      return { research: { request_id: responseRequestId(request.request_id), company_id: request.subject?.id ?? 'unknown', status: 'INVALID_INPUT', citations: [], diagnostics: [], error: { code: 'INVALID_INPUT', message: 'Invalid research session identity' } }, context_status: 'not_saved' };
+    }
+    const research = await this.ask({ request_id: request.request_id, subject: request.subject, query_text: request.query_text, explicit_conditions: request.explicit_conditions, as_of: request.as_of, read_scope: request.read_scope, ...(request.max_context_chars !== undefined ? { max_context_chars: request.max_context_chars } : {}), ...(request.max_context_tokens !== undefined ? { max_context_tokens: request.max_context_tokens } : {}) });
+    if (research.status !== 'OK' || !research.answer) return { research, context_status: 'not_saved' };
+    const checked = this.gate(request, 'write');
+    if ('failure' in checked) return { research, context_status: 'not_authorized' };
+    const occurred_at = request.occurred_at;
+    const userRef = request.user_source_refs ?? [];
+    const assistantRefs = [...new Map(research.citations.map(citation => [JSON.stringify(citation.source_ref), citation.source_ref])).values()];
+    const input = c.appendContextInputSchema.safeParse({ ...checked.header, operation_id: request.source_operation_id, session_id: request.session_id, source_type: 'research_record', messages: [
+      { message_id: request.user_message_id, role: 'user', body: request.query_text, occurred_at, source_refs: userRef },
+      { message_id: request.assistant_message_id, role: 'assistant', body: research.answer, occurred_at, source_refs: assistantRefs },
+    ] });
+    if (!input.success) return { research, context_status: 'failed' };
+    const context_result = await this.storage.appendContext(input.data);
+    if (context_result.status !== 'OK') return { research, context_status: 'failed', context_result };
+    if (!request.extract_human_feedback) return { research, context_status: 'saved', context_result };
+    const memory_report = await this.processExistingSources({ request_id: request.request_id, subject: request.subject, source_operation_id: `${request.source_operation_id}_feedback`, source_refs: [{ type: 'context_message', context_id: context_result.data.context_id, message_id: request.user_message_id }] });
+    return { research, context_status: 'saved', context_result, memory_report };
   }
 
   async inspectMemory(request: { request_id: string; subject: c.Subject; memory_id: string; version?: number; as_of?: string | null }): Promise<c.GetMemoryResult> {

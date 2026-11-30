@@ -219,6 +219,34 @@ export class IndexManager {
     return { matches: rows.map(row => ({ memory_id: z.string().parse(row.memory_id), version: z.number().int().positive().parse(row.version), score: z.number().finite().parse(row.score) })), missing };
   }
 
+  /** Read-only document search. Every row is checked against verified source bytes and its index binding. */
+  async rankDocumentFts(company: string, documentIds: readonly string[], query: string): Promise<{ matches: { document_id: string; chunk_id: string }[]; missing: string[] }> {
+    if (this.preflight('fts', 'document')) throw new Error('Document FTS integrity check failed');
+    const dictionary = this.dictionary(company);
+    const recipe = lexicalVersion(dictionary.descriptor);
+    const missing: string[] = [];
+    const rowids: number[] = [];
+    for (const documentId of documentIds) {
+      const document = await this.document(company, documentId);
+      for (const chunk of document.chunks) {
+        const rows = this.db.prepare('SELECT rowid,* FROM document_fts WHERE company_id=? AND chunk_id=?').all(company, chunk.chunk_id);
+        const text = normalizeIndexText(chunk.content);
+        const row = rows[0];
+        if (rows.length !== 1 || !row || row.document_id !== documentId || row.chunk_index !== chunk.chunk_index || row.chunk_hash !== chunk.chunk_hash || row.input_hash !== indexInputHash(text, documentRecipe) || row.recipe_version !== recipe || row.content !== tokenize(text, dictionary.words).join(' ') || (row.page_start ?? null) !== chunk.page_start || (row.section ?? null) !== chunk.section) {
+          missing.push(chunk.chunk_id);
+          continue;
+        }
+        rowids.push(z.number().int().parse(row.rowid));
+      }
+    }
+    const match = safeMatch(query, dictionary.words);
+    if (!match || rowids.length === 0) return { matches: [], missing };
+    const rows = this.db.prepare(`SELECT document_id,chunk_id FROM document_fts
+      WHERE company_id=? AND rowid IN (SELECT value FROM json_each(?)) AND document_fts MATCH ?
+      ORDER BY bm25(document_fts) ASC,document_id COLLATE BINARY ASC,chunk_index ASC`).all(company, JSON.stringify(rowids), match);
+    return { matches: rows.map(row => ({ document_id: c.idSchema.parse(row.document_id), chunk_id: c.idSchema.parse(row.chunk_id) })), missing };
+  }
+
   /** Diagnostic only, after readBoundEmbedding returned null within the authorized caller gate. */
   explainUnavailableEmbedding(binding: MemoryEmbeddingBinding): 'missing' | 'binding_mismatch' | 'integrity_failure' {
     const row = this.db.prepare('SELECT * FROM memory_embeddings WHERE company_id=? AND memory_id=?').get(binding.company_id,binding.memory_id);
