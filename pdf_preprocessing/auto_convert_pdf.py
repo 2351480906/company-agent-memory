@@ -63,8 +63,6 @@ class DatasetEntry:
 
 _INDEX_CACHE_LOCK = threading.Lock()
 _INDEX_CACHE: dict[Path, tuple[str, list[DatasetEntry]]] = {}
-_PDF_HASH_CACHE_LOCK = threading.Lock()
-_PDF_HASH_CACHE: dict[tuple[Path, int, int], str] = {}
 
 
 def invalidate_index_cache(dataset_root: Path | None = None) -> None:
@@ -133,22 +131,6 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _sha256_file_cached(path: Path) -> str:
-    resolved = path.resolve()
-    st = resolved.stat()
-    key = (resolved, st.st_size, st.st_mtime_ns)
-    with _PDF_HASH_CACHE_LOCK:
-        cached = _PDF_HASH_CACHE.get(key)
-    if cached is not None:
-        return cached
-    digest = sha256_file(resolved)
-    with _PDF_HASH_CACHE_LOCK:
-        if len(_PDF_HASH_CACHE) > 2048:
-            _PDF_HASH_CACHE.clear()
-        _PDF_HASH_CACHE[key] = digest
-    return digest
-
-
 def select_final_markdown(parsed_dir: Path) -> Path | None:
     for name in FINAL_MD_PRIORITY:
         candidate = parsed_dir / name
@@ -157,9 +139,10 @@ def select_final_markdown(parsed_dir: Path) -> Path | None:
     return None
 
 
-def _compute_dataset_signature(dataset_root: Path) -> str:
-    """Compute a deterministic signature covering original PDFs, chunk parse_record.json,
-    manifests, audit/repair/OCR reports, and final Markdown deliverables."""
+def _compute_dataset_content_signature(dataset_root: Path) -> str:
+    """Compute a true content-level SHA-256 signature over original PDFs, chunk parse_record.json,
+    manifests, audit/repair/OCR reports, and final Markdown deliverables. Never relies on
+    (size, mtime) shortcuts, so same-size + restored-mtime replacements are always detected."""
     hasher = hashlib.sha256()
     for sub in ("Enterprise_Dataset", "Uploaded_Documents"):
         base = dataset_root / "data" / sub
@@ -170,18 +153,15 @@ def _compute_dataset_signature(dataset_root: Path) -> str:
             if orig_dir.is_dir():
                 for pdf_file in sorted(p for p in orig_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pdf"):
                     try:
-                        st = pdf_file.stat()
-                        hasher.update(f"O:{sub}/{group_dir.name}/{pdf_file.name}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+                        pdf_digest = sha256_file(pdf_file)
+                        hasher.update(f"O:{sub}/{group_dir.name}/{pdf_file.name}:{pdf_digest}\n".encode("utf-8"))
                     except OSError:
                         pass
             parsed_root = group_dir / "parsed_chunked"
             if not parsed_root.is_dir():
                 continue
             for pd in sorted(p for p in parsed_root.iterdir() if p.is_dir() and not p.name.startswith(".staging_")):
-                try:
-                    hasher.update(f"D:{sub}/{group_dir.name}/{pd.name}:{pd.stat().st_mtime_ns}\n".encode("utf-8"))
-                except OSError:
-                    pass
+                hasher.update(f"D:{sub}/{group_dir.name}/{pd.name}\n".encode("utf-8"))
                 for fname in (
                     "merge_manifest.json",
                     "audit_report.json",
@@ -193,8 +173,8 @@ def _compute_dataset_signature(dataset_root: Path) -> str:
                     fp = pd / fname
                     if fp.is_file():
                         try:
-                            st = fp.stat()
-                            hasher.update(f"F:{pd.name}/{fname}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+                            file_digest = sha256_file(fp)
+                            hasher.update(f"F:{pd.name}/{fname}:{file_digest}\n".encode("utf-8"))
                         except OSError:
                             pass
                 chunks_dir = pd / "chunks"
@@ -203,8 +183,8 @@ def _compute_dataset_signature(dataset_root: Path) -> str:
                         rec = ch / "parse_record.json"
                         if rec.is_file():
                             try:
-                                st = rec.stat()
-                                hasher.update(f"C:{pd.name}/{ch.name}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8"))
+                                rec_digest = sha256_file(rec)
+                                hasher.update(f"C:{pd.name}/{ch.name}:{rec_digest}\n".encode("utf-8"))
                             except OSError:
                                 pass
     return hasher.hexdigest()
@@ -228,7 +208,8 @@ def _resolve_archived_source_pdf(parsed_dir: Path, manifest: dict) -> Path | Non
 
 def _extract_verified_chunk_sha256(parsed_dir: Path, manifest: dict) -> str | None:
     """Verify every chunk's parse_record.json shares the exact same full 64-char SHA-256
-    AND verify the archived source PDF on disk matches that exact SHA-256 byte-for-byte."""
+    AND verify the archived source PDF on disk matches that exact SHA-256 byte-for-byte
+    (always reading real file bytes, never trusting size/mtime caches)."""
     chunks = manifest.get("chunks")
     if not isinstance(chunks, list) or not chunks:
         return None
@@ -256,7 +237,7 @@ def _extract_verified_chunk_sha256(parsed_dir: Path, manifest: dict) -> str | No
     if archived_pdf is None:
         return None
     try:
-        actual_digest = _sha256_file_cached(archived_pdf)
+        actual_digest = sha256_file(archived_pdf)
     except OSError:
         return None
     if actual_digest != chunk_digest:
@@ -339,9 +320,10 @@ def _is_validated_deliverable(parsed_dir: Path, final_md: Path) -> bool:
 def build_dataset_index(
     dataset_root: Path = DEFAULT_DATASET_ROOT, *, use_cache: bool = True
 ) -> list[DatasetEntry]:
-    """Scan Enterprise_Dataset and Uploaded_Documents for fully validated PDF -> MD entries."""
+    """Scan Enterprise_Dataset and Uploaded_Documents for fully validated PDF -> MD entries.
+    Always verifies true content-level SHA-256 hashes (never trusts file size/mtime caches)."""
     root = dataset_root.resolve()
-    sig = _compute_dataset_signature(root) if use_cache else None
+    sig = _compute_dataset_content_signature(root) if use_cache else None
     if use_cache and sig is not None:
         with _INDEX_CACHE_LOCK:
             cached = _INDEX_CACHE.get(root)
@@ -645,14 +627,17 @@ def convert_or_reuse_pdf(
     parsed_parent = group_dir / "parsed_chunked"
     parsed_parent.mkdir(parents=True, exist_ok=True)
     output_dir = parsed_parent / f"{safe_stem}_{digest}_{dir_suffix}"
-    # Unique per-invocation staging directory so concurrent processes never delete each other's workspace
-    staging_dir = Path(tempfile.mkdtemp(prefix=f".staging_{safe_stem}_{digest[:12]}_", dir=parsed_parent))
-
-    py_exe, mineru_exe, env = _runtime_executables(bool(info["use_directml"]))
+    published_dir = output_dir
+    staging_dir: Path | None = None
     needs_review_reasons: list[str] = []
     inner_timeout = max(1, parse_timeout - 120) if parse_timeout > 180 else max(1, parse_timeout - 5)
 
     try:
+        # Resolve runtime executables BEFORE creating staging directory so failures leave zero residue
+        py_exe, mineru_exe, env = _runtime_executables(bool(info["use_directml"]))
+        # Unique per-invocation staging directory created strictly inside try/except protection
+        staging_dir = Path(tempfile.mkdtemp(prefix=f".staging_{safe_stem}_{digest[:12]}_", dir=parsed_parent))
+
         emit(
             "parsing",
             f"正在使用 MinerU（{info['tier']} / {info['ocr_mode']}）分块解析 {info['pages']} 页 PDF...",
@@ -737,28 +722,28 @@ def convert_or_reuse_pdf(
                 )
                 if existing_valid:
                     # Keep the already-validated deliverable and discard duplicate staging work
+                    published_dir = output_dir
                     needs_review_reasons = []
                     shutil.rmtree(staging_dir, ignore_errors=True)
                 else:
-                    # Existing directory failed validation (or was incomplete); atomically replace with fresh result
-                    backup_dir = parsed_parent / f".replacing_{output_dir.name}_{os.getpid()}_{time.time_ns()}"
-                    output_dir.rename(backup_dir)
-                    try:
-                        staging_dir.rename(output_dir)
-                    except Exception:
-                        if not output_dir.exists() and backup_dir.exists():
-                            backup_dir.rename(output_dir)
-                        raise
-                    finally:
-                        shutil.rmtree(backup_dir, ignore_errors=True)
+                    # Publish fresh deliverable FIRST via a single atomic rename to an immutable
+                    # revision directory (zero 404 window, never deletes existing data on failure),
+                    # then best-effort remove the stale invalid directory only after publish succeeds.
+                    revision_dir = parsed_parent / f"{output_dir.name}__r{time.time_ns()}"
+                    staging_dir.rename(revision_dir)
+                    published_dir = revision_dir
+                    if output_dir.exists():
+                        shutil.rmtree(output_dir, ignore_errors=True)
             else:
                 staging_dir.rename(output_dir)
+                published_dir = output_dir
     except Exception:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+        if staging_dir is not None:
+            shutil.rmtree(staging_dir, ignore_errors=True)
         raise
 
     invalidate_index_cache(dataset_root)
-    final_md = select_final_markdown(output_dir)
+    final_md = select_final_markdown(published_dir)
     assert final_md is not None
     status = "needs_review" if needs_review_reasons else "converted"
     msg = (
@@ -775,7 +760,7 @@ def convert_or_reuse_pdf(
         "source_pdf_name": archived_pdf.name,
         "markdown_name": final_md.name,
         "markdown_rel_path": final_md.relative_to(dataset_root).as_posix(),
-        "parsed_dir_rel": output_dir.relative_to(dataset_root).as_posix(),
+        "parsed_dir_rel": published_dir.relative_to(dataset_root).as_posix(),
         "pages": int(info["pages"]),
         "tier": str(info["tier"]),
         "ocr_mode": str(info["ocr_mode"]),

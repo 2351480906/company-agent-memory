@@ -25,11 +25,80 @@ MAX_ZIP_RATIO = 100.0
 DEFAULT_PARSE_TIMEOUT_SECONDS = 1800
 
 
-def _terminate_process_tree(proc: subprocess.Popen) -> None:
-    """Terminate a subprocess and all descendant processes cleanly."""
-    if proc.poll() is not None:
-        return
+def _create_windows_kill_on_close_job():
+    """Create a Windows Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so all
+    descendant processes (even if the direct parent exits early) are terminated reliably."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+            ("IoInfo", _IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.TerminateJobObject.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+    JobObjectExtendedLimitInformation = 9
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not kernel32.SetInformationJobObject(job, JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info)):
+        kernel32.CloseHandle(job)
+        return None
+    return job
+
+
+def _terminate_process_tree(proc: subprocess.Popen, *, job_handle=None) -> None:
+    """Unconditionally terminate a subprocess and ALL descendant processes, even if
+    the direct parent already exited while grandchildren still hold stdio pipes open."""
     if os.name == "nt":
+        if job_handle is not None:
+            try:
+                import ctypes
+                ctypes.windll.kernel32.TerminateJobObject(job_handle, 1)
+            except Exception:
+                pass
         try:
             subprocess.run(
                 ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
@@ -41,14 +110,23 @@ def _terminate_process_tree(proc: subprocess.Popen) -> None:
         except Exception:
             pass
     else:
+        # start_new_session=True sets pgid == proc.pid; kill the entire group even if leader exited
         try:
-            os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
         except Exception:
             pass
     try:
         proc.kill()
     except Exception:
         pass
+    for pipe in (proc.stdout, proc.stderr, proc.stdin):
+        if pipe is not None:
+            try:
+                pipe.close()
+            except Exception:
+                pass
     try:
         proc.wait(timeout=10)
     except Exception:
@@ -64,7 +142,8 @@ def run_subprocess_with_tree_kill(
     stderr=subprocess.PIPE,
     text: bool = True,
 ) -> subprocess.CompletedProcess:
-    """Run a subprocess in its own process group and kill the entire process tree on timeout."""
+    """Run a subprocess in an isolated Job Object (Windows) / session (POSIX) and
+    unconditionally terminate the entire process tree on timeout."""
     popen_kwargs: dict = {
         "env": env,
         "stdout": stdout,
@@ -76,13 +155,41 @@ def run_subprocess_with_tree_kill(
     else:
         popen_kwargs["start_new_session"] = True
 
+    job_handle = None
+    if os.name == "nt":
+        try:
+            job_handle = _create_windows_kill_on_close_job()
+        except Exception:
+            job_handle = None
+
     proc = subprocess.Popen(command, **popen_kwargs)
+    if os.name == "nt" and job_handle is not None:
+        try:
+            import ctypes
+            if not ctypes.windll.kernel32.AssignProcessToJobObject(job_handle, int(proc._handle)):
+                ctypes.windll.kernel32.CloseHandle(job_handle)
+                job_handle = None
+        except Exception:
+            try:
+                import ctypes
+                ctypes.windll.kernel32.CloseHandle(job_handle)
+            except Exception:
+                pass
+            job_handle = None
+
     effective_timeout = timeout if (timeout is not None and timeout > 0) else None
     try:
         out, err = proc.communicate(timeout=effective_timeout)
     except subprocess.TimeoutExpired:
-        _terminate_process_tree(proc)
+        _terminate_process_tree(proc, job_handle=job_handle)
         raise
+    finally:
+        if os.name == "nt" and job_handle is not None:
+            try:
+                import ctypes
+                ctypes.windll.kernel32.CloseHandle(job_handle)
+            except Exception:
+                pass
     return subprocess.CompletedProcess(command, proc.returncode, out, err)
 
 

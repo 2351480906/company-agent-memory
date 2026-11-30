@@ -166,7 +166,10 @@ class TestAutoConvertAndIngestUnit(unittest.TestCase):
     def test_index_cache_invalidation_source_hash_check_and_company_scope(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             ds = Path(tmp)
-            orig_pdf, pd, digest = _create_synthetic_deliverable(ds, company_id="C010", stem="report")
+            orig_bytes = _make_minimal_pdf_bytes("Report C010 original AAAA")
+            orig_pdf, pd, digest = _create_synthetic_deliverable(
+                ds, company_id="C010", stem="report", pdf_bytes=orig_bytes
+            )
             acp.invalidate_index_cache(ds)
 
             # Validated deliverable indexed and company-scoped
@@ -175,15 +178,29 @@ class TestAutoConvertAndIngestUnit(unittest.TestCase):
             self.assertIsNotNone(acp.find_existing_by_sha256(digest, ds, company_id="C010"))
             self.assertIsNone(acp.find_existing_by_sha256(digest, ds, company_id="C099"))
 
-            # Modifying chunk parse_record.json MUST invalidate cache and drop mismatched entry
+            # Adversarial R3-01 test 1: replace parse_record.json with SAME SIZE & RESTORED mtime
             rec = next((pd / "chunks").iterdir()) / "parse_record.json"
-            rec.write_text(json.dumps({"source_pdf": orig_pdf.name, "source_sha256": "f" * 64}), encoding="utf-8")
+            orig_rec_text = rec.read_text(encoding="utf-8")
+            rec_st = rec.stat()
+            tampered_rec_text = orig_rec_text.replace(digest, "f" * 64)
+            self.assertEqual(len(tampered_rec_text.encode("utf-8")), rec_st.st_size)
+            rec.write_text(tampered_rec_text, encoding="utf-8")
+            os.utime(rec, ns=(rec_st.st_atime_ns, rec_st.st_mtime_ns))
             self.assertEqual(acp.build_dataset_index(ds, use_cache=True), [])
 
-            # Restore parse_record.json, then tamper original archived PDF bytes -> must fail byte-level check
-            rec.write_text(json.dumps({"source_pdf": orig_pdf.name, "source_sha256": digest}), encoding="utf-8")
+            # Restore parse_record.json
+            rec.write_text(orig_rec_text, encoding="utf-8")
             self.assertEqual(len(acp.build_dataset_index(ds, use_cache=True)), 1)
-            orig_pdf.write_bytes(orig_pdf.read_bytes() + b"\n%tampered")
+
+            # Adversarial R3-01 test 2: replace archived PDF with SAME BYTE LENGTH & RESTORED nanosecond mtime
+            pdf_st = orig_pdf.stat()
+            same_size_tampered = bytearray(orig_bytes)
+            same_size_tampered[-1] = (same_size_tampered[-1] + 1) % 256
+            self.assertEqual(len(same_size_tampered), pdf_st.st_size)
+            orig_pdf.write_bytes(bytes(same_size_tampered))
+            os.utime(orig_pdf, ns=(pdf_st.st_atime_ns, pdf_st.st_mtime_ns))
+            self.assertEqual(orig_pdf.stat().st_size, pdf_st.st_size)
+            self.assertEqual(orig_pdf.stat().st_mtime_ns, pdf_st.st_mtime_ns)
             self.assertEqual(acp.build_dataset_index(ds, use_cache=True), [])
 
     def test_unified_qa_gate_across_all_final_markdown_types(self) -> None:
@@ -294,7 +311,81 @@ class TestAutoConvertAndIngestUnit(unittest.TestCase):
 
             self.assertEqual(res["status"], "converted")
             self.assertEqual(res["markdown"], "FRESH VALID MD")
-            self.assertEqual((out_dir / "combined.md").read_text(encoding="utf-8"), "FRESH VALID MD")
+            published_dir = ds / res["parsed_dir_rel"]
+            self.assertTrue(published_dir.is_dir())
+            self.assertEqual((published_dir / "combined.md").read_text(encoding="utf-8"), "FRESH VALID MD")
+            self.assertFalse(out_dir.exists())
+
+    def test_runtime_init_failure_leaves_zero_staging_residue_and_publish_failure_preserves_existing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ds = Path(tmp)
+            pdf_bytes = _make_minimal_pdf_bytes("Staging safety test " * 20)
+            src_pdf = Path(tmp) / "safety.pdf"
+            src_pdf.write_bytes(pdf_bytes)
+            digest = hashlib.sha256(pdf_bytes).hexdigest()
+
+            # R3-03: _runtime_executables() failing must leave ZERO .staging_* directories
+            with mock.patch.object(acp, "_runtime_executables", side_effect=RuntimeError("mineru missing")):
+                with self.assertRaises(RuntimeError):
+                    acp.convert_or_reuse_pdf(src_pdf, ds, original_filename="safety.pdf", company_id="C031")
+            parsed_parent = ds / "data" / "Enterprise_Dataset" / "C031" / "parsed_chunked"
+            self.assertEqual(list(parsed_parent.glob(".staging_*")), [])
+
+            # R3-02: if atomic revision rename fails, pre-existing directory MUST stay intact (zero data loss)
+            group_dir = ds / "data" / "Enterprise_Dataset" / "C031"
+            archived = acp.archive_pdf_immutably(src_pdf, group_dir / "original", "safety", digest)
+            existing_dir = parsed_parent / f"safety_{digest}_flash"
+            existing_chunk = existing_dir / "chunks" / "c1"
+            existing_chunk.mkdir(parents=True)
+            (existing_chunk / "parse_record.json").write_text(json.dumps({"source_sha256": digest}), encoding="utf-8")
+            (existing_dir / "merge_manifest.json").write_text(
+                json.dumps({"source_pdf": f"../../original/{archived.name}", "total_pages": 1, "chunks": [{"folder": "chunks/c1"}]}),
+                encoding="utf-8",
+            )
+            (existing_dir / "combined.md").write_text("PREVIOUS COPY", encoding="utf-8")
+            (existing_dir / "audit_report.json").write_text(
+                json.dumps({
+                    "audited_markdown": "combined.md",
+                    "structural_errors": [],
+                    "broken_image_links": [],
+                    "confirmed_content_issue_pages": [1],
+                }),
+                encoding="utf-8",
+            )
+
+            def fake_sub(cmd, *, env, timeout, stage_label):
+                if stage_label == "MinerU chunked parsing":
+                    stage = Path(cmd[cmd.index("--output") + 1])
+                    ch = stage / "chunks" / "c1"
+                    ch.mkdir(parents=True, exist_ok=True)
+                    (ch / "parse_record.json").write_text(json.dumps({"source_sha256": digest}), encoding="utf-8")
+                    (stage / "merge_manifest.json").write_text(
+                        json.dumps({"source_pdf": f"../../original/{archived.name}", "total_pages": 1, "chunks": [{"folder": "chunks/c1"}]}),
+                        encoding="utf-8",
+                    )
+                    (stage / "combined.md").write_text("NEW COPY", encoding="utf-8")
+                elif "audit" in stage_label.lower():
+                    stage = Path(cmd[-1])
+                    (stage / "audit_report.json").write_text(
+                        json.dumps({
+                            "audited_markdown": "combined.md",
+                            "structural_errors": [],
+                            "broken_image_links": [],
+                            "confirmed_content_issue_pages": [],
+                        }),
+                        encoding="utf-8",
+                    )
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+
+            with mock.patch.object(acp, "_runtime_executables", return_value=(Path(sys.executable), Path("mineru-kit"), os.environ.copy())), \
+                 mock.patch.object(acp, "_run_subprocess", side_effect=fake_sub), \
+                 mock.patch.object(Path, "rename", side_effect=OSError("simulated disk error")):
+                with self.assertRaises(OSError):
+                    acp.convert_or_reuse_pdf(src_pdf, ds, original_filename="safety.pdf", company_id="C031")
+
+            self.assertTrue(existing_dir.is_dir())
+            self.assertEqual((existing_dir / "combined.md").read_text(encoding="utf-8"), "PREVIOUS COPY")
+            self.assertEqual(list(parsed_parent.glob(".staging_*")), [])
 
     def test_http_auth_origin_host_guard_and_asgi_upload_limits_via_testclient(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -314,13 +405,26 @@ class TestAutoConvertAndIngestUnit(unittest.TestCase):
                 self.assertEqual(r_ok.status_code, 200)
                 self.assertEqual(r_ok.json()["indexed_count"], 1)
 
-                # 2) Disallowed Origin rejected by Depends(_authorize_request) -> 403
+                # 2) Disallowed Origin rejected -> 403; custom PDF_ALLOWED_ORIGINS allowed -> 200
                 r_bad_origin = client.get("/api/pdf/health", headers={"Origin": "https://evil.example"})
                 self.assertEqual(r_bad_origin.status_code, 403)
+                with mock.patch.dict(os.environ, {"PDF_ALLOWED_ORIGINS": "http://localhost:5174"}):
+                    self.assertEqual(
+                        client.get("/api/pdf/health", headers={"Origin": "http://localhost:5174"}).status_code,
+                        200,
+                    )
+                    self.assertEqual(
+                        client.get("/api/pdf/health", headers={"Origin": "http://localhost:5999"}).status_code,
+                        403,
+                    )
 
-                # 3) Non-loopback Host without token rejected even when started via raw uvicorn -> 403
+                # 3) Non-loopback Host, empty Host, or non-loopback client IP without token rejected -> 403
                 r_bad_host = client.get("/api/pdf/health", headers={"Host": "192.168.1.99:8765"})
                 self.assertEqual(r_bad_host.status_code, 403)
+                r_empty_host = client.get("/api/pdf/health", headers={"Host": ""})
+                self.assertEqual(r_empty_host.status_code, 403)
+                remote_client = TestClient(srv.app, client=("203.0.113.10", 54321))
+                self.assertEqual(remote_client.get("/api/pdf/health").status_code, 403)
 
                 # 4) Strong Bearer token enforcement via real HTTP headers
                 with mock.patch.dict(os.environ, {"PDF_SERVICE_TOKEN": "0123456789abcdef_secret"}):
@@ -334,7 +438,8 @@ class TestAutoConvertAndIngestUnit(unittest.TestCase):
                         200,
                     )
 
-                # 5) ASGI UploadGuardMiddleware rejects oversized upload BEFORE multipart parsing (413)
+                # 5) ASGI UploadGuardMiddleware rejects oversized upload BEFORE multipart parsing:
+                #    both with Content-Length AND with chunked streaming (no Content-Length header) -> 413
                 with mock.patch.object(srv, "MAX_UPLOAD_BYTES", 32), \
                      mock.patch.object(srv, "MAX_MULTIPART_OVERHEAD_BYTES", 32):
                     r_413 = client.post(
@@ -342,6 +447,19 @@ class TestAutoConvertAndIngestUnit(unittest.TestCase):
                         files={"file": ("big.pdf", b"%PDF-1.4 " + b"x" * 200, "application/pdf")},
                     )
                     self.assertEqual(r_413.status_code, 413)
+
+                    def _chunked_stream():
+                        yield b"--bound\r\nContent-Disposition: form-data; name=\"file\"; filename=\"stream.pdf\"\r\n\r\n"
+                        for _ in range(10):
+                            yield b"%PDF-1.4 " + b"y" * 64
+                        yield b"\r\n--bound--\r\n"
+
+                    r_chunked_413 = client.post(
+                        "/api/pdf/upload",
+                        headers={"Content-Type": "multipart/form-data; boundary=bound"},
+                        content=_chunked_stream(),
+                    )
+                    self.assertEqual(r_chunked_413.status_code, 413)
 
                 # 6) ASGI UploadGuardMiddleware rejects concurrent saturation BEFORE multipart parsing (429)
                 with mock.patch.object(srv, "_UPLOAD_SEMAPHORE", srv.threading.Semaphore(0)):

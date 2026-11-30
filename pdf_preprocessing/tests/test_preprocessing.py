@@ -101,6 +101,23 @@ class TestRepairMineruOutput(unittest.TestCase):
             rmo.repair_split_numeric_cells([["指标", "12.5", "3"]], source_text="指标 12.53"),
             [["指标", "12.53", ""]],
         )
+        # Row-scoped evidence: a matching figure on ANOTHER row must NOT trigger a false merge in row 0
+        self.assertEqual(
+            rmo.repair_split_numeric_cells(
+                [
+                    ["行A", "29,079,400.5", "3"],
+                    ["行B", "29,079,400.5", "3"],
+                ],
+                row_texts=[
+                    "行A 29,079,400.5 3",
+                    "行B 29,079,400.53",
+                ],
+            ),
+            [
+                ["行A", "29,079,400.5", "3"],
+                ["行B", "29,079,400.53", ""],
+            ],
+        )
 
     def test_block_markdown_preserves_headings_and_url_encodes_spaces(self) -> None:
         blocks = [
@@ -152,20 +169,60 @@ class TestRepairMineruOutput(unittest.TestCase):
             ["123.45"],
         )
 
-    def test_subprocess_tree_kill_on_timeout(self) -> None:
-        with self.assertRaises(subprocess.TimeoutExpired):
-            ppm.run_subprocess_with_tree_kill(
-                [sys.executable, "-c", "import time; time.sleep(30)"],
-                timeout=1,
+    def test_subprocess_tree_kill_on_timeout_kills_orphaned_grandchild(self) -> None:
+        import os
+        import time
+
+        def _is_pid_alive(pid: int) -> bool:
+            if os.name == "nt":
+                import ctypes
+                from ctypes import wintypes
+                PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+                STILL_ACTIVE = 259
+                kernel32 = ctypes.windll.kernel32
+                handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+                if not handle:
+                    return False
+                try:
+                    code = wintypes.DWORD()
+                    if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                        return False
+                    return code.value == STILL_ACTIVE
+                finally:
+                    kernel32.CloseHandle(handle)
+            try:
+                os.kill(pid, 0)
+                return True
+            except OSError:
+                return False
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pid_file = Path(tmp) / "grandchild.pid"
+            # Parent spawns a grandchild that inherits stdout and sleeps 30s, then parent exits immediately.
+            parent_code = (
+                "import os, subprocess, sys; "
+                "from pathlib import Path; "
+                f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+                f"Path({str(pid_file)!r}).write_text(str(p.pid), encoding='utf-8'); "
+                "os._exit(0)"
             )
+            with self.assertRaises(subprocess.TimeoutExpired):
+                ppm.run_subprocess_with_tree_kill([sys.executable, "-c", parent_code], timeout=1)
+            self.assertTrue(pid_file.is_file(), "Grandchild PID file should have been written before timeout")
+            grandchild_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            # Allow a brief kernel teardown window, then assert the orphaned grandchild is truly dead
+            deadline = time.monotonic() + 3.0
+            while _is_pid_alive(grandchild_pid) and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertFalse(_is_pid_alive(grandchild_pid), f"Orphaned grandchild {grandchild_pid} survived timeout")
 
     def test_prepare_pdf_job_emits_portable_relative_command(self) -> None:
         import fitz
 
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / "company_dir"
             orig = root / "original"
-            orig.mkdir()
+            orig.mkdir(parents=True)
             pdf = orig / "sample.pdf"
             doc = fitz.open()
             page = doc.new_page()
@@ -184,6 +241,25 @@ class TestRepairMineruOutput(unittest.TestCase):
             self.assertNotIn(str(root), job_json["recommended_command"])
             self.assertIn("original/sample.pdf", job_json["recommended_command"])
             self.assertEqual(job_json["recommended_args"]["input_path"], "original/sample.pdf")
+
+            # Custom --output-dir outside base_dir must resolve accurately rather than fabricating parsed_chunked/<name>
+            external_out = Path(tmp) / "custom_out"
+            proc2 = subprocess.run(
+                [
+                    sys.executable,
+                    str(PROJECT_ROOT / "prepare_pdf_job.py"),
+                    str(pdf),
+                    "--output-dir",
+                    str(external_out),
+                ],
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(proc2.returncode, 0)
+            job_json2 = json.loads((root / "derived" / "sample.mineru_job.json").read_text(encoding="utf-8"))
+            self.assertEqual(job_json2["output_dir"], "../custom_out")
+            self.assertEqual((root / job_json2["output_dir"]).resolve(), external_out.resolve())
 
 
 class TestCleanOcrRepetitions(unittest.TestCase):

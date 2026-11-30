@@ -127,20 +127,30 @@ def table_markdown(rows: list[list[object]]) -> str:
 
 
 def repair_split_numeric_cells(
-    rows: list[list[object]], *, source_text: str | None = None
+    rows: list[list[object]],
+    *,
+    source_text: str | None = None,
+    row_texts: list[str] | None = None,
 ) -> list[list[object]]:
     """Repair a narrow-column PDF extraction artifact where the 2nd decimal digit of a
     comma-grouped monetary figure spills into the next cell, without falsely merging
-    ordinary adjacent numbers like ['12.5', '3']."""
-    normalized_source = unwrap_wrapped_numbers(source_text) if source_text else None
+    ordinary adjacent numbers like ['12.5', '3'].
+
+    When `row_texts` is provided (per-row horizontal band text from PyMuPDF word coords),
+    verification is strictly scoped to that specific table row rather than the whole page."""
+    normalized_page = unwrap_wrapped_numbers(source_text) if source_text else None
+    normalized_rows = [unwrap_wrapped_numbers(t) for t in row_texts] if row_texts is not None else None
     repaired = []
-    for original in rows:
+    for row_idx, original in enumerate(rows):
         row = list(original)
+        row_evidence = (
+            normalized_rows[row_idx]
+            if (normalized_rows is not None and row_idx < len(normalized_rows))
+            else normalized_page
+        )
         for index in range(len(row) - 1):
             left = "" if row[index] is None else str(row[index]).strip()
             right = "" if row[index + 1] is None else str(row[index + 1]).strip()
-            # Only comma-grouped monetary values (e.g. 29,079,400.5) are eligible by shape;
-            # plain short decimals like 12.5 are never merged blindly with an adjacent single digit.
             comma_match = re.fullmatch(r"([-−]?\d{1,3}(?:,\d{3})+\.\d)", left)
             plain_match = None if comma_match else re.fullmatch(r"([-−]?\d+\.\d)", left)
             match = comma_match or plain_match
@@ -156,18 +166,18 @@ def repair_split_numeric_cells(
             candidate_merged = match.group(1) + spilled_digit
 
             if plain_match is not None:
-                # For non-comma numbers (e.g. 12.5 + 3), require explicit raw PDF text confirmation
-                # that the merged value exists and the unmerged left value does not appear standalone.
-                if normalized_source is None:
+                if row_evidence is None:
                     continue
-                has_merged = bool(re.search(rf"(?<!\d){re.escape(candidate_merged)}(?!\d)", normalized_source))
-                has_left = bool(re.search(rf"(?<!\d){re.escape(left)}(?!\d)", normalized_source))
+                has_merged = bool(re.search(rf"(?<!\d){re.escape(candidate_merged)}(?!\d)", row_evidence))
+                has_left = bool(re.search(rf"(?<!\d){re.escape(left)}(?!\d)", row_evidence))
                 if not (has_merged and not has_left):
                     continue
-            elif normalized_source is not None:
-                # When PDF page text is available, confirm the merged monetary number actually exists.
-                has_merged = bool(re.search(rf"(?<!\d){re.escape(candidate_merged)}(?!\d)", normalized_source))
-                if not has_merged:
+            elif row_evidence is not None:
+                # Require the merged monetary figure to exist in THIS row's text band
+                # and the unmerged 1-decimal form NOT to appear standalone in this row.
+                has_merged = bool(re.search(rf"(?<!\d){re.escape(candidate_merged)}(?!\d)", row_evidence))
+                has_left = bool(re.search(rf"(?<!\d){re.escape(left)}(?!\d)", row_evidence))
+                if not (has_merged and not has_left):
                     continue
 
             row[index] = candidate_merged
@@ -212,11 +222,29 @@ def reconstruct_table_page(
         if any(overlaps(rect, table.bbox) for table in tables):
             continue
         elements.append((round(rect.y0, 1), round(rect.x0, 1), re.sub(r"\n+", "\n", text)))
-    page_raw_text = page.get_text("text") or ""
+    page_words = page.get_text("words") or []
     table_info = []
     table_num = 0
     for table in tables:
-        rows = repair_split_numeric_cells(table.extract(), source_text=page_raw_text)
+        raw_rows = table.extract()
+        row_texts: list[str] = []
+        tx0, _, tx1, _ = table.bbox
+        table_rows_meta = getattr(table, "rows", None) or []
+        for idx in range(len(raw_rows)):
+            if idx < len(table_rows_meta) and getattr(table_rows_meta[idx], "bbox", None):
+                _, ry0, _, ry1 = table_rows_meta[idx].bbox
+                words_in_row = [
+                    w[4]
+                    for w in page_words
+                    if ((w[1] + w[3]) * 0.5) >= (ry0 - 2.0)
+                    and ((w[1] + w[3]) * 0.5) <= (ry1 + 2.0)
+                    and w[2] >= (tx0 - 5.0)
+                    and w[0] <= (tx1 + 5.0)
+                ]
+                row_texts.append(" ".join(words_in_row))
+            else:
+                row_texts.append("")
+        rows = repair_split_numeric_cells(raw_rows, row_texts=row_texts)
         markdown = table_markdown(rows)
         if not markdown:
             continue

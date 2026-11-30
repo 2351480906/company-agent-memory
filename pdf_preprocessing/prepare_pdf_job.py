@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -32,11 +33,12 @@ def main() -> int:
     dml_flag = " -UseDirectML" if is_scanned else ""
     source_ref = f"../original/{pdf.name}" if pdf.parent.name.lower() == "original" else pdf.name
     try:
-        output_ref = output.relative_to(base_dir).as_posix()
+        output_ref = Path(os.path.relpath(output, base_dir)).as_posix()
     except ValueError:
-        output_ref = f"parsed_chunked/{output.name}"
+        # Cross-drive custom --output-dir on Windows: preserve caller's explicit argument rather than fabricating a wrong path
+        output_ref = str(args.output_dir) if args.output_dir else f"parsed_chunked/{output.name}"
     try:
-        pdf_arg = pdf.relative_to(base_dir).as_posix()
+        pdf_arg = Path(os.path.relpath(pdf, base_dir)).as_posix()
     except ValueError:
         pdf_arg = source_ref
     command = (

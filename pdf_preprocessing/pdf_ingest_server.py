@@ -97,13 +97,13 @@ def _authorize_request(request: Request) -> None:
         return
 
     # Even if launched directly via `uvicorn pdf_ingest_server:app --host 0.0.0.0`,
-    # enforce loopback-only access whenever no strong Bearer token is configured.
-    client_host = (request.client.host if request.client else "").strip().lower()
+    # fail-closed unless BOTH client IP and Host header are explicitly present and loopback.
+    client_host = (request.client.host if (request.client and request.client.host) else "").strip().lower()
     header_host = _extract_host_without_port(request.headers.get("host", ""))
-    if client_host and client_host not in LOOPBACK_CLIENT_HOSTS:
+    if not client_host or client_host not in LOOPBACK_CLIENT_HOSTS:
         raise HTTPException(status_code=403, detail="未配置访问令牌时仅允许本机回环地址访问。")
-    if header_host and header_host not in LOOPBACK_HEADER_HOSTS:
-        raise HTTPException(status_code=403, detail="未配置访问令牌时拒绝非本机 Host 请求。")
+    if not header_host or header_host not in LOOPBACK_HEADER_HOSTS:
+        raise HTTPException(status_code=403, detail="未配置访问令牌时拒绝缺少或非本机 Host 的请求。")
 
 
 class _UploadTooLargeError(Exception):
@@ -161,20 +161,25 @@ class UploadGuardMiddleware:
                     return
 
             received_bytes = 0
+            too_large = False
             response_started = False
 
             async def guarded_receive():
-                nonlocal received_bytes
+                nonlocal received_bytes, too_large
                 message = await receive()
                 if message.get("type") == "http.request":
                     body = message.get("body", b"")
                     received_bytes += len(body)
                     if received_bytes > limit:
+                        too_large = True
                         raise _UploadTooLargeError()
                 return message
 
             async def tracking_send(message):
                 nonlocal response_started
+                if too_large:
+                    # Suppress any 400/500 synthesized by Starlette's multipart parser after our abort
+                    return
                 if message.get("type") == "http.response.start":
                     response_started = True
                 await send(message)
@@ -184,12 +189,13 @@ class UploadGuardMiddleware:
             try:
                 await self.app(scope, guarded_receive, tracking_send)
             except _UploadTooLargeError:
-                if not response_started:
-                    resp = JSONResponse(
-                        status_code=413,
-                        content={"detail": "PDF 上传请求体超过 100 MB 上限。"},
-                    )
-                    await resp(scope, receive, send)
+                pass
+            if too_large and not response_started:
+                resp = JSONResponse(
+                    status_code=413,
+                    content={"detail": "PDF 上传请求体超过 100 MB 上限。"},
+                )
+                await resp(scope, receive, send)
         finally:
             _UPLOAD_SEMAPHORE.release()
 
