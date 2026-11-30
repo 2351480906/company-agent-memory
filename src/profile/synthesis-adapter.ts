@@ -6,6 +6,11 @@
  */
 import type { MemoryHit } from '../domain/memory.js';
 import {
+  demoteBodyMarkdownHeadings,
+  sanitizeHeadingText,
+  sanitizeSingleLineMarkdown,
+} from './profile-renderer.js';
+import {
   rawSynthesisResultSchema,
   type RawSynthesisResult,
 } from './synthesis-raw-schema.js';
@@ -53,7 +58,7 @@ function renderSynthesisMarkdown(params: {
 
   lines.push(`# 企业综合观察（${params.companyId}）`);
   lines.push('');
-  lines.push(`- 观察时间覆盖：${structured.as_of_info}`);
+  lines.push(`- 观察时间覆盖：${sanitizeSingleLineMarkdown(structured.as_of_info)}`);
   lines.push(`- 检索截止时间（as_of）：${params.asOf ?? '当前最新状态'}`);
   lines.push(
     '- 声明：本内容为基于前五类正式记忆按需生成的派生综合观察，非独立权威事实来源，未写入正式记忆库且不修改任何状态。',
@@ -82,7 +87,7 @@ function renderSynthesisMarkdown(params: {
   lines.push('');
   lines.push('## 一、整体态势与核心判断');
   lines.push('');
-  lines.push(structured.overall_stance);
+  lines.push(demoteBodyMarkdownHeadings(structured.overall_stance));
 
   lines.push('');
   lines.push('## 二、跨维度关联线索');
@@ -90,7 +95,9 @@ function renderSynthesisMarkdown(params: {
   if (structured.cross_dimension_clues.length === 0) {
     lines.push('暂无显著跨维度关联线索。');
   } else {
-    for (const clue of structured.cross_dimension_clues) lines.push(`- ${clue}`);
+    for (const clue of structured.cross_dimension_clues) {
+      lines.push(`- ${sanitizeSingleLineMarkdown(clue)}`);
+    }
   }
 
   lines.push('');
@@ -100,7 +107,9 @@ function renderSynthesisMarkdown(params: {
   if (structured.highlights_and_risks.highlights.length === 0) {
     lines.push('- 暂无明确亮点记载。');
   } else {
-    for (const item of structured.highlights_and_risks.highlights) lines.push(`- ${item}`);
+    for (const item of structured.highlights_and_risks.highlights) {
+      lines.push(`- ${sanitizeSingleLineMarkdown(item)}`);
+    }
   }
 
   lines.push('');
@@ -108,7 +117,9 @@ function renderSynthesisMarkdown(params: {
   if (structured.highlights_and_risks.risks_and_concerns.length === 0) {
     lines.push('- 暂无明确未决风险或争议记载。');
   } else {
-    for (const item of structured.highlights_and_risks.risks_and_concerns) lines.push(`- ${item}`);
+    for (const item of structured.highlights_and_risks.risks_and_concerns) {
+      lines.push(`- ${sanitizeSingleLineMarkdown(item)}`);
+    }
   }
 
   lines.push('');
@@ -117,7 +128,9 @@ function renderSynthesisMarkdown(params: {
   if (mergedGaps.length === 0) {
     lines.push('- 暂无显著信息缺口。');
   } else {
-    for (const gap of mergedGaps) lines.push(`- ${gap}`);
+    for (const gap of mergedGaps) {
+      lines.push(`- ${sanitizeSingleLineMarkdown(gap)}`);
+    }
   }
 
   lines.push('');
@@ -126,7 +139,9 @@ function renderSynthesisMarkdown(params: {
   if (structured.follow_up_focus.length === 0) {
     lines.push('- 暂无额外跟进建议。');
   } else {
-    for (const focus of structured.follow_up_focus) lines.push(`- ${focus}`);
+    for (const focus of structured.follow_up_focus) {
+      lines.push(`- ${sanitizeSingleLineMarkdown(focus)}`);
+    }
   }
 
   lines.push('');
@@ -139,8 +154,9 @@ function renderSynthesisMarkdown(params: {
       const flags: string[] = [`verification=${m.verification_status}`];
       if (m.tracking_status) flags.push(`tracking=${m.tracking_status}`);
       if (m.risk_status) flags.push(`risk=${m.risk_status}`);
+      const safeTitle = sanitizeHeadingText(m.title);
       lines.push(
-        `- ${m.memory_id}@v${m.version} [${m.memory_category}/${m.topic_key}] ${m.title}（${flags.join('，')}）`,
+        `- ${m.memory_id}@v${m.version} [${m.memory_category}/${m.topic_key}] ${safeTitle}（${flags.join('，')}）`,
       );
     } else {
       lines.push(`- ${ref.memory_id}@v${ref.version}`);

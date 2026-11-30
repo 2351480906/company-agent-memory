@@ -127,7 +127,7 @@ function topicSortIndex(category: MemoryCategory, topicKey: string): number {
   return idx === -1 ? list.length : idx;
 }
 
-function sanitizeHeadingText(text: string): string {
+export function sanitizeHeadingText(text: string): string {
   return text
     .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
     .replace(/\s+/g, ' ')
@@ -135,26 +135,101 @@ function sanitizeHeadingText(text: string): string {
     .trim();
 }
 
+export function sanitizeSingleLineMarkdown(text: string): string {
+  return text
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isNonParagraphBlockLine(line: string): boolean {
+  return (
+    line.trim() === '' ||
+    /^\s{0,3}#{1,6}(?:\s|$)/.test(line) ||
+    /^\s{0,3}>/.test(line) ||
+    /^\s{0,3}(?:[-*+]|\d+[.)])\s/.test(line) ||
+    /^\s{0,3}(?:`{3,}|~{3,})/.test(line) ||
+    /^\s{0,3}(?:[-*_]\s*){3,}$/.test(line)
+  );
+}
+
 /**
- * 将记忆正文中的 Markdown 标题（#..######）统一下移三级（上限 h6），防止破坏总览的五类一级/二级章节结构。
+ * 将记忆正文中的 Markdown 标题（ATX `#..######` 与 Setext `===`/`---`）统一下移三级（上限 h6），
+ * 并按围栏字符与长度精确追踪代码块，防止破坏外层章节结构。
  */
-function demoteBodyMarkdownHeadings(body: string): string {
-  let inCodeFence = false;
-  return body
-    .trim()
-    .split(/\r?\n/)
-    .map((line) => {
-      if (/^\s*(`{3,}|~{3,})/.test(line)) {
-        inCodeFence = !inCodeFence;
-        return line;
+export function demoteBodyMarkdownHeadings(body: string): string {
+  const lines = body.trim().split(/\r?\n/);
+  const output: string[] = [];
+  const inFenceFlags: boolean[] = [];
+  let fence: { char: '`' | '~'; length: number } | null = null;
+
+  for (const line of lines) {
+    if (fence !== null) {
+      const closeMatch = /^\s{0,3}(`{3,}|~{3,})\s*$/.exec(line);
+      if (
+        closeMatch &&
+        closeMatch[1]![0] === fence.char &&
+        closeMatch[1]!.length >= fence.length
+      ) {
+        fence = null;
       }
-      if (inCodeFence) return line;
-      const heading = /^(\s*)(#{1,6})(\s+.*)$/.exec(line);
-      if (!heading) return line;
-      const level = Math.min(6, heading[2]!.length + 3);
-      return `${heading[1]}${'#'.repeat(level)}${heading[3]}`;
-    })
-    .join('\n');
+      output.push(line);
+      inFenceFlags.push(true);
+      continue;
+    }
+
+    const openMatch = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (openMatch) {
+      const marker = openMatch[1]!;
+      const rest = openMatch[2] ?? '';
+      const char = marker[0] as '`' | '~';
+      if (char === '~' || !rest.includes('`')) {
+        fence = { char, length: marker.length };
+        output.push(line);
+        inFenceFlags.push(true);
+        continue;
+      }
+    }
+
+    const setextMatch = /^\s{0,3}(=+|-+)\s*$/.exec(line);
+    if (setextMatch && output.length > 0) {
+      const lastIdx = output.length - 1;
+      if (!inFenceFlags[lastIdx] && !isNonParagraphBlockLine(output[lastIdx]!)) {
+        let startIdx = lastIdx;
+        while (
+          startIdx > 0 &&
+          !inFenceFlags[startIdx - 1] &&
+          !isNonParagraphBlockLine(output[startIdx - 1]!)
+        ) {
+          startIdx -= 1;
+        }
+        const headingText = output
+          .slice(startIdx)
+          .map((l) => l.trim())
+          .join(' ');
+        const baseLevel = setextMatch[1]![0] === '=' ? 1 : 2;
+        const demotedLevel = Math.min(6, baseLevel + 3);
+        output.splice(startIdx);
+        inFenceFlags.splice(startIdx);
+        output.push(`${'#'.repeat(demotedLevel)} ${headingText}`);
+        inFenceFlags.push(false);
+        continue;
+      }
+    }
+
+    const atxMatch = /^(\s{0,3})(#{1,6})(\s+.*|\s*)$/.exec(line);
+    if (atxMatch) {
+      const level = Math.min(6, atxMatch[2]!.length + 3);
+      output.push(`${atxMatch[1]}${'#'.repeat(level)}${atxMatch[3]}`);
+      inFenceFlags.push(false);
+      continue;
+    }
+
+    output.push(line);
+    inFenceFlags.push(false);
+  }
+
+  return output.join('\n');
 }
 
 export function renderCompanyProfile(params: {

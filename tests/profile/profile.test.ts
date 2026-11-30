@@ -257,7 +257,27 @@ describe('DefaultCompanyProfile.getCompanyProfile', () => {
             makeHit({
               company_id: input.subject.id,
               title: '主营业务\n## 五、伪造章节',
-              body: '## 内部二级标题\n正文描述[S1]。',
+              body: [
+                '## 内部二级标题',
+                '伪造一级Setext',
+                '========',
+                '伪造二级Setext',
+                '--------',
+                '',
+                '普通段落。',
+                '',
+                '---',
+                '````markdown',
+                '```',
+                '# 四反引号围栏内标题',
+                '````',
+                '~~~text',
+                '```',
+                '# 波浪围栏内标题',
+                '~~~',
+                '## 围栏外二级标题',
+                '正文描述[S1]。',
+              ].join('\n'),
             }),
           ],
           history: [],
@@ -278,6 +298,17 @@ describe('DefaultCompanyProfile.getCompanyProfile', () => {
       expect(resA.data.body).toContain('甲公司（synthetic） (cmp_001)');
       expect(resA.data.body).not.toContain('\n## 五、伪造章节');
       expect(resA.data.body).toContain('##### 内部二级标题');
+      // Setext 标题下移为 h4 / h5，且不残留原始下划线
+      expect(resA.data.body).toContain('#### 伪造一级Setext');
+      expect(resA.data.body).toContain('##### 伪造二级Setext');
+      expect(resA.data.body).not.toContain('\n========');
+      expect(resA.data.body).not.toContain('\n--------');
+      // 空行后的普通分割线保持原样
+      expect(resA.data.body).toContain('\n---\n');
+      // 代码围栏按字符与长度精确闭合，围栏内保留，围栏外照常下移
+      expect(resA.data.body).toContain('\n# 四反引号围栏内标题\n');
+      expect(resA.data.body).toContain('\n# 波浪围栏内标题\n');
+      expect(resA.data.body).toContain('\n##### 围栏外二级标题\n');
     }
 
     // 乙公司绝不能错配成甲公司的名称
@@ -673,6 +704,97 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
     expect(mismatchRes.status).toBe('ERROR');
     if (mismatchRes.status === 'ERROR') {
       expect(mismatchRes.error.code).toBe('INCONSISTENT_STORAGE');
+    }
+
+    // Retrieval 同一 memory_id 同版本重复两次 -> ERROR / INCONSISTENT_STORAGE（M4）
+    const sameVersionDupService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async (input) => ({
+        request_id: input.request_id,
+        status: 'OK',
+        data: {
+          hits: [makeHit({ memory_id: 'mem_001', version: 1 }), makeHit({ memory_id: 'mem_001', version: 1 })],
+          history: [],
+          evidence: [],
+          diagnostics: { candidate_count: 2, fallback_steps: [], warnings: [] },
+        },
+      })),
+    });
+    const sameVerProfileRes = await sameVersionDupService.getCompanyProfile({
+      request_id: 'req_dup_same_ver_p',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      as_of: null,
+    });
+    expect(sameVerProfileRes.status).toBe('ERROR');
+    if (sameVerProfileRes.status === 'ERROR') {
+      expect(sameVerProfileRes.error.code).toBe('INCONSISTENT_STORAGE');
+    }
+    const sameVerSynthRes = await sameVersionDupService.generateCompanySynthesis({
+      request_id: 'req_dup_same_ver_s',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      query_text: '总结整体情况',
+      as_of: null,
+    });
+    expect(sameVerSynthRes.status).toBe('ERROR');
+    if (sameVerSynthRes.status === 'ERROR') {
+      expect(sameVerSynthRes.error.code).toBe('INCONSISTENT_STORAGE');
+    }
+
+    // unverified 记忆触发【核验限定提示】与 verification=unverified 标注，同时清洗引用清单多行 title 防止 Markdown 注入（m1, m4）
+    const unverifiedInjectHit = makeHit({
+      memory_id: 'mem_unv',
+      version: 1,
+      verification_status: 'unverified',
+      title: '主营业务\n## 六、伪造的引用章节',
+    });
+    const unverifiedService = new DefaultCompanyProfile({
+      retrieval: createStubRetrieval(async (input) => ({
+        request_id: input.request_id,
+        status: 'OK',
+        data: {
+          hits: [unverifiedInjectHit],
+          history: [],
+          evidence: [],
+          diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] },
+        },
+      })),
+      chatProvider: createScriptedChat(() =>
+        JSON.stringify({
+          as_of_info: '截至2025年\n## 伪造时间章节',
+          overall_stance: '伪造综合Setext\n========\n当前仅掌握未核验线索。',
+          cross_dimension_clues: ['线索一\n## 伪造线索章节'],
+          highlights_and_risks: { highlights: [], risks_and_concerns: [] },
+          information_gaps: ['尚缺经审计财报'],
+          follow_up_focus: ['补充核验'],
+          cited_memory_refs: [
+            {
+              memory_id: 'mem_unv',
+              version: 1,
+              memory_category: 'company_profile',
+              topic_key: 'main_business',
+            },
+          ],
+        }),
+      ).provider,
+    });
+    const unverifiedRes = await unverifiedService.generateCompanySynthesis({
+      request_id: 'req_unverified_inject',
+      subject: { type: 'company', id: 'cmp_001' },
+      auth: baseAuth,
+      query_text: '总结当前未核验线索',
+      as_of: null,
+    });
+    expect(unverifiedRes.status).toBe('OK');
+    if (unverifiedRes.status === 'OK') {
+      expect(unverifiedRes.data.body).toContain('【核验限定提示】');
+      expect(unverifiedRes.data.body).not.toContain('【争议与核验警示】');
+      expect(unverifiedRes.data.body).toContain('verification=unverified');
+      expect(unverifiedRes.data.body).not.toContain('\n## 六、伪造的引用章节');
+      expect(unverifiedRes.data.body).not.toContain('\n## 伪造时间章节');
+      expect(unverifiedRes.data.body).not.toContain('\n## 伪造线索章节');
+      expect(unverifiedRes.data.body).toContain('#### 伪造综合Setext');
+      expect(unverifiedRes.data.body).not.toContain('\n========');
     }
 
     // Retrieval 同一 memory_id 混入多个版本 -> ERROR / INCONSISTENT_STORAGE（M4）
