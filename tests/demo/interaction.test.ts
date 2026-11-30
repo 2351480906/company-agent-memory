@@ -118,7 +118,7 @@ describe('demo component interactions (synthetic data, no backend)', () => {
     expect(screen.getByText(/项目已进入试生产阶段/)).toBeTruthy();
     expect(screen.getByRole('status').textContent).toContain('无需重复解析');
   });
-  it('polls a 202 background job through processing to completed and displays Markdown', async () => {
+  it('polls a 202 background job through processing to completed and fetches decoupled Markdown via /api/pdf/markdown', async () => {
     const user = userEvent.setup();
     PDF_POLL_CONFIG.initialMs = 10;
     PDF_POLL_CONFIG.intervalMs = 10;
@@ -136,9 +136,13 @@ describe('demo component interactions (synthetic data, no backend)', () => {
           pages: 3,
           tier: 'flash',
           ocr_mode: 'txt',
-          markdown: '# 新文档标题\n\n后台解析正文内容。',
+          markdown_bytes: 42,
           message: '已完成自动解析并保存至数据集。',
         },
+      }))
+      .mockResolvedValueOnce(jsonResponse(200, {
+        markdown_rel_path: 'data/Uploaded_Documents/newdoc_abc123/parsed_chunked/newdoc_flash/combined.md',
+        markdown: '# 新文档标题\n\n后台解析正文内容。',
       }));
     vi.stubGlobal('fetch', fetchMock);
     render(createElement(App));
@@ -147,13 +151,50 @@ describe('demo component interactions (synthetic data, no backend)', () => {
     await user.upload(input, new File(['%PDF-1.4 novel'], 'newdoc.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText(/已自动解析并保存/)).toBeTruthy();
     expect(screen.getByText(/后台解析正文内容/)).toBeTruthy();
-    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(fetchMock.mock.calls[3]?.[0]).toContain('/api/pdf/markdown?path=');
   });
-  it('handles HTTP 400, 413, and non-JSON 502 proxy errors gracefully', async () => {
+  it('attaches optional company_id to FormData only when a company is selected', async () => {
+    const user = userEvent.setup();
+    const sentCompanyIds: Array<FormDataEntryValue | null> = [];
+    const fetchMock = vi.fn((_url: string, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      sentCompanyIds.push(form.get('company_id'));
+      return Promise.resolve(jsonResponse(200, {
+        status: 'reused',
+        cache_hit: true,
+        company_id: form.get('company_id') || 'unassigned',
+        source_pdf_name: 'doc.pdf',
+        pages: 1,
+        tier: 'flash',
+        ocr_mode: 'txt',
+        markdown: '# OK',
+      }));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    render(createElement(App));
+    await user.click(screen.getByRole('button', { name: '来源档案' }));
+    const input = screen.getByLabelText('上传 PDF 或本地文本') as HTMLInputElement;
+
+    // Default: unassigned (Uploaded_Documents) -> company_id omitted
+    await user.upload(input, new File(['%PDF-1.4 default'], 'a.pdf', { type: 'application/pdf' }));
+    await waitFor(() => expect(sentCompanyIds.length).toBe(1));
+    expect(sentCompanyIds[0]).toBeNull();
+
+    // Select C003 -> company_id='C003' appended
+    await user.selectOptions(screen.getByLabelText('PDF 归属企业'), 'C003');
+    await user.upload(input, new File(['%PDF-1.4 c003'], 'b.pdf', { type: 'application/pdf' }));
+    await waitFor(() => expect(sentCompanyIds.length).toBe(2));
+    expect(sentCompanyIds[1]).toBe('C003');
+  });
+  it('handles HTTP 400, JSON/HTML 413, JSON/HTML 429, and non-JSON 502 proxy errors gracefully', async () => {
     const user = userEvent.setup();
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse(400, { detail: '缺少 %PDF- 文件头。' }))
       .mockResolvedValueOnce(jsonResponse(413, {}))
+      .mockResolvedValueOnce(htmlResponse(413, '<html><body>413 Request Entity Too Large</body></html>'))
+      .mockResolvedValueOnce(jsonResponse(429, { detail: '后台解析队列已满（上限 10）。' }))
+      .mockResolvedValueOnce(htmlResponse(429, '<html><body>429 Too Many Requests</body></html>'))
       .mockResolvedValueOnce(htmlResponse(502, '<html><body>502 Bad Gateway</body></html>'));
     vi.stubGlobal('fetch', fetchMock);
     render(createElement(App));
@@ -163,18 +204,30 @@ describe('demo component interactions (synthetic data, no backend)', () => {
     await user.upload(input, new File(['bad'], 'bad.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText(/缺少 %PDF- 文件头/)).toBeTruthy();
 
-    await user.upload(input, new File(['%PDF-1.4'], 'huge.pdf', { type: 'application/pdf' }));
+    await user.upload(input, new File(['%PDF-1.4'], 'huge1.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText(/HTTP 413/)).toBeTruthy();
+
+    await user.upload(input, new File(['%PDF-1.4'], 'huge2.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/HTTP 413/)).toBeTruthy();
+
+    await user.upload(input, new File(['%PDF-1.4'], 'busy1.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/后台解析队列已满/)).toBeTruthy();
+
+    await user.upload(input, new File(['%PDF-1.4'], 'busy2.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/HTTP 429/)).toBeTruthy();
 
     await user.upload(input, new File(['%PDF-1.4'], 'proxy.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText(/HTTP 502/)).toBeTruthy();
   });
-  it('stops polling on failed job, unknown status, or poll timeout', async () => {
+  it('stops polling on missing job_id, expired 404, failed job, unknown status, or poll timeout', async () => {
     const user = userEvent.setup();
     PDF_POLL_CONFIG.initialMs = 5;
     PDF_POLL_CONFIG.intervalMs = 5;
     PDF_POLL_CONFIG.maxWaitMs = 30;
     const fetchMock = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(202, { status: 'processing' })) // missing job_id
+      .mockResolvedValueOnce(jsonResponse(202, { status: 'processing', job_id: 'job_404' }))
+      .mockResolvedValueOnce(jsonResponse(404, {}))
       .mockResolvedValueOnce(jsonResponse(202, { status: 'processing', job_id: 'job_fail' }))
       .mockResolvedValueOnce(jsonResponse(200, { status: 'failed', message: 'MinerU 解析异常' }))
       .mockResolvedValueOnce(jsonResponse(202, { status: 'processing', job_id: 'job_unknown' }))
@@ -186,6 +239,12 @@ describe('demo component interactions (synthetic data, no backend)', () => {
     await user.click(screen.getByRole('button', { name: '来源档案' }));
     const input = screen.getByLabelText('上传 PDF 或本地文本') as HTMLInputElement;
 
+    await user.upload(input, new File(['%PDF-1.4 m'], 'm.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/任务编号缺失/)).toBeTruthy();
+
+    await user.upload(input, new File(['%PDF-1.4 e'], 'e.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/HTTP 404/)).toBeTruthy();
+
     await user.upload(input, new File(['%PDF-1.4 a'], 'a.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText(/MinerU 解析异常/)).toBeTruthy();
 
@@ -194,6 +253,61 @@ describe('demo component interactions (synthetic data, no backend)', () => {
 
     await user.upload(input, new File(['%PDF-1.4 c'], 'c.pdf', { type: 'application/pdf' }));
     expect(await screen.findByText(/轮询超时/)).toBeTruthy();
+  });
+  it('aborts hung POST upload and hung GET poll request on per-request timeout and applies polling backoff', async () => {
+    const user = userEvent.setup();
+    PDF_POLL_CONFIG.uploadTimeoutMs = 25;
+    PDF_POLL_CONFIG.pollRequestTimeoutMs = 25;
+    PDF_POLL_CONFIG.initialMs = 10;
+    PDF_POLL_CONFIG.intervalMs = 20;
+    PDF_POLL_CONFIG.maxIntervalMs = 50;
+
+    // Helper: fetch that rejects with AbortError when its AbortSignal fires (simulating a hung server)
+    const hungFetch = (_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+      });
+
+    // 1) Hung POST /api/pdf/upload hits uploadTimeoutMs
+    const fetchMock1 = vi.fn(hungFetch);
+    vi.stubGlobal('fetch', fetchMock1);
+    render(createElement(App));
+    await user.click(screen.getByRole('button', { name: '来源档案' }));
+    const input = screen.getByLabelText('上传 PDF 或本地文本') as HTMLInputElement;
+    await user.upload(input, new File(['%PDF-1.4 hung'], 'hung.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/上传 PDF 请求超时/)).toBeTruthy();
+
+    // 2) Hung GET /api/pdf/jobs/{id} hits pollRequestTimeoutMs
+    const fetchMock2 = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(202, { status: 'processing', job_id: 'job_hung' }))
+      .mockImplementationOnce(hungFetch);
+    vi.stubGlobal('fetch', fetchMock2);
+    await user.upload(input, new File(['%PDF-1.4 hung2'], 'hung2.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/单次请求超时/)).toBeTruthy();
+
+    // 3) Polling backoff intervals strictly increase
+    PDF_POLL_CONFIG.uploadTimeoutMs = 5000;
+    PDF_POLL_CONFIG.pollRequestTimeoutMs = 5000;
+    const pollDelays: number[] = [];
+    const origSetTimeout = window.setTimeout.bind(window);
+    vi.spyOn(window, 'setTimeout').mockImplementation(((cb: TimerHandler, delay?: number) => {
+      if (typeof delay === 'number' && delay >= 10 && delay <= 50) {
+        pollDelays.push(delay);
+        return origSetTimeout(cb, 2);
+      }
+      return origSetTimeout(cb, delay);
+    }) as typeof window.setTimeout);
+
+    const fetchMock3 = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(202, { status: 'processing', job_id: 'job_backoff' }))
+      .mockResolvedValueOnce(jsonResponse(200, { status: 'queued' }))
+      .mockResolvedValueOnce(jsonResponse(200, { status: 'processing' }))
+      .mockResolvedValueOnce(jsonResponse(200, { status: 'processing' }))
+      .mockResolvedValueOnce(jsonResponse(200, { status: 'failed', message: 'stopped' }));
+    vi.stubGlobal('fetch', fetchMock3);
+    await user.upload(input, new File(['%PDF-1.4 bo'], 'bo.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/stopped/)).toBeTruthy();
+    expect(pollDelays).toEqual([10, 20, 25, 31]);
   });
   it('disables input during upload and aborts in-flight fetch on unmount', async () => {
     const user = userEvent.setup();
