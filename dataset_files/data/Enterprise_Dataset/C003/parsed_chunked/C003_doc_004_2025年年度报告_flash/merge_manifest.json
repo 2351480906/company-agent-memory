@@ -1,0 +1,42 @@
+{
+  "source_pdf": "legacy_downloads\\c003\\C003_doc_004_2025年年度报告.pdf",
+  "tier": "flash",
+  "ocr_mode": "txt",
+  "total_pages": 184,
+  "chunks": [
+    {
+      "pages": "1-50",
+      "folder": "chunks\\C003_doc_004_2025年年度报告__pages_1to50__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "51-100",
+      "folder": "chunks\\C003_doc_004_2025年年度报告__pages_51to100__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "101-150",
+      "folder": "chunks\\C003_doc_004_2025年年度报告__pages_101to150__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "151-184",
+      "folder": "chunks\\C003_doc_004_2025年年度报告__pages_151to184__flash_txt",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": [
+    [
+      50,
+      51
+    ],
+    [
+      100,
+      101
+    ],
+    [
+      150,
+      151
+    ]
+  ]
+}

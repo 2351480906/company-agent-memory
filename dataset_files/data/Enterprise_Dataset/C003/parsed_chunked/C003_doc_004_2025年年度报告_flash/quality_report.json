@@ -1,0 +1,41 @@
+{
+  "source_pdf": "legacy_downloads\\c003\\C003_doc_004_2025年年度报告.pdf",
+  "total_pages": 184,
+  "findings": [
+    {
+      "physical_page": 10,
+      "missing_numbers": [
+        "15.04%"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 28,
+      "missing_numbers": [
+        "2.36",
+        "7.65",
+        "2.40",
+        "2.08",
+        "5.43"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 131,
+      "missing_numbers": [
+        "263,600.00",
+        "467,994.00"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 181,
+      "missing_numbers": [
+        "850,000,000.00",
+        "120,000,000.00",
+        "1,870,000,000.00"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

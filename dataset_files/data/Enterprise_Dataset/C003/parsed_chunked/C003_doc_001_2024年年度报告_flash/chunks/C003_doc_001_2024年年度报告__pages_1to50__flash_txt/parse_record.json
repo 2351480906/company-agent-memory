@@ -1,0 +1,25 @@
+{
+  "source_pdf": "legacy_downloads\\c003\\C003_doc_001_2024年年度报告.pdf",
+  "source_sha256": "480bbed7f1cef3533db38dd3df25d2d1bf1f91f15947cbea5f78292a2aff5120",
+  "tier": "flash",
+  "pages": "1-50",
+  "ocr_mode": "txt",
+  "model_source": "modelscope",
+  "started_at_utc": "2026-11-29T00:51:01.223405+00:00",
+  "completed_at_utc": "2026-11-29T00:51:24.980794+00:00",
+  "command": [
+    ".venv_mineru\\Scripts\\mineru-kit.exe",
+    "parse",
+    "legacy_downloads\\c003\\C003_doc_001_2024年年度报告.pdf",
+    "-o",
+    "data\\Enterprise_Dataset\\C003\\parsed_chunked\\C003_doc_001_2024年年度报告_flash\\chunks\\mineru_rewav84d\\raw",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-50",
+    "--ocr-mode",
+    "txt"
+  ]
+}

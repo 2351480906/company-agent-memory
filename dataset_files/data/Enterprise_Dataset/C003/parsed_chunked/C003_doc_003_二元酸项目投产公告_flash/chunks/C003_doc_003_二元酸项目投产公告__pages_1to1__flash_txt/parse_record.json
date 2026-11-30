@@ -1,0 +1,25 @@
+{
+  "source_pdf": "legacy_downloads\\c003\\C003_doc_003_二元酸项目投产公告.pdf",
+  "source_sha256": "fd67bb61776c4afa191a30ce24e73522fb1d139cd613d9ee8ef9e75aab37904b",
+  "tier": "flash",
+  "pages": "1-1",
+  "ocr_mode": "txt",
+  "model_source": "modelscope",
+  "started_at_utc": "2026-11-29T00:53:51.553136+00:00",
+  "completed_at_utc": "2026-11-29T00:53:57.676472+00:00",
+  "command": [
+    ".venv_mineru\\Scripts\\mineru-kit.exe",
+    "parse",
+    "legacy_downloads\\c003\\C003_doc_003_二元酸项目投产公告.pdf",
+    "-o",
+    "data\\Enterprise_Dataset\\C003\\parsed_chunked\\C003_doc_003_二元酸项目投产公告_flash\\chunks\\mineru_amw2utq4\\raw",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-1",
+    "--ocr-mode",
+    "txt"
+  ]
+}
