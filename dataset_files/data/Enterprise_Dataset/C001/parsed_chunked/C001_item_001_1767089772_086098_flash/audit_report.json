@@ -1,0 +1,30 @@
+{
+  "source_pdf": "../../original/C001_item_001_1767089772_086098.pdf",
+  "result_dir": "C001_item_001_1767089772_086098_flash",
+  "audited_markdown": "combined_repaired.md",
+  "status": "pass_with_content_fallbacks",
+  "structural_errors": [],
+  "chunks": 10,
+  "covered_pages": 465,
+  "broken_image_links": [],
+  "confirmed_content_issue_pages": [
+    81,
+    235,
+    291,
+    292,
+    296,
+    300,
+    304,
+    310,
+    313,
+    326,
+    331,
+    333
+  ],
+  "visually_confirmed_false_positive_pages": [
+    445
+  ],
+  "boundary_issue_pages": [
+    300
+  ]
+}

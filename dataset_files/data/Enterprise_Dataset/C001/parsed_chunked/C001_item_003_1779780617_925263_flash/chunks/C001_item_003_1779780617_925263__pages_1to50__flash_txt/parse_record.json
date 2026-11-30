@@ -1,0 +1,25 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C001_xuyang\\original\\C001_item_003_1779780617_925263.pdf",
+  "source_sha256": "fa9fedf515404b6b06c53bfa1788b86a8bf77b872c087aa00265b62d9c24803c",
+  "tier": "flash",
+  "pages": "1-50",
+  "ocr_mode": "txt",
+  "model_source": "modelscope",
+  "started_at_utc": "2026-11-28T02:19:49.702412+00:00",
+  "completed_at_utc": "2026-11-28T02:20:15.849634+00:00",
+  "command": [
+    ".venv_mineru\\Scripts\\mineru-kit.exe",
+    "parse",
+    "data\\Enterprise_Dataset\\C001_xuyang\\original\\C001_item_003_1779780617_925263.pdf",
+    "-o",
+    "data\\Enterprise_Dataset\\C001_xuyang\\parsed_chunked\\C001_item_003_1779780617_925263_flash\\chunks\\mineru_wg9kjxpl\\raw",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-50",
+    "--ocr-mode",
+    "txt"
+  ]
+}

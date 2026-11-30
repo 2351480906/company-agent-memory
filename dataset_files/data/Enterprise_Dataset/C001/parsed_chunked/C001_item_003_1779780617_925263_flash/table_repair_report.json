@@ -1,0 +1,132 @@
+{
+  "source_pdf": "../../original/C001_item_003_1779780617_925263.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 220,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 270,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 25,
+          "columns": 10,
+          "bbox": [
+            84.81,
+            238.39,
+            510.59,
+            752.57
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 299,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 313,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 15,
+          "bbox": [
+            11.08,
+            72.72,
+            830.84,
+            175.57
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 15,
+          "bbox": [
+            55.78,
+            372.04,
+            786.14,
+            509.62
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 314,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 20,
+          "columns": 15,
+          "bbox": [
+            55.8,
+            72.72,
+            786.12,
+            516.77
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 315,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 14,
+          "columns": 15,
+          "bbox": [
+            55.8,
+            72.72,
+            786.12,
+            368.85
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 404,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 444,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 460,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 495,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

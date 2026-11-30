@@ -1,0 +1,124 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C001_xuyang\\original\\C001_item_003_1779780617_925263.pdf",
+  "total_pages": 539,
+  "findings": [
+    {
+      "physical_page": 220,
+      "missing_numbers": [
+        "5.66％"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 270,
+      "missing_numbers": [
+        "11.97%"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 299,
+      "missing_numbers": [
+        "651.12",
+        "511.28",
+        "652.29",
+        "774.52"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 313,
+      "missing_numbers": [
+        "24,064.5",
+        "24,064.5",
+        "21,658.7",
+        "21,658.7",
+        "26,585.3",
+        "26,037.4",
+        "14,163.0",
+        "12,419.5",
+        "12,395.2",
+        "11,978.0",
+        "12,760.5",
+        "10,819.2"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 314,
+      "missing_numbers": [
+        "42,678.2",
+        "39,180.1",
+        "40,684.4",
+        "40,422.9",
+        "38,407.7",
+        "34,214.6",
+        "47,894.4",
+        "44,051.5",
+        "46,036.1",
+        "45,603.0",
+        "43,287.8",
+        "38,435.2",
+        "13,422.5",
+        "11,267.7",
+        "12,510.5",
+        "11,128.4",
+        "36,643.4",
+        "31,844.6",
+        "18,914.0",
+        "16,643.3",
+        "14,788.8",
+        "12,741.1",
+        "11,513.6",
+        "48,157.1",
+        "41,125.5",
+        "23,878.1",
+        "22,002.7",
+        "19,810.4",
+        "16,684.7"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 315,
+      "missing_numbers": [
+        "99,807.7",
+        "87,697.2",
+        "77,148.5",
+        "69,986.8",
+        "65,202.0",
+        "56,303.9"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 404,
+      "missing_numbers": [
+        "415.00"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 444,
+      "missing_numbers": [
+        "99.00%"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 460,
+      "missing_numbers": [
+        "3,000",
+        "3,000"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 495,
+      "missing_numbers": [
+        "0.18%"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

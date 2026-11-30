@@ -1,0 +1,28 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C001_xuyang\\original\\C001_item_005_1784273413_746796.pdf",
+  "total_pages": 150,
+  "findings": [
+    {
+      "physical_page": 5,
+      "missing_numbers": [
+        "5.66％"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 123,
+      "missing_numbers": [
+        "20,000"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 131,
+      "missing_numbers": [
+        "4.26%",
+        "0.18%"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

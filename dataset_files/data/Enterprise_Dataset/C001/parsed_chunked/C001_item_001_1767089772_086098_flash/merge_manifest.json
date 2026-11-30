@@ -1,0 +1,96 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C001_xuyang\\original\\C001_item_001_1767089772_086098.pdf",
+  "tier": "flash",
+  "ocr_mode": "txt",
+  "total_pages": 465,
+  "chunks": [
+    {
+      "pages": "1-50",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_1to50__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "51-100",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_51to100__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "101-150",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_101to150__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "151-200",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_151to200__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "201-250",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_201to250__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "251-300",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_251to300__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "301-350",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_301to350__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "351-400",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_351to400__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "401-450",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_401to450__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "451-465",
+      "folder": "chunks\\C001_item_001_1767089772_086098__pages_451to465__flash_txt",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": [
+    [
+      50,
+      51
+    ],
+    [
+      100,
+      101
+    ],
+    [
+      150,
+      151
+    ],
+    [
+      200,
+      201
+    ],
+    [
+      250,
+      251
+    ],
+    [
+      300,
+      301
+    ],
+    [
+      350,
+      351
+    ],
+    [
+      400,
+      401
+    ],
+    [
+      450,
+      451
+    ]
+  ]
+}

@@ -1,0 +1,154 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C001_xuyang\\original\\C001_item_001_1767089772_086098.pdf",
+  "total_pages": 465,
+  "findings": [
+    {
+      "physical_page": 81,
+      "missing_numbers": [
+        "1,395,025.19"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 235,
+      "missing_numbers": [
+        "14.73"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 291,
+      "missing_numbers": [
+        "14,565.28",
+        "14,565.28",
+        "99.21"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 292,
+      "missing_numbers": [
+        "100.00",
+        "0.04",
+        "5.00",
+        "12,968.75",
+        "5.04",
+        "5.04",
+        "12,963.70",
+        "12,867.89",
+        "12,867.89",
+        "99.22",
+        "100.85",
+        "0.78",
+        "95.81"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 296,
+      "missing_numbers": [
+        "100.00",
+        "100.00",
+        "22,049.36",
+        "99.22",
+        "1,726.99",
+        "7.83",
+        "20,322.38",
+        "20,553.25",
+        "20,553.25",
+        "1,494.54",
+        "1,494.54",
+        "7.27",
+        "7.27",
+        "19,058.70",
+        "19,058.70"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 300,
+      "missing_numbers": [
+        "478.72",
+        "1.84",
+        "23.94",
+        "418.72",
+        "1.88",
+        "20.94",
+        "355.26",
+        "1.73",
+        "17.76"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 304,
+      "missing_numbers": [
+        "1,067.29",
+        "1,067.29",
+        "25,618.51",
+        "336.57",
+        "25,281.94"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 310,
+      "missing_numbers": [
+        "3,281.10",
+        "1,394.81",
+        "4,675.91"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 313,
+      "missing_numbers": [
+        "1,110.67",
+        "141.58",
+        "3,060.76",
+        "4,029.85"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 326,
+      "missing_numbers": [
+        "162.99"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 331,
+      "missing_numbers": [
+        "100.00",
+        "100.00",
+        "2,803.34",
+        "2,803.34",
+        "254.56",
+        "254.56",
+        "9.08",
+        "9.08",
+        "2,548.78",
+        "2,548.78"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 333,
+      "missing_numbers": [
+        "5.03",
+        "4.37",
+        "0.25"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 445,
+      "missing_numbers": [
+        "032.11",
+        "032.11"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}
