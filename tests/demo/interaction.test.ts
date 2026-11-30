@@ -326,4 +326,81 @@ describe('demo component interactions (synthetic data, no backend)', () => {
     unmount();
     expect(capturedSignal?.aborted).toBe(true);
   });
+  it('enforces timeout and unmount abort even when response headers arrive but body res.json() stalls on /api/pdf/markdown', async () => {
+    const user = userEvent.setup();
+    PDF_POLL_CONFIG.initialMs = 5;
+    PDF_POLL_CONFIG.intervalMs = 5;
+    PDF_POLL_CONFIG.markdownTimeoutMs = 25;
+
+    let mdSignal: AbortSignal | undefined;
+    const stalledBodyResponse = () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ 'content-type': 'application/json' }),
+      json: () => new Promise<unknown>(() => undefined), // headers arrived, body stalls forever
+    });
+
+    // 1) Stalled body on GET /api/pdf/markdown triggers markdownTimeoutMs and aborts request signal
+    const fetchMock1 = vi.fn((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/pdf/upload')) {
+        return Promise.resolve(jsonResponse(202, { status: 'processing', job_id: 'job_md_stall' }));
+      }
+      if (url.startsWith('/api/pdf/jobs/')) {
+        return Promise.resolve(jsonResponse(200, {
+          status: 'completed',
+          result: {
+            company_id: 'C001',
+            source_pdf_name: 'a.pdf',
+            markdown_rel_path: 'data/Enterprise_Dataset/C001/parsed_chunked/a/combined.md',
+            pages: 1,
+            tier: 'flash',
+            ocr_mode: 'txt',
+          },
+        }));
+      }
+      mdSignal = init?.signal ?? undefined;
+      return Promise.resolve(stalledBodyResponse());
+    });
+    vi.stubGlobal('fetch', fetchMock1);
+    const { unmount } = render(createElement(App));
+    await user.click(screen.getByRole('button', { name: '来源档案' }));
+    const input = screen.getByLabelText('上传 PDF 或本地文本') as HTMLInputElement;
+    await user.upload(input, new File(['%PDF-1.4 mds'], 'mds.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/单次请求超时/)).toBeTruthy();
+    expect(mdSignal?.aborted).toBe(true);
+    unmount();
+
+    // 2) Unmounting while GET /api/pdf/markdown body is stalled aborts its signal immediately
+    PDF_POLL_CONFIG.markdownTimeoutMs = 30_000;
+    let unmountMdSignal: AbortSignal | undefined;
+    const fetchMock2 = vi.fn((url: string, init?: RequestInit) => {
+      if (url.startsWith('/api/pdf/upload')) {
+        return Promise.resolve(jsonResponse(202, { status: 'processing', job_id: 'job_md_unmount' }));
+      }
+      if (url.startsWith('/api/pdf/jobs/')) {
+        return Promise.resolve(jsonResponse(200, {
+          status: 'completed',
+          result: {
+            company_id: 'C001',
+            source_pdf_name: 'b.pdf',
+            markdown_rel_path: 'data/Enterprise_Dataset/C001/parsed_chunked/b/combined.md',
+            pages: 1,
+            tier: 'flash',
+            ocr_mode: 'txt',
+          },
+        }));
+      }
+      unmountMdSignal = init?.signal ?? undefined;
+      return Promise.resolve(stalledBodyResponse());
+    });
+    vi.stubGlobal('fetch', fetchMock2);
+    const view2 = render(createElement(App));
+    await user.click(screen.getByRole('button', { name: '来源档案' }));
+    const input2 = screen.getByLabelText('上传 PDF 或本地文本') as HTMLInputElement;
+    await user.upload(input2, new File(['%PDF-1.4 mdu'], 'mdu.pdf', { type: 'application/pdf' }));
+    await waitFor(() => expect(unmountMdSignal).toBeDefined());
+    expect(unmountMdSignal?.aborted).toBe(false);
+    view2.unmount();
+    expect(unmountMdSignal?.aborted).toBe(true);
+  });
 });

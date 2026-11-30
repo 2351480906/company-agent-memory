@@ -33,31 +33,51 @@ class RequestTimeoutError extends Error {
   }
 }
 
-async function fetchWithTimeout(
+async function fetchJsonWithTimeout(
   url: string,
   init: RequestInit,
   timeoutMs: number,
   parentSignal: AbortSignal,
-): Promise<Response> {
+): Promise<{ res: Response; data: Record<string, unknown> | null }> {
   if (parentSignal.aborted) {
     throw new DOMException('Aborted', 'AbortError');
   }
   const reqController = new AbortController();
   let timedOut = false;
-  const onParentAbort = () => reqController.abort();
+  let settled = false;
+  let rejectOnAbort: ((err: unknown) => void) | null = null;
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    rejectOnAbort = reject;
+  });
+  const onParentAbort = () => {
+    reqController.abort();
+    if (!settled) {
+      rejectOnAbort?.(new DOMException('Aborted', 'AbortError'));
+    }
+  };
   parentSignal.addEventListener('abort', onParentAbort, { once: true });
   const timerId = window.setTimeout(() => {
     timedOut = true;
     reqController.abort();
+    if (!settled && !parentSignal.aborted) {
+      rejectOnAbort?.(new RequestTimeoutError());
+    }
   }, Math.max(1, timeoutMs));
   try {
-    return await fetch(url, { ...init, signal: reqController.signal });
+    const res = await Promise.race([
+      fetch(url, { ...init, signal: reqController.signal }),
+      abortPromise,
+    ]);
+    // Keep timeout timer AND parent AbortController active throughout response body download & JSON parsing
+    const data = await Promise.race([parseJsonSafe(res), abortPromise]);
+    return { res, data };
   } catch (err) {
     if (timedOut && !parentSignal.aborted) {
       throw new RequestTimeoutError();
     }
     throw err;
   } finally {
+    settled = true;
     window.clearTimeout(timerId);
     parentSignal.removeEventListener('abort', onParentAbort);
   }
@@ -198,7 +218,7 @@ function App() {
       if (uploadCompanyId) {
         form.append('company_id', uploadCompanyId);
       }
-      const res = await fetchWithTimeout(
+      const { res, data } = await fetchJsonWithTimeout(
         '/api/pdf/upload',
         { method: 'POST', body: form },
         PDF_POLL_CONFIG.uploadTimeoutMs,
@@ -206,7 +226,6 @@ function App() {
       );
       if (reqId !== requestIdRef.current) return;
 
-      const data = await parseJsonSafe(res);
       if (!res.ok) {
         const detail = typeof data?.detail === 'string' ? data.detail : undefined;
         setNotice(formatHttpError(res.status, detail));
@@ -252,7 +271,7 @@ function App() {
         }
         const reqTimeout = Math.max(1, Math.min(PDF_POLL_CONFIG.pollRequestTimeoutMs, remainingMs));
         try {
-          const jr = await fetchWithTimeout(
+          const { res: jr, data: job } = await fetchJsonWithTimeout(
             `/api/pdf/jobs/${encodeURIComponent(jobId)}`,
             { method: 'GET' },
             reqTimeout,
@@ -260,7 +279,6 @@ function App() {
           );
           if (reqId !== requestIdRef.current) return;
 
-          const job = await parseJsonSafe(jr);
           if (!jr.ok) {
             const detail = typeof job?.detail === 'string' ? job.detail : undefined;
             setNotice(formatHttpError(jr.status, detail));
@@ -279,14 +297,13 @@ function App() {
             const savedPath = typeof r.markdown_rel_path === 'string' ? r.markdown_rel_path : undefined;
             let mdText = typeof r.markdown === 'string' ? r.markdown : '';
             if (!mdText && savedPath) {
-              const mdRes = await fetchWithTimeout(
+              const { res: mdRes, data: mdData } = await fetchJsonWithTimeout(
                 `/api/pdf/markdown?path=${encodeURIComponent(savedPath)}`,
                 { method: 'GET' },
                 PDF_POLL_CONFIG.markdownTimeoutMs,
                 controller.signal,
               );
               if (reqId !== requestIdRef.current) return;
-              const mdData = await parseJsonSafe(mdRes);
               if (!mdRes.ok || !mdData || typeof mdData.markdown !== 'string') {
                 const detail = typeof mdData?.detail === 'string' ? mdData.detail : undefined;
                 setNotice(formatHttpError(mdRes.status, detail));
