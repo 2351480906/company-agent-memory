@@ -1,0 +1,31 @@
+{
+  "source_pdf": "../../original/C002_item_003.pdf",
+  "result_dir": "C002_item_003_flash",
+  "audited_markdown": "combined_repaired.md",
+  "status": "pass_with_content_fallbacks",
+  "structural_errors": [],
+  "chunks": 4,
+  "covered_pages": 194,
+  "broken_image_links": [],
+  "confirmed_content_issue_pages": [
+    27,
+    28,
+    90,
+    91,
+    95,
+    96,
+    97,
+    98,
+    101,
+    138,
+    144,
+    145,
+    146,
+    149,
+    170
+  ],
+  "visually_confirmed_false_positive_pages": [],
+  "boundary_issue_pages": [
+    101
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "source_pdf": "../../original/C002_item_005.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 9,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

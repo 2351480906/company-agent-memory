@@ -1,0 +1,20 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C002\\original\\C002_item_006.pdf",
+  "total_pages": 7,
+  "findings": [
+    {
+      "physical_page": 6,
+      "missing_numbers": [
+        "8,570,686.57",
+        "-8,570,686.57",
+        "19,002,861.67",
+        "70,953,977.30",
+        "51,951,115.63",
+        "177,773,385.02",
+        "4,767,354.54",
+        "-173,006,030.48"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

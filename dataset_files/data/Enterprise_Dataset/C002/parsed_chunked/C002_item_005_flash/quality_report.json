@@ -1,0 +1,13 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C002\\original\\C002_item_005.pdf",
+  "total_pages": 26,
+  "findings": [
+    {
+      "physical_page": 9,
+      "missing_numbers": [
+        "23.74%"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

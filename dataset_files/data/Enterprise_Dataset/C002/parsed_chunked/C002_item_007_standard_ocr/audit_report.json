@@ -1,0 +1,22 @@
+{
+  "source_pdf": "../../original/C002_item_007.pdf",
+  "result_dir": "C002_item_007_standard_ocr",
+  "audited_markdown": "combined_ocr_cleaned.md",
+  "status": "pass_with_content_fallbacks",
+  "structural_errors": [],
+  "chunks": 1,
+  "covered_pages": 8,
+  "broken_image_links": [],
+  "confirmed_content_issue_pages": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8
+  ],
+  "visually_confirmed_false_positive_pages": [],
+  "boundary_issue_pages": []
+}

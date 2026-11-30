@@ -1,0 +1,46 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C002\\original\\C002_item_007.pdf",
+  "total_pages": 8,
+  "findings": [
+    {
+      "physical_page": 1,
+      "missing_numbers": [],
+      "pdf_text_layer_empty": true
+    },
+    {
+      "physical_page": 2,
+      "missing_numbers": [],
+      "pdf_text_layer_empty": true
+    },
+    {
+      "physical_page": 3,
+      "missing_numbers": [],
+      "pdf_text_layer_empty": true
+    },
+    {
+      "physical_page": 4,
+      "missing_numbers": [],
+      "pdf_text_layer_empty": true
+    },
+    {
+      "physical_page": 5,
+      "missing_numbers": [],
+      "pdf_text_layer_empty": true
+    },
+    {
+      "physical_page": 6,
+      "missing_numbers": [],
+      "pdf_text_layer_empty": true
+    },
+    {
+      "physical_page": 7,
+      "missing_numbers": [],
+      "pdf_text_layer_empty": true
+    },
+    {
+      "physical_page": 8,
+      "missing_numbers": [],
+      "pdf_text_layer_empty": true
+    }
+  ]
+}

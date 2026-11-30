@@ -1,0 +1,42 @@
+{
+  "output": "data\\Enterprise_Dataset\\C002\\parsed_chunked\\C002_item_007_standard_ocr\\combined_ocr_cleaned.md",
+  "changed_blocks": [
+    {
+      "physical_page": 3,
+      "block_index": 5,
+      "characters_before": 9734,
+      "characters_after": 134,
+      "runs": [
+        {
+          "unit_characters": 30,
+          "repetitions_removed": 320
+        }
+      ]
+    },
+    {
+      "physical_page": 8,
+      "block_index": 1,
+      "characters_before": 220,
+      "characters_after": 136,
+      "runs": [
+        {
+          "unit_characters": 12,
+          "repetitions_removed": 7
+        }
+      ]
+    },
+    {
+      "physical_page": 8,
+      "block_index": 4,
+      "characters_before": 1002,
+      "characters_after": 126,
+      "runs": [
+        {
+          "unit_characters": 12,
+          "repetitions_removed": 73
+        }
+      ]
+    }
+  ],
+  "status": "pass"
+}

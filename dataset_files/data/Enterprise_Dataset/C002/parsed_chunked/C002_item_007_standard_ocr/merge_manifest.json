@@ -1,0 +1,14 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C002\\original\\C002_item_007.pdf",
+  "tier": "standard",
+  "ocr_mode": "ocr",
+  "total_pages": 8,
+  "chunks": [
+    {
+      "pages": "1-8",
+      "folder": "chunks\\C002_item_007__pages_1to8__standard_ocr",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": []
+}

@@ -1,0 +1,25 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C002\\original\\C002_item_008.pdf",
+  "source_sha256": "dd12d8036a621fb1cb21994a33dd903ec994bd07419835b9dc529478ed4c9fff",
+  "tier": "flash",
+  "pages": "1-5",
+  "ocr_mode": "txt",
+  "model_source": "modelscope",
+  "started_at_utc": "2026-11-28T18:37:21.665069+00:00",
+  "completed_at_utc": "2026-11-28T18:37:30.420309+00:00",
+  "command": [
+    ".venv_mineru\\Scripts\\mineru-kit.exe",
+    "parse",
+    "data\\Enterprise_Dataset\\C002\\original\\C002_item_008.pdf",
+    "-o",
+    "data\\Enterprise_Dataset\\C002\\parsed_chunked\\C002_item_008_flash\\chunks\\mineru_6dm1j23d\\raw",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-5",
+    "--ocr-mode",
+    "txt"
+  ]
+}

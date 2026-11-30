@@ -1,0 +1,14 @@
+{
+  "source_pdf": "data\\Enterprise_Dataset\\C002\\original\\C002_item_010.pdf",
+  "tier": "flash",
+  "ocr_mode": "txt",
+  "total_pages": 2,
+  "chunks": [
+    {
+      "pages": "1-2",
+      "folder": "chunks\\C002_item_010__pages_1to2__flash_txt",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": []
+}

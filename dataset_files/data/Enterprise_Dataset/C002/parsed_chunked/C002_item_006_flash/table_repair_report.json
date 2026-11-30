@@ -1,0 +1,27 @@
+{
+  "source_pdf": "../../original/C002_item_006.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 6,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "hlines_vtext",
+          "rows": 8,
+          "columns": 5,
+          "bbox": [
+            94.8,
+            136.14,
+            507.96,
+            452.62
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}
