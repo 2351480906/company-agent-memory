@@ -3,7 +3,7 @@
  * - company_profile / financial_characteristics：同 (company_id, memory_category, topic_key, subject_key)
  *   确定性归并，同步合并 source_refs、单遍重排正文 [Sn] 编号（不改写前导零标记）、保留全部印证 [Sn] 并升序合并 report_periods。
  * - major_event / tracking_issue / review_record：仅在核心身份（subject_key、标题、时间锚点、状态建议）一致
- *   且正文归一化相等或包含时才去重，绝不因共享来源而误合并不同独立事件、跟踪事项或工作记录。
+ *   且正文仅有空白格式差异时才去重，绝不因共享来源或简单包含关系而误合并独立事项。
  */
 import { candidateMemorySchema, type CandidateMemory } from '../domain/memory.js';
 import { businessTimeBounds, type SourceRef } from '../domain/primitives.js';
@@ -29,47 +29,15 @@ export function rewriteSourceMarkers(body: string, indexMap: ReadonlyMap<number,
   });
 }
 
-function extractValidMarkerIndices(body: string): number[] {
-  const seen = new Set<number>();
-  const ordered: number[] = [];
-  for (const match of body.matchAll(/\[S(\d+)\]/g)) {
-    const digits = match[1]!;
-    const idx = Number(digits);
-    if (Number.isSafeInteger(idx) && idx >= 1 && String(idx) === digits && !seen.has(idx)) {
-      seen.add(idx);
-      ordered.push(idx);
-    }
-  }
-  return ordered;
-}
-
-function appendMissingSourceMarkers(retainedBody: string, discardedBody: string): string {
-  const existing = new Set(extractValidMarkerIndices(retainedBody));
-  const missing = extractValidMarkerIndices(discardedBody).filter((idx) => !existing.has(idx));
-  if (missing.length === 0) return retainedBody;
-
-  const suffix = missing.map((idx) => `[S${idx}]`).join('');
-  const trimmed = retainedBody.trimEnd();
-  // 若末尾是中英文句末标点，将补充引用插在标点之前保持排版自然
-  const trailingPunct = /([。！？.!?]+)$/.exec(trimmed);
-  if (trailingPunct) {
-    return `${trimmed.slice(0, trimmed.length - trailingPunct[1]!.length)}${suffix}${trailingPunct[1]!}`;
-  }
-  return `${trimmed}${suffix}`;
-}
-
 function normalizeTextForCompare(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/\[s\d+\]/gi, '')
-    .replace(/[\s\p{P}\p{S}]+/gu, '');
+  return text.trim().replace(/\s+/gu, ' ');
 }
 
 function isBodyDuplicateOrSubsumed(aBody: string, bBody: string): boolean {
   const normA = normalizeTextForCompare(aBody);
   const normB = normalizeTextForCompare(bBody);
   if (!normA || !normB) return false;
-  return normA === normB || normA.includes(normB) || normB.includes(normA);
+  return normA === normB;
 }
 
 function mergeSourceRefsAndRewriteBody(
@@ -101,19 +69,12 @@ function mergeSourceRefsAndRewriteBody(
 }
 
 function mergeBodies(baseBody: string, incomingBody: string): string {
-  const normBase = normalizeTextForCompare(baseBody);
-  const normIncoming = normalizeTextForCompare(incomingBody);
-  if (!normIncoming || normBase === normIncoming || normBase.includes(normIncoming)) {
-    return appendMissingSourceMarkers(baseBody, incomingBody);
-  }
-  if (normIncoming.includes(normBase)) {
-    return appendMissingSourceMarkers(incomingBody, baseBody);
-  }
+  if (normalizeTextForCompare(baseBody) === normalizeTextForCompare(incomingBody)) return baseBody;
   return `${baseBody.trimEnd()}\n\n${incomingBody.trimStart()}`;
 }
 
 /**
- * 有效期并集语义：
+ * 有效期并集语义；存在无证据覆盖的时间缺口时不输出单一连续区间：
  * - effective_to 为空表示“至今持续有效（上界 +∞）”，只有双方均有限时才取较晚者；
  * - effective_from 为空表示“下界未限定（-∞）”，只有双方均有限时才取较早者。
  */
@@ -123,6 +84,10 @@ function mergeEffectiveBounds(
   bFrom: string | null | undefined,
   bTo: string | null | undefined,
 ): { effective_from?: string; effective_to?: string } {
+  if (
+    (aTo && bFrom && businessTimeBounds(aTo).end < businessTimeBounds(bFrom).start) ||
+    (bTo && aFrom && businessTimeBounds(bTo).end < businessTimeBounds(aFrom).start)
+  ) return {};
   const mergedFrom =
     aFrom && bFrom
       ? businessTimeBounds(aFrom).start <= businessTimeBounds(bFrom).start
@@ -239,6 +204,10 @@ function isExactIndependentDuplicate(a: CandidateMemory, b: CandidateMemory): bo
     return false;
   }
 
+  if (a.source_refs.length !== b.source_refs.length || a.source_refs.some((ref, index) => sourceRefKey(ref) !== sourceRefKey(b.source_refs[index]!))) {
+    return false;
+  }
+
   if (normalizeTextForCompare(a.title) !== normalizeTextForCompare(b.title)) {
     return false;
   }
@@ -262,7 +231,7 @@ function isExactIndependentDuplicate(a: CandidateMemory, b: CandidateMemory): bo
     }
   }
 
-  // 绝不因共享同一 Chunk 就合并正文不同的独立事件/事项；必须正文高度一致（相等或包含）
+  // 共享同一 Chunk 或正文包含关系不能证明两个独立事项相同。
   return isBodyDuplicateOrSubsumed(a.body, b.body);
 }
 

@@ -156,16 +156,14 @@ function extractBestEffortAllowedRefs(
   return [...fallbackRefs];
 }
 
-function hasOnlyNonIndependentContextSources(
+function hasUnsupportedContextSource(
   refs: readonly SourceRef[],
   contextTrustByRefKey?: ReadonlyMap<string, ContextMessageTrustMeta>,
 ): boolean {
-  if (!contextTrustByRefKey || contextTrustByRefKey.size === 0) return false;
-  return refs.every((ref) => {
+  return refs.some((ref) => {
     if (ref.type !== 'context_message') return false;
-    const trust = contextTrustByRefKey.get(sourceRefKey(ref));
-    if (!trust || trust.has_backing_sources) return false;
-    return trust.role === 'assistant' || trust.source_type === 'synthetic_conversation';
+    const trust = contextTrustByRefKey?.get(sourceRefKey(ref));
+    return !trust || trust.role !== 'user' || (trust.source_type !== 'real_conversation' && trust.source_type !== 'research_record');
   });
 }
 
@@ -196,7 +194,7 @@ function adaptSingleCandidate(params: {
     }
   }
 
-  if (hasOnlyNonIndependentContextSources(mappedRefs, contextTrustByRefKey)) {
+  if (hasUnsupportedContextSource(mappedRefs, contextTrustByRefKey)) {
     throw new ExtractionValidationError(
       'evidence',
       'Candidate relies solely on unbacked assistant reply or synthetic conversation without primary evidence',

@@ -428,6 +428,18 @@ export function adaptRawUpdateDecision(params: {
   const targetMeta = targetHit.metadata;
   const patch = raw.proposed_patch!;
 
+  if (
+    candidate.subject_key && targetMeta.subject_key &&
+    candidate.subject_key !== targetMeta.subject_key &&
+    !(raw.action === 'FLAG_DISPUTE' && candidate.memory_category === 'review_record' && targetMeta.memory_category !== 'review_record')
+  ) {
+    throw new UpdateValidationError(
+      'rule',
+      'Explicit subject_key mismatch between candidate and selected target',
+      'Do not UPDATE or merge a dispute into a different explicit subject. Use ADD with a related memory link or return unresolved.',
+    );
+  }
+
   if (raw.action === 'UPDATE') {
     // 硬红线：禁止跨类别、跨主题、以及 regulatory_issue <-> risk 原地互转
     if (candidate.memory_category !== targetMeta.memory_category) {

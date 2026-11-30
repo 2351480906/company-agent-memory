@@ -6,6 +6,7 @@ import type {SourceStorage} from '../storage/source-store.js';
 import {topicLabels} from '../storage/index-text.js';
 import {RetrievalFilterBuilder,parseRetrievalQueryText,relevanceTextForFilter} from './filter-builder.js';
 import type {SelectionInput} from './metadata-sql.js';
+import { HISTORICAL_METADATA_COMPARISON, HISTORICAL_VECTOR_LIMITATION } from './update-diagnostics.js';
 
 type FailureCode=z.infer<typeof c.errorCodeSchema>;
 type Data=Extract<c.RetrievalResult,{status:'OK'}>['data'];
@@ -187,8 +188,8 @@ export class RetrievalService implements MemoryRetrieval {
    }).sort((a,b)=>b.weight-a.weight||a.snapshot.memory_id.localeCompare(b.snapshot.memory_id));
    const chosen=scored.map(item=>item.snapshot);
    data.hits=scored.map(item=>this.hit(item.snapshot,item.reasons));
-   data.diagnostics.fallback_steps.push('historical_metadata_comparison');
-   data.diagnostics.warnings.push('All verified old Memories retained; weights only order results. Historical vectors unavailable; Retrieval does not decide fact identity');
+   data.diagnostics.fallback_steps.push(HISTORICAL_METADATA_COMPARISON);
+   data.diagnostics.warnings.push(HISTORICAL_VECTOR_LIMITATION);
    const missing=[...targets].filter(id=>!chosen.some(s=>s.memory_id===id));
    if(missing.length)data.diagnostics.warnings.push(`Requested IDs not returned in this company and cutoff: ${missing.join(', ')}`);
    const historyFailure=await this.history(selectionInput,chosen,data);

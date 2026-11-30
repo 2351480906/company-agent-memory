@@ -23,6 +23,7 @@ export interface ContextMessageTrustMeta {
   source_type?: 'real_conversation' | 'synthetic_conversation' | 'research_record';
   /** 该消息本身是否附带了底层原始企业资料引用。 */
   has_backing_sources?: boolean;
+  independent_refs?: readonly SourceRef[];
 }
 
 export interface EvidenceBatchOptions {
@@ -157,8 +158,8 @@ export function buildExtractionUserPrompt(params: {
       if (trust) {
         metaParts.push(`role=${trust.role}`);
         if (trust.source_type) metaParts.push(`source_type=${trust.source_type}`);
-        if (trust.role === 'assistant' && !trust.has_backing_sources) {
-          metaParts.push('仅作辅助上下文，无底层原始资料引用，禁止单独作为事实依据');
+        if (trust.role === 'assistant' || trust.source_type === 'synthetic_conversation') {
+          metaParts.push('仅作辅助上下文，正式事实引用须指向已验证的原始资料');
         }
       }
       const metaDesc = metaParts.join('，');

@@ -32,6 +32,7 @@ import {
   type BatchAdaptResult,
 } from './adapter.js';
 import { deduplicateAndMergeCandidates } from './dedup.js';
+import { contextTrustResultSchema, type ContextTrustResult } from '../storage/source-store.js';
 import {
   buildExtractionUserPrompt,
   loadSystemPromptFromFile,
@@ -46,7 +47,7 @@ export type ContextTrustResolver = (
 ) => Promise<ReadonlyMap<string, ContextMessageTrustMeta>>;
 
 export interface MemoryExtractorOptions {
-  storage: Pick<MemoryStorage, 'resolveSources'>;
+  storage: Pick<MemoryStorage, 'resolveSources'> & { resolveContextTrust?: (input: Parameters<MemoryStorage['resolveSources']>[0]) => Promise<ContextTrustResult> };
   chatProvider: ChatCompletionProvider | null;
   systemPrompt?: string;
   companyName?: string;
@@ -108,8 +109,14 @@ function isBetterPartial(candidate: BatchAdaptResult, current: BatchAdaptResult 
   return candidate.dropped.length < current.dropped.length;
 }
 
+const candidateIdentity = (candidate: CandidateMemory) => JSON.stringify({ ...candidate, candidate_id: undefined });
+function coversValidatedCandidates(current: readonly CandidateMemory[], previous: readonly CandidateMemory[]): boolean {
+  const currentKeys = new Set(current.map(candidateIdentity));
+  return previous.every(candidate => currentKeys.has(candidateIdentity(candidate)));
+}
+
 export class DefaultMemoryExtraction implements MemoryExtraction {
-  private readonly storage: Pick<MemoryStorage, 'resolveSources'>;
+  private readonly storage: MemoryExtractorOptions['storage'];
   private readonly chatProvider: ChatCompletionProvider | null;
   private readonly systemPrompt: string;
   private readonly companyName: string | undefined;
@@ -363,9 +370,69 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
 
     // 可选：通过可信宿主获取 context_message 角色元信息
     let contextTrustByRefKey: ReadonlyMap<string, ContextMessageTrustMeta> | undefined;
-    if (this.resolveContextTrust) {
-      const ctxRefs = evidences.map((e) => e.ref).filter((r) => r.type === 'context_message');
-      if (ctxRefs.length > 0) {
+    const ctxRefs = evidences.map((e) => e.ref).filter((r) => r.type === 'context_message');
+    if (ctxRefs.length > 0) {
+      if (this.storage.resolveContextTrust) {
+        try {
+          const checkedTrust = contextTrustResultSchema.safeParse(await this.storage.resolveContextTrust({ request_id: validInput.request_id, subject: validInput.subject, auth: validInput.auth, source_refs: ctxRefs, as_of: null }));
+          if (!checkedTrust.success || checkedTrust.data.request_id !== requestId) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust resolver returned an invalid envelope', retryable: false } });
+          const trusted = checkedTrust.data;
+          if (trusted.status !== 'OK') {
+            const status = ['FORBIDDEN', 'INVALID_INPUT', 'UNSUPPORTED_SUBJECT'].includes(trusted.status) ? trusted.status : 'ERROR';
+            return extractCandidatesResultSchema.parse({ request_id: requestId, status, error: { code: status === 'ERROR' ? (trusted.status === 'ERROR' ? trusted.error.code : 'SOURCE_UNAVAILABLE') : status, message: trusted.error.message, retryable: false } });
+          }
+          const original = new Map(evidences.map(e => [sourceRefKey(e.ref), e]));
+          const expectedContextKeys = new Set(ctxRefs.map(sourceRefKey));
+          const seenContextKeys = new Set<string>();
+          const trustedMap = new Map<string, ContextMessageTrustMeta>();
+          const backing: SourceRef[] = [];
+          for (const record of trusted.data.records) {
+            const key = sourceRefKey(record.ref);
+            if (!expectedContextKeys.has(key) || seenContextKeys.has(key) || !original.has(key) || record.evidence.company_id !== companyId || JSON.stringify(original.get(key)) !== JSON.stringify(record.evidence)) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust and resolved evidence disagree', retryable: false } });
+            seenContextKeys.add(key);
+            trustedMap.set(key, { role: record.role, source_type: record.source_type, independent_refs: record.independent_refs, has_backing_sources: record.independent_refs.length > 0 });
+            for (const ref of record.independent_refs) if (!original.has(sourceRefKey(ref)) && !backing.some(item => sourceRefKey(item) === sourceRefKey(ref))) backing.push(ref);
+          }
+          if (seenContextKeys.size !== ctxRefs.length) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust mapping incomplete', retryable: false } });
+          contextTrustByRefKey = trustedMap;
+          if (backing.length) {
+            const checkedBacking = resolveSourcesResultSchema.safeParse(await this.storage.resolveSources({ request_id: validInput.request_id, subject: validInput.subject, auth: validInput.auth, source_refs: backing, as_of: null }));
+            if (!checkedBacking.success || checkedBacking.data.request_id !== requestId) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Backing source resolver returned an invalid envelope', retryable: false } });
+            const resolvedBacking = checkedBacking.data;
+            if (resolvedBacking.status === 'FORBIDDEN' || resolvedBacking.status === 'INVALID_INPUT' || resolvedBacking.status === 'UNSUPPORTED_SUBJECT') return extractCandidatesResultSchema.parse({ request_id: requestId, status: resolvedBacking.status, error: resolvedBacking.error });
+            if (resolvedBacking.status !== 'OK') return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: resolvedBacking.status === 'ERROR' ? resolvedBacking.error.code : 'SOURCE_UNAVAILABLE', message: 'Context backing evidence unavailable', retryable: false } });
+            const requestedBacking = new Set(backing.map(sourceRefKey));
+            const returnedBacking = new Set<string>();
+            for (const item of resolvedBacking.data.sources) {
+              if (item.status !== 'FOUND') return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: 'Context backing evidence unavailable', retryable: false } });
+              const key = sourceRefKey(item.evidence.ref);
+              if (!requestedBacking.has(key) || returnedBacking.has(key) || item.evidence.company_id !== companyId) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context backing source identity or company mismatch', retryable: false } });
+              returnedBacking.add(key);
+              evidences.push(item.evidence);
+            }
+            if (returnedBacking.size !== requestedBacking.size) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: 'Context backing source omitted', retryable: false } });
+            const contextBacking = backing.filter(ref => ref.type === 'context_message');
+            if (contextBacking.length) {
+              const checkedBackingTrust = contextTrustResultSchema.safeParse(await this.storage.resolveContextTrust({ request_id: validInput.request_id, subject: validInput.subject, auth: validInput.auth, source_refs: contextBacking, as_of: null }));
+              if (!checkedBackingTrust.success || checkedBackingTrust.data.request_id !== requestId) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context backing trust returned an invalid envelope', retryable: false } });
+              const backingTrust = checkedBackingTrust.data;
+              if (backingTrust.status === 'FORBIDDEN' || backingTrust.status === 'INVALID_INPUT' || backingTrust.status === 'UNSUPPORTED_SUBJECT') return extractCandidatesResultSchema.parse({ request_id: requestId, status: backingTrust.status, error: backingTrust.error });
+              if (backingTrust.status !== 'OK' || backingTrust.data.records.length !== contextBacking.length) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: 'Context backing trust unavailable', retryable: false } });
+              const expectedContextKeys = new Set(contextBacking.map(sourceRefKey));
+              const seenContextKeys = new Set<string>();
+              for (const record of backingTrust.data.records) {
+                const key = sourceRefKey(record.ref);
+                const evidence = evidences.find(item => sourceRefKey(item.ref) === sourceRefKey(record.ref));
+                if (!expectedContextKeys.has(key) || seenContextKeys.has(key) || !evidence || record.evidence.company_id !== companyId || JSON.stringify(evidence) !== JSON.stringify(record.evidence) || record.role !== 'user' || (record.source_type !== 'real_conversation' && record.source_type !== 'research_record')) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context backing is not independent evidence', retryable: false } });
+                seenContextKeys.add(key);
+                trustedMap.set(key, { role: record.role, source_type: record.source_type, independent_refs: record.independent_refs });
+              }
+            }
+          }
+        } catch {
+          return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust or backing source lookup failed', retryable: false } });
+        }
+      } else if (this.resolveContextTrust) {
         try {
           contextTrustByRefKey = await this.resolveContextTrust(ctxRefs);
         } catch (error) {
@@ -391,6 +458,8 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
       const batchRefs = batch.map((e) => e.ref);
       let retryFeedback: string | undefined;
       let bestPartial: BatchAdaptResult | null = null;
+      const validatedKeys = new Set<string>();
+      let coverageConflict = false;
       let batchClean = false;
       let lastFailure: { stage: ExtractionFailure['stage']; reason: string; retryable: boolean } | null =
         null;
@@ -437,13 +506,17 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
             ...(this.idGenerator ? { idGenerator: this.idGenerator } : {}),
           });
 
-          if (adapted.dropped.length === 0) {
+          const currentKeys = new Set(adapted.candidates.map(candidateIdentity));
+          const coversAll = [...validatedKeys].every(key => currentKeys.has(key));
+          for (const key of currentKeys) validatedKeys.add(key);
+          if (!coversAll) coverageConflict = true;
+          if (adapted.dropped.length === 0 && coversAll) {
             collectedCandidates.push(...adapted.candidates);
             batchClean = true;
             break;
           }
 
-          if (isBetterPartial(adapted, bestPartial)) {
+          if (adapted.dropped.length > 0 && (!bestPartial || (coversValidatedCandidates(adapted.candidates, bestPartial.candidates) && isBetterPartial(adapted, bestPartial)))) {
             bestPartial = adapted;
           }
 
@@ -482,7 +555,7 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
               failures.push({
                 source_ref: ref,
                 stage: dropped.stage,
-                reason: dropped.reason,
+                reason: coverageConflict ? `${dropped.reason}; Retry omitted a previously validated candidate` : dropped.reason,
                 retryable: false,
               });
             }

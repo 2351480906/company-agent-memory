@@ -190,6 +190,9 @@ export class DefaultMemoryUpdate implements MemoryUpdate {
 
     // 6. 评估检索覆盖完整性：降级/截断且无候选命中时，禁止进入 ADD，直接返回 UNRESOLVED
     const completeness = assessRetrievalCompleteness(validInput.retrieval);
+    if (completeness.candidateCountContradiction) {
+      return proposeUpdateResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INTERNAL_ERROR', message: 'UNRESOLVED: Full Update comparison candidate count contradicts the unique verified hits; re-retrieval required', retryable: false } });
+    }
     const hitCount =
       validInput.retrieval.status === 'OK' || validInput.retrieval.status === 'NO_MATCH'
         ? (validInput.retrieval.data?.hits.length ?? 0)
