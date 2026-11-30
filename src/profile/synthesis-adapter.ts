@@ -1,0 +1,216 @@
+/**
+ * 第六类企业综合观察校验与 Markdown 渲染适配层。
+ * 职责：严格解析 LLM 原始 JSON、按白名单精确核验 cited_memory_refs 四元组
+ * （memory_id, version, memory_category, topic_key）、确定性渲染可读综合观察正文，
+ * 并转换为符合冻结 1.3.0 companySynthesisResultSchema 的数据结构。
+ */
+import type { MemoryHit } from '../domain/memory.js';
+import {
+  rawSynthesisResultSchema,
+  type RawSynthesisResult,
+} from './synthesis-raw-schema.js';
+
+export interface AdaptedSynthesis {
+  body: string;
+  source_memories: Array<{ memory_id: string; version: number }>;
+  information_gaps: string[];
+  structured: RawSynthesisResult;
+}
+
+export class SynthesisValidationError extends Error {
+  readonly sanitizedFeedback: string;
+
+  constructor(message: string, sanitizedFeedback?: string) {
+    super(message);
+    this.name = 'SynthesisValidationError';
+    this.sanitizedFeedback =
+      sanitizedFeedback ??
+      'Output violated the synthesis JSON schema or cited an unauthorized memory reference.';
+  }
+}
+
+export function stripSynthesisJsonFence(text: string): string {
+  const trimmed = text.trim();
+  const fenced = /^```(?:json)?\s*\n?([\s\S]*?)\n?```$/i.exec(trimmed);
+  return fenced?.[1] !== undefined ? fenced[1].trim() : trimmed;
+}
+
+function summarizeIssueFields(issues: ReadonlyArray<{ path: ReadonlyArray<PropertyKey> }>): string {
+  const fields = [...new Set(issues.map((i) => i.path.map(String).join('.') || '<root>'))];
+  return fields.slice(0, 6).join(', ');
+}
+
+function renderSynthesisMarkdown(params: {
+  companyId: string;
+  asOf: string | null;
+  structured: RawSynthesisResult;
+  hitByKey: ReadonlyMap<string, MemoryHit>;
+  sourceMemories: ReadonlyArray<{ memory_id: string; version: number }>;
+}): string {
+  const { structured, hitByKey, sourceMemories } = params;
+  const lines: string[] = [];
+
+  lines.push(`# 企业综合观察（${params.companyId}）`);
+  lines.push('');
+  lines.push(`- 观察时间覆盖：${structured.as_of_info}`);
+  lines.push(`- 检索截止时间（as_of）：${params.asOf ?? '当前最新状态'}`);
+  lines.push(
+    '- 声明：本内容为基于前五类正式记忆按需生成的派生综合观察，非独立权威事实来源，未写入正式记忆库且不修改任何状态。',
+  );
+
+  lines.push('');
+  lines.push('## 一、整体态势与核心判断');
+  lines.push('');
+  lines.push(structured.overall_stance);
+
+  lines.push('');
+  lines.push('## 二、跨维度关联线索');
+  lines.push('');
+  if (structured.cross_dimension_clues.length === 0) {
+    lines.push('暂无显著跨维度关联线索。');
+  } else {
+    for (const clue of structured.cross_dimension_clues) lines.push(`- ${clue}`);
+  }
+
+  lines.push('');
+  lines.push('## 三、核心亮点与风险争议');
+  lines.push('');
+  lines.push('### 核心亮点');
+  if (structured.highlights_and_risks.highlights.length === 0) {
+    lines.push('- 暂无明确亮点记载。');
+  } else {
+    for (const item of structured.highlights_and_risks.highlights) lines.push(`- ${item}`);
+  }
+
+  lines.push('');
+  lines.push('### 需关注的风险与争议');
+  if (structured.highlights_and_risks.risks_and_concerns.length === 0) {
+    lines.push('- 暂无明确未决风险或争议记载。');
+  } else {
+    for (const item of structured.highlights_and_risks.risks_and_concerns) lines.push(`- ${item}`);
+  }
+
+  lines.push('');
+  lines.push('## 四、信息缺口');
+  lines.push('');
+  if (structured.information_gaps.length === 0) {
+    lines.push('- 暂无显著信息缺口。');
+  } else {
+    for (const gap of structured.information_gaps) lines.push(`- ${gap}`);
+  }
+
+  lines.push('');
+  lines.push('## 五、后续重点跟进方向');
+  lines.push('');
+  if (structured.follow_up_focus.length === 0) {
+    lines.push('- 暂无额外跟进建议。');
+  } else {
+    for (const focus of structured.follow_up_focus) lines.push(`- ${focus}`);
+  }
+
+  lines.push('');
+  lines.push('## 六、引用正式记忆清单');
+  lines.push('');
+  for (const ref of sourceMemories) {
+    const hit = hitByKey.get(`${ref.memory_id}@${ref.version}`);
+    if (hit) {
+      const m = hit.metadata;
+      const flags: string[] = [`verification=${m.verification_status}`];
+      if (m.tracking_status) flags.push(`tracking=${m.tracking_status}`);
+      if (m.risk_status) flags.push(`risk=${m.risk_status}`);
+      lines.push(
+        `- ${m.memory_id}@v${m.version} [${m.memory_category}/${m.topic_key}] ${m.title}（${flags.join('，')}）`,
+      );
+    } else {
+      lines.push(`- ${ref.memory_id}@v${ref.version}`);
+    }
+  }
+
+  return lines.join('\n');
+}
+
+export function parseAndAdaptSynthesis(params: {
+  rawText: string;
+  companyId: string;
+  asOf: string | null;
+  allowedHits: readonly MemoryHit[];
+  extraGaps?: readonly string[];
+}): AdaptedSynthesis {
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(stripSynthesisJsonFence(params.rawText));
+  } catch (error) {
+    throw new SynthesisValidationError(
+      `Model output is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      'Output was not valid JSON. Return a single JSON object containing the exact 7 required synthesis keys.',
+    );
+  }
+
+  const rawCheck = rawSynthesisResultSchema.safeParse(parsedJson);
+  if (!rawCheck.success) {
+    const detail = rawCheck.error.issues
+      .map((i) => `${i.path.join('.') || '<root>'}: ${i.message}`)
+      .join('; ');
+    const fields = summarizeIssueFields(rawCheck.error.issues);
+    throw new SynthesisValidationError(
+      `Synthesis schema violation: ${detail}`,
+      `Output violated the synthesis JSON schema on field(s): ${fields}. Do not emit undefined system fields such as company_id.`,
+    );
+  }
+
+  const hitByKey = new Map<string, MemoryHit>();
+  for (const hit of params.allowedHits) {
+    hitByKey.set(`${hit.metadata.memory_id}@${hit.metadata.version}`, hit);
+  }
+
+  const seenRefs = new Set<string>();
+  const sourceMemories: Array<{ memory_id: string; version: number }> = [];
+  for (const cited of rawCheck.data.cited_memory_refs) {
+    const key = `${cited.memory_id}@${cited.version}`;
+    const matched = hitByKey.get(key);
+    if (!matched) {
+      throw new SynthesisValidationError(
+        `Hallucinated or unauthorized cited_memory_ref: ${key}`,
+        'cited_memory_refs contained a memory_id or version not present in the authorized whitelist. Only cite exact memory_id and version pairs from the whitelist.',
+      );
+    }
+    if (
+      matched.metadata.memory_category !== cited.memory_category ||
+      matched.metadata.topic_key !== cited.topic_key
+    ) {
+      throw new SynthesisValidationError(
+        `Mismatched category/topic for cited_memory_ref: ${key}`,
+        'cited_memory_refs had a mismatched memory_category or topic_key. Copy all four fields exactly from the whitelist.',
+      );
+    }
+    if (!seenRefs.has(key)) {
+      seenRefs.add(key);
+      sourceMemories.push({ memory_id: cited.memory_id, version: cited.version });
+    }
+  }
+
+  const mergedGaps: string[] = [];
+  const seenGaps = new Set<string>();
+  for (const gap of [...rawCheck.data.information_gaps, ...(params.extraGaps ?? [])]) {
+    const trimmed = gap.trim();
+    if (trimmed && !seenGaps.has(trimmed)) {
+      seenGaps.add(trimmed);
+      mergedGaps.push(trimmed);
+    }
+  }
+
+  const body = renderSynthesisMarkdown({
+    companyId: params.companyId,
+    asOf: params.asOf,
+    structured: rawCheck.data,
+    hitByKey,
+    sourceMemories,
+  });
+
+  return {
+    body,
+    source_memories: sourceMemories,
+    information_gaps: mergedGaps,
+    structured: rawCheck.data,
+  };
+}
