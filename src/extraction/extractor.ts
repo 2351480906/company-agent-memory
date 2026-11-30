@@ -32,6 +32,7 @@ import {
   type BatchAdaptResult,
 } from './adapter.js';
 import { deduplicateAndMergeCandidates } from './dedup.js';
+import type { ContextTrustResult } from '../storage/source-store.js';
 import {
   buildExtractionUserPrompt,
   loadSystemPromptFromFile,
@@ -46,7 +47,7 @@ export type ContextTrustResolver = (
 ) => Promise<ReadonlyMap<string, ContextMessageTrustMeta>>;
 
 export interface MemoryExtractorOptions {
-  storage: Pick<MemoryStorage, 'resolveSources'>;
+  storage: Pick<MemoryStorage, 'resolveSources'> & { resolveContextTrust?: (input: Parameters<MemoryStorage['resolveSources']>[0]) => Promise<ContextTrustResult> };
   chatProvider: ChatCompletionProvider | null;
   systemPrompt?: string;
   companyName?: string;
@@ -108,8 +109,14 @@ function isBetterPartial(candidate: BatchAdaptResult, current: BatchAdaptResult 
   return candidate.dropped.length < current.dropped.length;
 }
 
+function coversValidatedCandidates(current: readonly CandidateMemory[], previous: readonly CandidateMemory[]): boolean {
+  const identity = (candidate: CandidateMemory) => JSON.stringify({ ...candidate, candidate_id: undefined });
+  const currentKeys = new Set(current.map(identity));
+  return previous.every(candidate => currentKeys.has(identity(candidate)));
+}
+
 export class DefaultMemoryExtraction implements MemoryExtraction {
-  private readonly storage: Pick<MemoryStorage, 'resolveSources'>;
+  private readonly storage: MemoryExtractorOptions['storage'];
   private readonly chatProvider: ChatCompletionProvider | null;
   private readonly systemPrompt: string;
   private readonly companyName: string | undefined;
@@ -363,9 +370,29 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
 
     // 可选：通过可信宿主获取 context_message 角色元信息
     let contextTrustByRefKey: ReadonlyMap<string, ContextMessageTrustMeta> | undefined;
-    if (this.resolveContextTrust) {
-      const ctxRefs = evidences.map((e) => e.ref).filter((r) => r.type === 'context_message');
-      if (ctxRefs.length > 0) {
+    const ctxRefs = evidences.map((e) => e.ref).filter((r) => r.type === 'context_message');
+    if (ctxRefs.length > 0) {
+      if (this.storage.resolveContextTrust) {
+        const trusted = await this.storage.resolveContextTrust({ request_id: validInput.request_id, subject: validInput.subject, auth: validInput.auth, source_refs: ctxRefs, as_of: null });
+        if (trusted.status !== 'OK') return extractCandidatesResultSchema.parse({ request_id: requestId, status: trusted.status === 'FORBIDDEN' ? 'FORBIDDEN' : 'ERROR', error: { code: trusted.status === 'FORBIDDEN' ? 'FORBIDDEN' : trusted.error.code, message: trusted.error.message, retryable: false } });
+        const original = new Map(evidences.map(e => [sourceRefKey(e.ref), e]));
+        const trustedMap = new Map<string, ContextMessageTrustMeta>();
+        const backing: SourceRef[] = [];
+        for (const record of trusted.data.records) {
+          const key = sourceRefKey(record.ref);
+          if (!original.has(key) || JSON.stringify(original.get(key)) !== JSON.stringify(record.evidence)) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust and resolved evidence disagree', retryable: false } });
+          trustedMap.set(key, { role: record.role, source_type: record.source_type, independent_refs: record.independent_refs, has_backing_sources: record.independent_refs.length > 0 });
+          for (const ref of record.independent_refs) if (ref.type === 'document_chunk' && !original.has(sourceRefKey(ref))) backing.push(ref);
+        }
+        if (trustedMap.size !== ctxRefs.length) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Context trust mapping incomplete', retryable: false } });
+        contextTrustByRefKey = trustedMap;
+        if (backing.length) {
+          const resolvedBacking = await this.storage.resolveSources({ request_id: validInput.request_id, subject: validInput.subject, auth: validInput.auth, source_refs: backing, as_of: null });
+          if (resolvedBacking.status === 'FORBIDDEN') return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: resolvedBacking.error.message, retryable: false } });
+          if (resolvedBacking.status !== 'OK' || resolvedBacking.data.sources.length !== backing.length || resolvedBacking.data.sources.some(item => item.status !== 'FOUND')) return extractCandidatesResultSchema.parse({ request_id: requestId, status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: 'Context backing evidence unavailable', retryable: false } });
+          for (const item of resolvedBacking.data.sources) if (item.status === 'FOUND') evidences.push(item.evidence);
+        }
+      } else if (this.resolveContextTrust) {
         try {
           contextTrustByRefKey = await this.resolveContextTrust(ctxRefs);
         } catch (error) {
@@ -437,13 +464,13 @@ export class DefaultMemoryExtraction implements MemoryExtraction {
             ...(this.idGenerator ? { idGenerator: this.idGenerator } : {}),
           });
 
-          if (adapted.dropped.length === 0) {
+          if (adapted.dropped.length === 0 && (!bestPartial || coversValidatedCandidates(adapted.candidates, bestPartial.candidates))) {
             collectedCandidates.push(...adapted.candidates);
             batchClean = true;
             break;
           }
 
-          if (isBetterPartial(adapted, bestPartial)) {
+          if (adapted.dropped.length > 0 && isBetterPartial(adapted, bestPartial)) {
             bestPartial = adapted;
           }
 

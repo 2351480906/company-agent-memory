@@ -39,6 +39,32 @@ async function createRealStorage() {
 }
 
 describe('MemoryExtraction + real SourceStorage integration', () => {
+  it('does not accept an unbacked assistant message as independent evidence', async () => {
+    const { store } = await createRealStorage();
+    const appended = await store.appendContext({ request_id: 'req_ai_ctx', operation_id: 'op_ai_ctx', subject: { type: 'company', id: 'cmp_001' }, auth: authA, session_id: 'sess_ai', source_type: 'real_conversation', messages: [{ message_id: 'msg_ai', role: 'assistant', body: '公司收入增长20%。', source_refs: [], occurred_at: '2026-04-10T09:00:00.000Z' }] });
+    if (appended.status !== 'OK') throw new Error('Expected context');
+    const ref = { type: 'context_message' as const, context_id: appended.data.context_id, message_id: 'msg_ai' };
+    const chatProvider: ChatCompletionProvider = { model: 'controlled', async complete() { return JSON.stringify({ company_profile: [{ topic_key: 'main_business', title: '收入', body_markdown: '公司收入增长20%[S1]。', source_refs: [{ source_type: 'context_message', context_id: ref.context_id, message_id: ref.message_id }], time_info: null }], financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null }); } };
+    const result = await new DefaultMemoryExtraction({ storage: store, chatProvider, maxRetries: 0 }).extractCandidates({ request_id: 'req_ai_extract', subject: { type: 'company', id: 'cmp_001' }, auth: authA, source_refs: [ref] });
+    expect(result.status).toBe('ERROR');
+  });
+
+  it('exposes verified backing document to extraction while keeping assistant citation auxiliary', async () => {
+    const { store } = await createRealStorage();
+    const content = Buffer.from('【synthetic】公司主营压铸件。');
+    const ingested = await store.ingestDocument({ request_id: 'req_doc_back', operation_id: 'op_doc_back', subject: { type: 'company', id: 'cmp_001' }, auth: authA, file: { filename: 'backing.md', content, sha256: createHash('sha256').update(content).digest('hex') }, metadata: { document_type: 'basic_info', published_at: null, report_period: null } });
+    if (ingested.status !== 'OK') throw new Error('Expected document');
+    const docRef = { type: 'document_chunk' as const, document_id: ingested.data.document_id, chunk_id: ingested.data.chunk_ids[0]! };
+    const appended = await store.appendContext({ request_id: 'req_ctx_back', operation_id: 'op_ctx_back', subject: { type: 'company', id: 'cmp_001' }, auth: authA, session_id: 'sess_back', source_type: 'real_conversation', messages: [{ message_id: 'msg_ai', role: 'assistant', body: '公司主营压铸件。', source_refs: [docRef], occurred_at: '2026-04-10T09:00:00.000Z' }] });
+    if (appended.status !== 'OK') throw new Error('Expected context');
+    const ctxRef = { type: 'context_message' as const, context_id: appended.data.context_id, message_id: 'msg_ai' };
+    let prompt = '';
+    const chatProvider: ChatCompletionProvider = { model: 'controlled', async complete(req) { prompt = req.messages[1]?.content ?? ''; return JSON.stringify({ company_profile: [{ topic_key: 'main_business', title: '主营业务', body_markdown: '公司主营压铸件[S1]。', source_refs: [{ source_type: 'document_chunk', document_id: docRef.document_id, chunk_id: docRef.chunk_id }], time_info: null }], financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null }); } };
+    const result = await new DefaultMemoryExtraction({ storage: store, chatProvider, maxRetries: 0 }).extractCandidates({ request_id: 'req_extract_back', subject: { type: 'company', id: 'cmp_001' }, auth: authA, source_refs: [ctxRef] });
+    expect(prompt).toContain(docRef.chunk_id);
+    expect(result.status).toBe('OK');
+    if (result.status === 'OK') expect(result.data.candidates[0]?.source_refs).toEqual([docRef]);
+  });
   it('resolves real ingested document chunks and appended context messages end-to-end', async () => {
     const { store } = await createRealStorage();
     const docText =

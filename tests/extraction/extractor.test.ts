@@ -376,6 +376,18 @@ describe('Extraction adapter (strict & candidate-level isolation)', () => {
 });
 
 describe('Intra-batch deduplication and [Sn] reindexing', () => {
+  it('retains signs, decimals, units, ranges, negation and distinct events with their own citations', () => {
+    const ref1: SourceRef = { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' };
+    const ref2: SourceRef = { type: 'document_chunk', document_id: 'doc_2', chunk_id: 'chk_2' };
+    const base: CandidateMemory = { candidate_id: 'a', company_id: 'C_TEST_01', memory_category: 'financial_characteristics', memory_type: 'company_fact', topic_key: 'revenue_performance', title: '营收', body: '增长+10%[S1]。', source_refs: [ref1], related_memory_ids: [] };
+    for (const body of ['增长-10%[S1]。', '增长1.5%[S1]。', '增长15%[S1]。', '增长10万元[S1]。', '增长10亿元[S1]。', '增长10%至20%[S1]。', '未增长10%[S1]。']) {
+      const merged = deduplicateAndMergeCandidates([base, { ...base, candidate_id: 'b', body, source_refs: [ref2] }]).candidates[0]!;
+      expect(merged.body).toContain('增长+10%[S1]');
+      expect(merged.body).toContain(body.replace('[S1]', '[S2]'));
+    }
+    const sameChunk = { ...base, memory_category: 'major_event' as const, memory_type: 'event' as const, topic_key: 'regulatory_legal_event' as const, title: '诉讼' };
+    expect(deduplicateAndMergeCandidates([sameChunk, { ...sameChunk, candidate_id: 'b', body: '另一诉讼：增长+10%[S1]。' }]).candidates).toHaveLength(2);
+  });
   it('rewrites [Sn] markers in a single pass without swap collisions and ignores leading-zero [S01] (m3)', () => {
     const map = new Map<number, number>([
       [1, 2],
@@ -516,6 +528,15 @@ describe('Intra-batch deduplication and [Sn] reindexing', () => {
     expect(candidates[0]?.effective_from).toBe('2020');
     expect(candidates[0]?.effective_to).toBeUndefined();
     expect(candidates[0]?.subject_key).toBe('ctrl_main');
+  });
+
+  it('does not assert continuous profile validity across an unsupported time gap', () => {
+    const ref: SourceRef = { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' };
+    const first: CandidateMemory = { candidate_id: 'first', company_id: 'C_TEST_01', memory_category: 'company_profile', memory_type: 'company_fact', topic_key: 'ownership', title: '股权', body: '2020年股东甲[S1]。', source_refs: [ref], effective_from: '2020', effective_to: '2021', related_memory_ids: [] };
+    const second: CandidateMemory = { ...first, candidate_id: 'second', body: '2024年股东乙[S1]。', effective_from: '2024', effective_to: undefined };
+    const merged = deduplicateAndMergeCandidates([first, second]).candidates[0]!;
+    expect(merged.effective_from).toBeUndefined();
+    expect(merged.effective_to).toBeUndefined();
   });
 
   it('merges same-topic financial candidates across chunks and reindexes [Sn]', () => {
@@ -755,6 +776,24 @@ describe('DefaultMemoryExtraction port', () => {
       expect(res.data.candidates[0]?.topic_key).toBe('main_business');
       expect(res.data.failures).toHaveLength(1);
       expect(res.data.failures[0]?.stage).toBe('evidence');
+    }
+  });
+
+  it('does not let a clean but empty retry erase a validated partial candidate', async () => {
+    const empty = { company_profile: null, financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null };
+    const { provider } = createScriptedChat((_req, idx) => JSON.stringify(idx ? empty : {
+      ...empty,
+      company_profile: [
+        { topic_key: 'main_business', title: '主营业务', body_markdown: '公司经营压铸件[S1]。', source_refs: [{ source_type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' }], time_info: null },
+        { topic_key: 'ownership', title: '股权结构', body_markdown: '错误来源[S1]。', source_refs: [{ source_type: 'document_chunk', document_id: 'doc_1', chunk_id: 'missing' }], time_info: null },
+      ],
+    }));
+    const extractor = new DefaultMemoryExtraction({ storage: createStubStorage({ chk_1: { companyId: 'C_TEST_01', text: '公司经营压铸件。' } }), chatProvider: provider, systemPrompt: 'system', maxRetries: 1 });
+    const result = await extractor.extractCandidates({ request_id: 'req_retry_empty', subject: { type: 'company', id: 'C_TEST_01' }, auth: baseAuth, source_refs: [{ type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' }] });
+    expect(result.status).toBe('PARTIAL');
+    if (result.status === 'PARTIAL') {
+      expect(result.data.candidates.map(candidate => candidate.topic_key)).toEqual(['main_business']);
+      expect(result.data.failures).toHaveLength(1);
     }
   });
 
@@ -1353,6 +1392,7 @@ describe('DefaultMemoryExtraction port', () => {
       rawText: unknownStatus,
       companyId: 'C_TEST_01',
       allowedSourceRefs: allowed,
+      contextTrustByRefKey: new Map([['ctx:ctx_1:msg_1', { role: 'user', source_type: 'research_record' }]]),
     });
     expect(adapted.candidates[0]?.status_suggestions?.tracking_status).toBe('unknown');
   });

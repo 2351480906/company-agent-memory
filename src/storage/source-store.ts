@@ -21,6 +21,15 @@ const requestHeader = z.object({ request_id: c.idSchema, subject: c.subjectSchem
 const storedMessage = c.appendContextInputSchema.shape.messages.element.extend({ available_at: c.utcSchema });
 const contextFile = z.object({ context_id: c.idSchema, company_id: c.idSchema, session_id: c.idSchema, source_type: c.appendContextInputSchema.shape.source_type, messages: z.array(storedMessage) }).strict();
 type ContextFile = z.infer<typeof contextFile>;
+const contextTrustInput = c.resolveSourcesInputSchema;
+const contextTrustResult = c.resultSchema(z.object({ records: z.array(z.object({
+  ref: c.sourceRefSchema,
+  evidence: c.sourceEvidenceSchema,
+  role: storedMessage.shape.role,
+  source_type: contextFile.shape.source_type,
+  independent_refs: z.array(c.sourceRefSchema),
+}).strict()) }).strict());
+export type ContextTrustResult = z.infer<typeof contextTrustResult>;
 type FailureStatus = 'ERROR' | 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'NO_MATCH';
 class SourceError extends Error {
   constructor(readonly status: FailureStatus, readonly code: z.infer<typeof c.errorCodeSchema>, message: string) { super(message); }
@@ -418,6 +427,47 @@ export class SourceStorage implements MemoryStorage {
       const found = sources.filter(source => source.status === 'FOUND').length;
       if (!found) throw failure('NO_MATCH', 'NO_MATCH', 'No source available in this scope and time');
       return { request_id: value.request_id, status: found === sources.length ? 'OK' : 'PARTIAL', data: { sources }, ...(found === sources.length ? {} : { error: { code: 'SOURCE_UNAVAILABLE', message: 'Some references unavailable', retryable: false } }) };
+    });
+  }
+
+  /** Internal, authorized Context trust lookup; all recursion stays inside one read gate. */
+  resolveContextTrust(input: c.ResolveSourcesInput): Promise<ContextTrustResult> {
+    return this.invoke(input, contextTrustInput, contextTrustResult, 'read', async value => {
+      const company = value.subject.id;
+      let visitedCount = 0;
+      const walk = async (ref: c.SourceRef, active: Set<string>, depth: number): Promise<c.SourceRef[]> => {
+        if (++visitedCount > 64 || depth > 8) throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context evidence graph exceeds limit');
+        const key = canonical(ref);
+        if (active.has(key)) throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context evidence cycle');
+        const resolved = await this.source(company, ref, value.as_of);
+        if (resolved.status !== 'FOUND') throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context backing source unavailable');
+        if (ref.type === 'document_chunk') return [ref];
+        const row = this.db.prepare('SELECT * FROM contexts WHERE context_id=?').get(ref.context_id);
+        if (!row) throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context missing');
+        const context = await this.checkedContext(row, company, ref.context_id);
+        const message = context.messages.find(item => item.message_id === ref.message_id);
+        if (!message) throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context message missing');
+        if (message.role === 'user' && context.source_type !== 'synthetic_conversation') return [ref];
+        active.add(key);
+        try {
+          const result: c.SourceRef[] = [];
+          for (const item of message.source_refs) result.push(...await walk(item, active, depth + 1));
+          return [...new Map(result.map(item => [canonical(item), item])).values()];
+        } finally { active.delete(key); }
+      };
+      const records = [];
+      for (const ref of value.source_refs) {
+        if (ref.type !== 'context_message') continue;
+        const resolved = await this.source(company, ref, value.as_of);
+        if (resolved.status !== 'FOUND') throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context unavailable');
+        const row = this.db.prepare('SELECT * FROM contexts WHERE context_id=?').get(ref.context_id);
+        if (!row) throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context missing');
+        const context = await this.checkedContext(row, company, ref.context_id);
+        const message = context.messages.find(item => item.message_id === ref.message_id);
+        if (!message) throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context message missing');
+        records.push({ ref, evidence: resolved.evidence, role: message.role, source_type: context.source_type, independent_refs: await walk(ref, new Set(), 0) });
+      }
+      return { request_id: value.request_id, status: 'OK', data: { records } };
     });
   }
 }
