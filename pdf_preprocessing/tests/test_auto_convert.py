@@ -584,13 +584,13 @@ class TestAutoConvertAndIngestUnit(unittest.TestCase):
     "Real Enterprise_Dataset not present (run with dataset branch checked out or set PDF_DATASET_ROOT)",
 )
 class TestRealDatasetIntegration(unittest.TestCase):
-    """Optional integration tests verifying the 25 normalized enterprise documents."""
+    """Optional integration tests verifying the 45 normalized enterprise documents."""
 
-    def test_dataset_index_covers_all_25_normalized_documents(self) -> None:
+    def test_dataset_index_covers_all_45_normalized_documents(self) -> None:
         ds = _real_dataset_root()
         acp.invalidate_index_cache(ds)
         entries = acp.build_dataset_index(ds)
-        self.assertEqual(len(entries), 25)
+        self.assertEqual(len(entries), 45)
         self.assertEqual(sorted({e.company_id for e in entries}), ["C001", "C002", "C003", "C004"])
 
     def test_convert_or_reuse_hits_real_c002_ocr_proofread_cache(self) -> None:

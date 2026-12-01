@@ -192,7 +192,7 @@ Set-Location '.\pdf_preprocessing'
 | `pdf_ingest_server.py` | 本地 Web 服务 | 仅用于 PDF 预处理的本地 FastAPI 工具服务（`/api/pdf/health`、`/api/pdf/index`、`/api/pdf/upload`、`/api/pdf/jobs/{id}`、`/api/pdf/markdown`）；不触碰正式 SQLite 记忆表 |
 | `start_pdf_service.ps1` | 服务启动 | 一键启动本地 PDF 自动解析与查重服务（默认强制监听 `127.0.0.1:8765`；非本机监听需显式设置 `-AuthToken` / `PDF_SERVICE_TOKEN`） |
 | `tests/test_preprocessing.py` | 单元测试 | 覆盖折行数字拼接、符号敏感校验、跨列保守修复、表格清洗、OCR 去重、ZIP Bomb 安全与分块审计边界用例 |
-| `tests/test_auto_convert.py` | 单元测试 + 可选集成测试 | 独立单测覆盖不可变全哈希归档、双进程并发安全、ASGI 请求体/并发限流、TestClient 真实 HTTP Origin/Bearer 鉴权、有界队列/无 Markdown 驻留与严格 QA 验收；当本地存在 `dataset_files/`（或显式设置 `PDF_DATASET_ROOT`）时自动加跑 25 份真实数据集集成核验 |
+| `tests/test_auto_convert.py` | 单元测试 + 可选集成测试 | 独立单测覆盖不可变全哈希归档、双进程并发安全、ASGI 请求体/并发限流、TestClient 真实 HTTP Origin/Bearer 鉴权、有界队列/无 Markdown 驻留与严格 QA 验收；当本地存在 `dataset_files/`（或显式设置 `PDF_DATASET_ROOT`）时自动加跑 45 份真实数据集集成核验 |
 
 ### 启动前端上传自动解析服务
 
@@ -222,7 +222,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\start_pdf_service.ps1
 ..\.venv_mineru\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-当本地同时存在 `dataset_files/`（或通过 `PDF_DATASET_ROOT` 指向数据集目录）时，集成测试会自动额外校验 25 份规范化企业文档的完整索引与 SHA-256 复用。
+当本地同时存在 `dataset_files/`（或通过 `PDF_DATASET_ROOT` 指向数据集目录）时，集成测试会自动额外校验 45 份规范化企业文档的完整索引与 SHA-256 复用。
 
 ---
 
