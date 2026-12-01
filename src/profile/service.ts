@@ -458,7 +458,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
     }
 
     const retrievalWarnings = retrieval.status === 'PARTIAL'
-      ? [...retrieval.data.diagnostics.warnings, ...fetched.assessment.evidenceGaps]
+      ? ['检索范围不完整，以下内容仅代表当前可用子集。', ...retrieval.data.diagnostics.warnings, ...fetched.assessment.evidenceGaps]
       : [];
     const coverage = analyzeMemoryCoverage(fetched.assessment.hits);
     const companyName = await this.lookupCompanyName(companyId);
@@ -473,7 +473,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
         queryText: validInput.query_text,
         asOf: validInput.as_of,
         hits: activeHits,
-        deterministicLimitations: [...coverage.limitations, ...fetched.assessment.evidenceGaps],
+        deterministicLimitations: [...coverage.limitations, ...retrievalWarnings],
         ...(retryFeedback ? { retryFeedback } : {}),
       });
       const messages = [

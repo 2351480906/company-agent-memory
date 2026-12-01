@@ -308,6 +308,49 @@ it('injects deterministic verification, tracking, and unresolved-risk limitation
   expect(prompt).toContain('tracking=pending');
   expect(prompt).toContain('risk=identified');
   expect(prompt).not.toContain('未决风险：mem_risk_resolved');
+  if (response.status === 'OK') {
+    expect(response.data.body).toContain('已记录事项见本报告的信息缺口与限定说明');
+    expect(response.data.body).not.toContain('暂无明确未决风险或争议记载');
+    expect(response.data.body).toContain('未决风险：mem_risk_open');
+  }
+});
+
+it('places trusted partial-scope diagnostics in the prompt before model invocation', async () => {
+  let prompt = '';
+  const partial = result({ status: 'PARTIAL', candidateCount: 3 });
+  const service = new DefaultCompanyProfile({
+    retrieval: { async retrieveForRead(input) { return { ...partial, request_id: input.request_id }; } },
+    synthesisSystemPrompt: 'system',
+    chatProvider: { model: 'controlled', async complete(input) {
+      prompt = input.messages[1]?.content ?? '';
+      return JSON.stringify({
+        as_of_info: supported('当前'), overall_stance: supported('部分范围观察。'), cross_dimension_clues: [],
+        highlights_and_risks: { highlights: [], risks_and_concerns: [] }, information_gaps: [], follow_up_focus: [],
+        cited_memory_refs: [{ memory_id: 'mem_profile', version: 1, memory_category: 'company_profile', topic_key: 'main_business' }],
+      });
+    } },
+  });
+  const response = await service.generateCompanySynthesis({ request_id: 'req_partial_scope', subject, auth, query_text: '研判', as_of: null });
+  expect(response.status).toBe('PARTIAL');
+  expect(prompt).toContain('检索范围不完整');
+  if (response.status === 'PARTIAL') expect(response.data.body).toContain('检索范围不完整');
+});
+
+it.each([
+  '根据 mem_FAKE@v9，公司存在问题。',
+  '根据 mem_profile@v9，公司存在问题。',
+  '根据合法的 mem_profile@v1，存在未声明引用。',
+  '原文包含 MREF_1 且不作为引用。',
+])('rejects direct or colliding Memory citation text: %s', (text) => {
+  const passage = supported(text);
+  expect(() => parseAndAdaptSynthesis({
+    rawText: JSON.stringify({
+      as_of_info: passage, overall_stance: supported('观察结论'), cross_dimension_clues: [],
+      highlights_and_risks: { highlights: [], risks_and_concerns: [] }, information_gaps: [], follow_up_focus: [],
+      cited_memory_refs: [{ memory_id: 'mem_profile', version: 1, memory_category: 'company_profile', topic_key: 'main_business' }],
+    }),
+    companyId: 'cmp_profile', asOf: null, allowedHits: [hit()],
+  })).toThrow(SynthesisValidationError);
 });
 
 it('rejects free-form synthesis facts that are not bound to a paragraph citation key', () => {

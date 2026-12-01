@@ -259,11 +259,11 @@ describe('CompanyProfile + real SourceStorage + real RetrievalService integratio
             [finKey, riskKey],
           ),
           cross_dimension_clues: [
-            supported(`财务增长（${finId}@v1）与贸易披露立案调查风险（${riskId}@v1）并存，需关注收入增长质量。`, [finKey, riskKey]),
+            supported('财务增长与贸易披露立案调查风险并存，需关注收入增长质量。', [finKey, riskKey]),
           ],
           highlights_and_risks: {
-            highlights: [supported(`2024年营收同比增长22.37%（${finId}@v1）。`, [finKey])],
-            risks_and_concerns: [supported(`【核查中】立案调查处于 under_review 状态（${riskId}@v1）。`, [riskKey])],
+            highlights: [supported('2024年营收同比增长22.37%。', [finKey])],
+            risks_and_concerns: [supported('【核查中】立案调查处于 under_review 状态。', [riskKey])],
           },
           information_gaps: [supported('尚缺毛利率、现金流及立案最终调查结论。', [finKey, riskKey])],
           follow_up_focus: [supported('持续跟踪监管立案调查进展。', [riskKey])],

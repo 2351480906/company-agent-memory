@@ -62,9 +62,12 @@ function renderSynthesisMarkdown(params: {
     passage: { text: string; citation_keys: string[] },
     multiline = false,
   ): string => {
+    const scrubbed = passage.text
+      .replace(/\b[A-Za-z][A-Za-z0-9_-]*@v[1-9][0-9]*\b/g, '[Memory引用由可信段落绑定生成]')
+      .replace(/\bMREF_[1-9][0-9]*\b/g, '[原文引用标记已隔离]');
     const text = multiline
-      ? demoteBodyMarkdownHeadings(passage.text)
-      : sanitizeSingleLineMarkdown(passage.text);
+      ? demoteBodyMarkdownHeadings(scrubbed)
+      : sanitizeSingleLineMarkdown(scrubbed);
     const labels = passage.citation_keys.map((key) => citationLabels.get(key)!).join('、');
     return labels ? `${text} [依据：${labels}]` : text;
   };
@@ -128,7 +131,7 @@ function renderSynthesisMarkdown(params: {
   lines.push('');
   lines.push('### 需关注的风险与争议');
   if (structured.highlights_and_risks.risks_and_concerns.length === 0) {
-    lines.push('- 暂无明确未决风险或争议记载。');
+    lines.push('- 模型未补充风险分析；已记录事项见本报告的信息缺口与限定说明。');
   } else {
     for (const item of structured.highlights_and_risks.risks_and_concerns) {
       lines.push(`- ${renderPassage(item)}`);
@@ -230,11 +233,10 @@ export function parseAndAdaptSynthesis(params: {
   ];
   const usedHitKeys = new Set<string>();
   for (const passage of passages) {
-    const declaredKeys = new Set(passage.citation_keys);
-    for (const marker of passage.text.match(/\bMREF_[1-9][0-9]*\b/g) ?? []) {
-      if (!declaredKeys.has(marker)) {
-        throw new SynthesisValidationError('Synthesis text contained an undeclared citation marker');
-      }
+    if (/\b[A-Za-z][A-Za-z0-9_-]*@v[1-9][0-9]*\b/.test(passage.text)
+      || /\bMREF_[1-9][0-9]*\b/.test(passage.text)
+      || /\[[Ss][1-9][0-9]*\]/.test(passage.text)) {
+      throw new SynthesisValidationError('Synthesis text contains a direct or colliding citation marker');
     }
     for (const citationKey of passage.citation_keys) {
       const hit = citationByKey.get(citationKey);
