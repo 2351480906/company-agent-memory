@@ -36,6 +36,12 @@ import {
   buildSynthesisUserPrompt,
   loadSynthesisSystemPromptFromFile,
 } from './synthesis-prompt-builder.js';
+import {
+  assessProfileRetrieval,
+  ProfileRetrievalIntegrityError,
+  type ProfileRetrievalAssessment,
+} from './retrieval-integrity.js';
+import { analyzeMemoryCoverage } from './coverage-analysis.js';
 
 export type CompanyNameResolver = (
   companyId: string,
@@ -50,8 +56,14 @@ export interface CompanyProfileServiceOptions {
   /** 可选可信企业名称查询器（优先于 companyNames）。 */
   resolveCompanyName?: CompanyNameResolver;
   maxRetries?: number;
+  /** 完整 system/user 消息的 UTF-8 字节预算；不是精确 Token 数。 */
+  maxSynthesisInputBytes?: number;
   now?: () => Date;
 }
+
+const DEFAULT_SYNTHESIS_INPUT_BYTES = 64_000;
+const MAX_SYNTHESIS_INPUT_BYTES = 256_000;
+const MAX_SYNTHESIS_RETRIES = 2;
 
 const requestHeaderSchema = z
   .object({
@@ -85,12 +97,21 @@ export class DefaultCompanyProfile implements CompanyProfile {
   private readonly companyNames: Readonly<Record<string, string>> | undefined;
   private readonly resolveCompanyName: CompanyNameResolver | undefined;
   private readonly maxRetries: number;
+  private readonly maxSynthesisInputBytes: number;
   private readonly now: () => Date;
 
   constructor(options: CompanyProfileServiceOptions) {
     const maxRetries = options.maxRetries ?? 1;
-    if (!Number.isInteger(maxRetries) || maxRetries < 0) {
-      throw new Error('maxRetries must be a non-negative integer');
+    if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > MAX_SYNTHESIS_RETRIES) {
+      throw new Error(`maxRetries must be an integer between 0 and ${MAX_SYNTHESIS_RETRIES}`);
+    }
+    const maxSynthesisInputBytes = options.maxSynthesisInputBytes ?? DEFAULT_SYNTHESIS_INPUT_BYTES;
+    if (
+      !Number.isInteger(maxSynthesisInputBytes)
+      || maxSynthesisInputBytes <= 0
+      || maxSynthesisInputBytes > MAX_SYNTHESIS_INPUT_BYTES
+    ) {
+      throw new Error(`maxSynthesisInputBytes must be an integer between 1 and ${MAX_SYNTHESIS_INPUT_BYTES}`);
     }
     if (options.synthesisSystemPrompt !== undefined && !options.synthesisSystemPrompt.trim()) {
       throw new Error('synthesisSystemPrompt cannot be empty');
@@ -101,6 +122,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
     this.companyNames = options.companyNames;
     this.resolveCompanyName = options.resolveCompanyName;
     this.maxRetries = maxRetries;
+    this.maxSynthesisInputBytes = maxSynthesisInputBytes;
     this.now = options.now ?? (() => new Date());
   }
 
@@ -190,7 +212,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
     asOf: string | null;
     scope: 'profile' | 'synthesis';
   }): Promise<
-    | { ok: true; retrieval: Extract<RetrievalResult, { status: 'OK' | 'PARTIAL' | 'NO_MATCH' }> }
+    | { ok: true; retrieval: Extract<RetrievalResult, { status: 'OK' | 'PARTIAL' | 'NO_MATCH' }>; assessment: ProfileRetrievalAssessment }
     | {
         ok: false;
         status: 'INVALID_INPUT' | 'UNSUPPORTED_SUBJECT' | 'FORBIDDEN' | 'ERROR';
@@ -249,32 +271,18 @@ export class DefaultCompanyProfile implements CompanyProfile {
       };
     }
 
-    if (result.data) {
-      const seenMemoryIds = new Set<string>();
-      for (const hit of result.data.hits) {
-        if (hit.metadata.company_id !== params.subject.id) {
-          return {
-            ok: false,
-            status: 'ERROR',
-            code: 'INCONSISTENT_STORAGE',
-            message: 'Retrieval returned cross-company memory hit',
-            retryable: false,
-          };
-        }
-        if (seenMemoryIds.has(hit.metadata.memory_id)) {
-          return {
-            ok: false,
-            status: 'ERROR',
-            code: 'INCONSISTENT_STORAGE',
-            message: 'Retrieval returned duplicate or multi-version hits for the same memory_id',
-            retryable: false,
-          };
-        }
-        seenMemoryIds.add(hit.metadata.memory_id);
-      }
+    try {
+      const assessment = assessProfileRetrieval(result, params.subject.id, params.asOf);
+      return { ok: true, retrieval: result, assessment };
+    } catch (error) {
+      return {
+        ok: false,
+        status: 'ERROR',
+        code: error instanceof ProfileRetrievalIntegrityError ? error.code : 'INCONSISTENT_STORAGE',
+        message: error instanceof Error ? error.message : 'Retrieval integrity validation failed',
+        retryable: false,
+      };
     }
-
-    return { ok: true, retrieval: result };
   }
 
   async getCompanyProfile(input: GetCompanyProfileInput): Promise<CompanyProfileResult> {
@@ -309,7 +317,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
     }
 
     const retrieval = fetched.retrieval;
-    const hits = retrieval.data?.hits ?? [];
+    const hits = fetched.assessment.hits;
     const warnings = retrieval.data?.diagnostics.warnings ?? [];
     const generatedAt = this.now().toISOString();
     const companyName = await this.lookupCompanyName(companyId);
@@ -320,7 +328,8 @@ export class DefaultCompanyProfile implements CompanyProfile {
       generatedAt,
       asOf: validInput.as_of,
       hits,
-      extraGaps: retrieval.status === 'PARTIAL' ? warnings : [],
+      untraceableMemoryKeys: fetched.assessment.untraceableHitKeys,
+      extraGaps: retrieval.status === 'PARTIAL' ? [...warnings, ...fetched.assessment.evidenceGaps] : [],
     });
 
     const data = {
@@ -383,9 +392,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
     }
 
     const retrieval = fetched.retrieval;
-    const activeHits = (retrieval.data?.hits ?? []).filter(
-      (hit) => hit.metadata.lifecycle_status === 'active',
-    );
+    const activeHits = fetched.assessment.traceableHits;
 
     if (retrieval.status === 'NO_MATCH') {
       return companySynthesisResultSchema.parse({
@@ -450,7 +457,10 @@ export class DefaultCompanyProfile implements CompanyProfile {
       });
     }
 
-    const retrievalWarnings = retrieval.status === 'PARTIAL' ? retrieval.data.diagnostics.warnings : [];
+    const retrievalWarnings = retrieval.status === 'PARTIAL'
+      ? [...retrieval.data.diagnostics.warnings, ...fetched.assessment.evidenceGaps]
+      : [];
+    const coverage = analyzeMemoryCoverage(fetched.assessment.hits);
     const companyName = await this.lookupCompanyName(companyId);
     let retryFeedback: string | undefined;
     let lastError: { code: 'MODEL_UNAVAILABLE' | 'INTERNAL_ERROR'; message: string; retryable: boolean } | null =
@@ -463,16 +473,30 @@ export class DefaultCompanyProfile implements CompanyProfile {
         queryText: validInput.query_text,
         asOf: validInput.as_of,
         hits: activeHits,
+        deterministicLimitations: [...coverage.limitations, ...fetched.assessment.evidenceGaps],
         ...(retryFeedback ? { retryFeedback } : {}),
       });
+      const messages = [
+        { role: 'system' as const, content: systemPrompt },
+        { role: 'user' as const, content: userPrompt },
+      ];
+      const inputBytes = Buffer.byteLength(JSON.stringify(messages), 'utf8');
+      if (inputBytes > this.maxSynthesisInputBytes) {
+        return companySynthesisResultSchema.parse({
+          request_id: requestId,
+          status: 'ERROR',
+          error: {
+            code: 'SOURCE_UNAVAILABLE',
+            message: `Complete synthesis model input requires ${inputBytes} UTF-8 bytes, exceeding the trusted host limit of ${this.maxSynthesisInputBytes}; no Memory was silently truncated`,
+            retryable: false,
+          },
+        });
+      }
 
       let rawText: string;
       try {
         rawText = await this.chatProvider.complete({
-          messages: [
-            { role: 'system', content: systemPrompt },
-            { role: 'user', content: userPrompt },
-          ],
+          messages,
           temperature: 0,
           jsonMode: true,
         });
@@ -493,7 +517,7 @@ export class DefaultCompanyProfile implements CompanyProfile {
           companyId,
           asOf: validInput.as_of,
           allowedHits: activeHits,
-          extraGaps: retrievalWarnings,
+          extraGaps: [...coverage.limitations, ...retrievalWarnings],
         });
 
         const data = {

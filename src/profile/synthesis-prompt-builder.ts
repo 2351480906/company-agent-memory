@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { MemoryHit } from '../domain/memory.js';
+import { buildSynthesisCitationEntries } from './synthesis-citations.js';
 
 const MAX_INLINE_META_CHARS = 120;
 
@@ -46,6 +47,7 @@ export function buildSynthesisUserPrompt(params: {
   queryText: string;
   asOf: string | null;
   hits: readonly MemoryHit[];
+  deterministicLimitations?: readonly string[];
   retryFeedback?: string;
   fenceNonce?: string;
 }): string {
@@ -61,7 +63,7 @@ export function buildSynthesisUserPrompt(params: {
   const manifestLines: string[] = [];
   const memoryBlocks: string[] = [];
 
-  for (const hit of params.hits) {
+  for (const { citationKey, hit } of buildSynthesisCitationEntries(params.hits)) {
     const m = hit.metadata;
     const safeTitle = sanitizeSynthesisInlineMeta(m.title);
     const states = [
@@ -71,7 +73,7 @@ export function buildSynthesisUserPrompt(params: {
       ...(m.risk_status ? [`risk=${m.risk_status}`] : []),
     ];
     manifestLines.push(
-      `- memory_id: ${m.memory_id}, version: ${m.version}, memory_category: ${m.memory_category}, topic_key: ${m.topic_key}, memory_type: ${m.memory_type} (${states.join(', ')})`,
+      `- citation_key: ${citationKey}, memory_id: ${m.memory_id}, version: ${m.version}, memory_category: ${m.memory_category}, topic_key: ${m.topic_key}, memory_type: ${m.memory_type} (${states.join(', ')})`,
     );
 
     const timeParts: string[] = [];
@@ -99,6 +101,11 @@ export function buildSynthesisUserPrompt(params: {
     `<${queryTag}>`,
     neutralizeFenceCloseTag(params.queryText.trim(), queryTag),
     `</${queryTag}>`,
+    '',
+    '【可信程序确定的覆盖与状态限定（模型不得删除、改写或提升其状态）】：',
+    ...(params.deterministicLimitations?.length
+      ? params.deterministicLimitations.map((item) => `- ${item}`)
+      : ['- 无额外限定']),
     '',
     '【可引用正式记忆白名单（cited_memory_refs 必须精确匹配以下四元组，严禁编造）】：',
     ...manifestLines,

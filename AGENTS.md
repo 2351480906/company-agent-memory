@@ -20,7 +20,7 @@
 | `src/extraction/` | 已实现正式主题级候选提取；Context 信任信息经 Storage 内部授权读取，AI 消息仅作辅助上下文。 |
 | `src/update/` | 已实现正式更新提案；不直接调用 Writer，须接收可信宿主传入的真实 Retrieval 结果。 |
 | `src/domain/` | 共同维护的公共类型、运行时 Schema、主题与状态枚举；修改契约须同步协作文档并先对齐。 |
-| `src/profile/`, `src/agent/` | Profile 仍仅有接口边界；Agent A1–A2 已开始可信运行时及写入编排，A3–A5 未实施。 |
+| `src/profile/`, `src/agent/` | Profile/Synthesis 已实现只读派生视图及完整范围、来源覆盖、引用与预算保护；Agent A1–A5 已实现可信写入、研究查询、资料兜底与最小 CLI。真实模型及完整业务验收仍待执行。 |
 | `src/providers/` | 模型适配边界；不得把模型调用耦合进业务规则。 |
 
 跨模块通过公共类型和接口调用，禁止直接修改其他模块内部数据。`UpdateProposal` 由 Update 决策；Storage 只校验并执行持久化操作、版本记录和索引同步。
@@ -59,7 +59,7 @@
 - 全部端口的可信入口先验证最小请求头，识别 User 后返回 UNSUPPORTED_SUBJECT，再授权 FORBIDDEN，再完整 Schema 验证 INVALID_INPUT；不得把这三种状态混淆。
 - PR #1 的契约冻结阶段不实现正式模块。后续 Storage 已按维护者确认的方案 A 完成；Retrieval R1–R4、Extraction、Update 已实现，Storage stash 不得恢复或改写。
 
-- Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。资料定位尚未实现；Agent A1–A2 写入编排开发中。
+- Read NO_MATCH 可由 Agent 独立资料路径定位 SourceRef 后调用 resolveSources，标记非长期记忆；不得改写 Update 旧 Memory 检索封套或把资料当 Memory。该资料兜底已实现，但不替代 Profile/Synthesis 的正式 Memory 完整范围读取。
 
 ## Storage V2.1 参考方案
 
@@ -92,4 +92,4 @@
 - R2仅内部结果，不是正式RetrievalResult或ADD依据；模型/索引故障PARTIAL/ERROR，历史索引借用拒绝。精确ID仅在合法候选内保留；软主题仅同分辅助。不得把分数当事实置信度。Reranker尚未实现，真实模型仍待验收。
 - R1受控语法与R2相关性文本复用同一有限解析；原始Filter不变。明确报告期、状态和ID只作为元数据条件，纯单主题可用标准主题标签。无语义文本时不伪造排名；R4完整元数据路由和精确ID部分未命中诊断已实现。
 - R3使用R1选择的已验证HistoricalSnapshot与同一企业词典进行确定性词项扫描，词频不是BM25，历史向量明确不可用；不得借用当前索引。Storage同一read门禁内调用私有source实现resolveSources相同的证据定位，按所选版本source_refs序号与as_of回溯；不在门禁内重入公共端口。R3内部空候选、部分证据或无语义文本不得作为Update ADD依据。
-- R4 `RetrievalService` 实现正式Read/Update；当前默认active即使直接传合法Filter也执行。纯元数据/完整画像及有限明确完整列举范围不经Top-K；范围未结构化的完整列举要求INVALID_INPUT。历史按快照和as_of，候选及来源来自Storage。Update验证候选来源、保留全部合法旧快照含失效/争议，匹配线索只排序；明确目标缺失或召回通道不完整时PARTIAL，不授权ADD。跨企业来源拒绝保留FORBIDDEN。多个Storage门禁间复核候选身份；并发变化返回ERROR。真实Qwen、Agent资料兜底和Profile/Synthesis生成仍待后续验收。
+- R4 `RetrievalService` 实现正式Read/Update；当前默认active即使直接传合法Filter也执行。纯元数据/完整画像及有限明确完整列举范围不经Top-K；范围未结构化的完整列举要求INVALID_INPUT。历史按快照和as_of，候选及来源来自Storage。Update验证候选来源、保留全部合法旧快照含失效/争议，匹配线索只排序；明确目标缺失或召回通道不完整时PARTIAL，不授权ADD。跨企业来源拒绝保留FORBIDDEN。多个Storage门禁间复核候选身份；并发变化返回ERROR。Profile/Synthesis 与 Agent 资料兜底已接入该正式读取边界；真实模型及完整业务验收仍待执行。
