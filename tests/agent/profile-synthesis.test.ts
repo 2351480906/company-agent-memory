@@ -1410,6 +1410,18 @@ describe('PR #15 review remediation: result identity, error passthrough, auth is
     });
 
     synthSpy.mockResolvedValueOnce({
+      request_id: 'req_s_wrong_asof_partial',
+      status: 'PARTIAL',
+      data: { ...validSynthData, as_of: null },
+      error: { code: 'SOURCE_UNAVAILABLE', message: 'partial', retryable: false },
+    });
+    expect(await runtime.generateCompanySynthesis({ request_id: 'req_s_wrong_asof_partial', subject: companyA, query_text: '综合观察', as_of: histAsOf })).toMatchObject({
+      status: 'ERROR',
+      error: { code: 'INCONSISTENT_STORAGE', retryable: false },
+    });
+    expect(observed.at(-1)).toMatchObject({ request_id: 'req_s_wrong_asof_partial', as_of: histAsOf, error_code: 'INCONSISTENT_STORAGE' });
+
+    synthSpy.mockResolvedValueOnce({
       request_id: 'req_other_synth',
       status: 'OK',
       data: validSynthData,
