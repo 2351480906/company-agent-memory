@@ -1,0 +1,39 @@
+{
+  "source_pdf": "../../original/C002_doc_013_2022年年度报告.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 59,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 19,
+          "columns": 2,
+          "bbox": [
+            58.72,
+            72.29,
+            539.06,
+            373.15
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 8,
+          "bbox": [
+            58.72,
+            643.75,
+            539.06,
+            753.84
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

@@ -1,0 +1,301 @@
+{
+  "source_pdf": "../../original/C002_doc_011_2021年年度报告.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 133,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 4,
+          "bbox": [
+            89.06,
+            305.4,
+            535.3,
+            429.1
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 4,
+          "bbox": [
+            89.06,
+            452.4,
+            535.3,
+            569.16
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 137,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 8,
+          "columns": 3,
+          "bbox": [
+            83.54,
+            57.29,
+            549.1,
+            206.13
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 2,
+          "bbox": [
+            89.9,
+            266.44,
+            549.1,
+            385.83
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 8,
+          "columns": 5,
+          "bbox": [
+            89.9,
+            412.81,
+            549.1,
+            575.75
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 4,
+          "bbox": [
+            89.9,
+            712.08,
+            549.1,
+            774.26
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 142,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 5,
+          "bbox": [
+            87.29,
+            57.29,
+            551.8,
+            139.98
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 3,
+          "bbox": [
+            87.29,
+            200.47,
+            551.8,
+            257.61
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 5,
+          "bbox": [
+            87.29,
+            312.01,
+            541.82,
+            402.93
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 10,
+          "columns": 5,
+          "bbox": [
+            87.29,
+            427.21,
+            541.82,
+            656.51
+          ]
+        },
+        {
+          "table": 5,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 5,
+          "bbox": [
+            87.29,
+            680.82,
+            541.82,
+            767.53
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 145,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 3,
+          "bbox": [
+            89.14,
+            57.62,
+            533.82,
+            143.76
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 5,
+          "bbox": [
+            89.14,
+            167.47,
+            544.78,
+            306.57
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 3,
+          "bbox": [
+            89.14,
+            329.86,
+            533.82,
+            468.89
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 3,
+          "bbox": [
+            89.14,
+            488.4,
+            533.82,
+            627.31
+          ]
+        },
+        {
+          "table": 5,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 4,
+          "bbox": [
+            89.14,
+            660.89,
+            544.78,
+            760.22
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 159,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 4,
+          "bbox": [
+            88.18,
+            72.67,
+            550.04,
+            118.03
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 3,
+          "bbox": [
+            88.18,
+            175.39,
+            550.04,
+            238.05
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 8,
+          "columns": 3,
+          "bbox": [
+            88.18,
+            266.59,
+            550.04,
+            430.68
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 2,
+          "bbox": [
+            88.18,
+            453.31,
+            550.04,
+            576.77
+          ]
+        },
+        {
+          "table": 5,
+          "strategy": "lines",
+          "rows": 8,
+          "columns": 5,
+          "bbox": [
+            88.18,
+            618.03,
+            550.04,
+            753.97
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 160,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

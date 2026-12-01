@@ -1,0 +1,15 @@
+{
+  "source_pdf": "../../original/C002_doc_013_2022年年度报告.pdf",
+  "total_pages": 175,
+  "findings": [
+    {
+      "physical_page": 59,
+      "missing_numbers": [
+        "186,454,506.15",
+        "187,186,275.00",
+        "731,768.85"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

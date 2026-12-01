@@ -1,0 +1,63 @@
+{
+  "source_pdf": "../../original/C002_doc_014_2023年半年度报告.pdf",
+  "total_pages": 118,
+  "findings": [
+    {
+      "physical_page": 46,
+      "missing_numbers": [
+        "325,084.51",
+        "325,084.51"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 47,
+      "missing_numbers": [
+        "419,650.16"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 48,
+      "missing_numbers": [
+        "142,698.31",
+        "142,698.31"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 49,
+      "missing_numbers": [
+        "142,698.31"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 104,
+      "missing_numbers": [
+        "419,650.16"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 107,
+      "missing_numbers": [
+        "20,000,000.00"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 110,
+      "missing_numbers": [
+        "7,566,700.00",
+        "1,954,260.00",
+        "383,990.00",
+        "1,450,000.00",
+        "1,903,230.00",
+        "500,000.00",
+        "680,000.00"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

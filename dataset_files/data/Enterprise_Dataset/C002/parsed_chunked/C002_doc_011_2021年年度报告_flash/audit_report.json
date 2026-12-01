@@ -1,0 +1,20 @@
+{
+  "source_pdf": "../../original/C002_doc_011_2021年年度报告.pdf",
+  "result_dir": "C002_doc_011_2021年年度报告_flash",
+  "audited_markdown": "combined_repaired.md",
+  "status": "pass_with_content_fallbacks",
+  "structural_errors": [],
+  "chunks": 4,
+  "covered_pages": 166,
+  "broken_image_links": [],
+  "confirmed_content_issue_pages": [
+    133,
+    137,
+    142,
+    145,
+    159,
+    160
+  ],
+  "visually_confirmed_false_positive_pages": [],
+  "boundary_issue_pages": []
+}

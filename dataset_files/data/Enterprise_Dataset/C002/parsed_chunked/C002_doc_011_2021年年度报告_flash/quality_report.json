@@ -1,0 +1,71 @@
+{
+  "source_pdf": "../../original/C002_doc_011_2021年年度报告.pdf",
+  "total_pages": 166,
+  "findings": [
+    {
+      "physical_page": 133,
+      "missing_numbers": [
+        "3,759,886.96",
+        "3,759,886.96",
+        "4,414,337.66",
+        "4,414,337.66"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 137,
+      "missing_numbers": [
+        "101,740.00",
+        "190,038.00"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 142,
+      "missing_numbers": [
+        "3,522,151.13",
+        "3,522,151.13",
+        "34,045,034.17",
+        "32,526,281.75"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 145,
+      "missing_numbers": [
+        "290,276,683.13",
+        "225,790,010.96",
+        "159,767,041.18",
+        "159,767,041.18",
+        "119,255,588.02",
+        "119,255,588.02"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 159,
+      "missing_numbers": [
+        "26,430,401.17",
+        "18,740,439.17",
+        "1,982,666.43",
+        "1,243,000.00",
+        "291,778.00",
+        "291,778.00",
+        "169,418.38",
+        "81,565.00",
+        "32,236.65",
+        "29,425.94",
+        "680,000.00"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 160,
+      "missing_numbers": [
+        "2,480,000.00",
+        "603,230.00"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

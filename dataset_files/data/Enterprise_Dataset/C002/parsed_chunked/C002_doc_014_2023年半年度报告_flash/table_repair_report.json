@@ -1,0 +1,125 @@
+{
+  "source_pdf": "../../original/C002_doc_014_2023年半年度报告.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 46,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 47,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 48,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 49,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 104,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 14,
+          "bbox": [
+            33.0,
+            85.34,
+            815.5,
+            155.32
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 107,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 7,
+          "bbox": [
+            63.74,
+            57.33,
+            545.14,
+            298.52
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 3,
+          "bbox": [
+            89.9,
+            331.54,
+            519.1,
+            379.08
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 110,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 2,
+          "columns": 3,
+          "bbox": [
+            76.78,
+            57.29,
+            533.5,
+            103.53
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 6,
+          "columns": 2,
+          "bbox": [
+            76.78,
+            134.68,
+            533.5,
+            270.96
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 11,
+          "columns": 5,
+          "bbox": [
+            76.78,
+            312.25,
+            526.06,
+            570.95
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

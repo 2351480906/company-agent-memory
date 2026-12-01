@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C002_doc_013_2022年年度报告.pdf",
+  "source_sha256": "e5b57b827d7101381cbf15fdc147cad74103ed8feae231207aac6a102c4a9257",
+  "tier": "flash",
+  "pages": "101-150",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:19:33.882246+00:00",
+  "completed_at_utc": "2026-12-01T00:19:54.880543+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C002_doc_013_2022年年度报告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "101-150",
+    "--ocr-mode",
+    "txt"
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "source_pdf": "../../original/C002_doc_011_2021年年度报告.pdf",
+  "tier": "flash",
+  "ocr_mode": "txt",
+  "total_pages": 166,
+  "chunks": [
+    {
+      "pages": "1-50",
+      "folder": "chunks\\C002_doc_011_2021年年度报告__pages_1to50__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "51-100",
+      "folder": "chunks\\C002_doc_011_2021年年度报告__pages_51to100__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "101-150",
+      "folder": "chunks\\C002_doc_011_2021年年度报告__pages_101to150__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "151-166",
+      "folder": "chunks\\C002_doc_011_2021年年度报告__pages_151to166__flash_txt",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": [
+    [
+      50,
+      51
+    ],
+    [
+      100,
+      101
+    ],
+    [
+      150,
+      151
+    ]
+  ]
+}

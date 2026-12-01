@@ -1,0 +1,22 @@
+{
+  "source_pdf": "../../original/C002_doc_012_2022年半年度报告.pdf",
+  "total_pages": 124,
+  "findings": [
+    {
+      "physical_page": 21,
+      "missing_numbers": [
+        "19,257,294.31",
+        "2,960,846.62"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 109,
+      "missing_numbers": [
+        "142,698.31",
+        "142,698.31"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}
