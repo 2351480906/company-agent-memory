@@ -14,6 +14,7 @@ import {
   rawSynthesisResultSchema,
   type RawSynthesisResult,
 } from './synthesis-raw-schema.js';
+import { buildSynthesisCitationEntries } from './synthesis-citations.js';
 
 export interface AdaptedSynthesis {
   body: string;
@@ -52,13 +53,28 @@ function renderSynthesisMarkdown(params: {
   mergedGaps: readonly string[];
   hitByKey: ReadonlyMap<string, MemoryHit>;
   sourceMemories: ReadonlyArray<{ memory_id: string; version: number }>;
+  citationLabels: ReadonlyMap<string, string>;
 }): string {
-  const { structured, mergedGaps, hitByKey, sourceMemories } = params;
+  const { structured, mergedGaps, hitByKey, sourceMemories, citationLabels } = params;
   const lines: string[] = [];
+
+  const renderPassage = (
+    passage: { text: string; citation_keys: string[] },
+    multiline = false,
+  ): string => {
+    const scrubbed = passage.text
+      .replace(/\b[A-Za-z][A-Za-z0-9_-]*@v[1-9][0-9]*\b/g, '[Memory引用由可信段落绑定生成]')
+      .replace(/\bMREF_[1-9][0-9]*\b/g, '[原文引用标记已隔离]');
+    const text = multiline
+      ? demoteBodyMarkdownHeadings(scrubbed)
+      : sanitizeSingleLineMarkdown(scrubbed);
+    const labels = passage.citation_keys.map((key) => citationLabels.get(key)!).join('、');
+    return labels ? `${text} [依据：${labels}]` : text;
+  };
 
   lines.push(`# 企业综合观察（${params.companyId}）`);
   lines.push('');
-  lines.push(`- 观察时间覆盖：${sanitizeSingleLineMarkdown(structured.as_of_info)}`);
+  lines.push(`- 观察时间覆盖：${renderPassage(structured.as_of_info)}`);
   lines.push(`- 检索截止时间（as_of）：${params.asOf ?? '当前最新状态'}`);
   lines.push(
     '- 声明：本内容为基于前五类正式记忆按需生成的派生综合观察，非独立权威事实来源，未写入正式记忆库且不修改任何状态。',
@@ -87,7 +103,7 @@ function renderSynthesisMarkdown(params: {
   lines.push('');
   lines.push('## 一、整体态势与核心判断');
   lines.push('');
-  lines.push(demoteBodyMarkdownHeadings(structured.overall_stance));
+  lines.push(renderPassage(structured.overall_stance, true));
 
   lines.push('');
   lines.push('## 二、跨维度关联线索');
@@ -96,7 +112,7 @@ function renderSynthesisMarkdown(params: {
     lines.push('暂无显著跨维度关联线索。');
   } else {
     for (const clue of structured.cross_dimension_clues) {
-      lines.push(`- ${sanitizeSingleLineMarkdown(clue)}`);
+      lines.push(`- ${renderPassage(clue)}`);
     }
   }
 
@@ -108,17 +124,17 @@ function renderSynthesisMarkdown(params: {
     lines.push('- 暂无明确亮点记载。');
   } else {
     for (const item of structured.highlights_and_risks.highlights) {
-      lines.push(`- ${sanitizeSingleLineMarkdown(item)}`);
+      lines.push(`- ${renderPassage(item)}`);
     }
   }
 
   lines.push('');
   lines.push('### 需关注的风险与争议');
   if (structured.highlights_and_risks.risks_and_concerns.length === 0) {
-    lines.push('- 暂无明确未决风险或争议记载。');
+    lines.push('- 模型未补充风险分析；已记录事项见本报告的信息缺口与限定说明。');
   } else {
     for (const item of structured.highlights_and_risks.risks_and_concerns) {
-      lines.push(`- ${sanitizeSingleLineMarkdown(item)}`);
+      lines.push(`- ${renderPassage(item)}`);
     }
   }
 
@@ -140,7 +156,7 @@ function renderSynthesisMarkdown(params: {
     lines.push('- 暂无额外跟进建议。');
   } else {
     for (const focus of structured.follow_up_focus) {
-      lines.push(`- ${sanitizeSingleLineMarkdown(focus)}`);
+      lines.push(`- ${renderPassage(focus)}`);
     }
   }
 
@@ -195,13 +211,46 @@ export function parseAndAdaptSynthesis(params: {
     );
   }
 
-  const hitByKey = new Map<string, MemoryHit>();
-  for (const hit of params.allowedHits) {
-    hitByKey.set(`${hit.metadata.memory_id}@${hit.metadata.version}`, hit);
+  const citationEntries = buildSynthesisCitationEntries(params.allowedHits);
+  const citationByKey = new Map(citationEntries.map((entry) => [entry.citationKey, entry.hit]));
+  const hitByKey = new Map(citationEntries.map(({ hit }) => [`${hit.metadata.memory_id}@${hit.metadata.version}`, hit]));
+  if (params.asOf) {
+    for (const hit of params.allowedHits) {
+      if (hit.metadata.updated_at > params.asOf) {
+        throw new SynthesisValidationError('Synthesis whitelist contained a Memory published after as_of');
+      }
+    }
+  }
+
+  const passages = [
+    rawCheck.data.as_of_info,
+    rawCheck.data.overall_stance,
+    ...rawCheck.data.cross_dimension_clues,
+    ...rawCheck.data.highlights_and_risks.highlights,
+    ...rawCheck.data.highlights_and_risks.risks_and_concerns,
+    ...rawCheck.data.information_gaps,
+    ...rawCheck.data.follow_up_focus,
+  ];
+  const usedHitKeys = new Set<string>();
+  for (const passage of passages) {
+    if (/(?:^|[^A-Za-z0-9_-])[A-Za-z0-9][A-Za-z0-9_-]*@v[1-9][0-9]*\b/.test(passage.text)
+      || /\bMREF_[1-9][0-9]*\b/.test(passage.text)
+      || /\[[Ss][1-9][0-9]*\]/.test(passage.text)) {
+      throw new SynthesisValidationError('Synthesis text contains a direct or colliding citation marker');
+    }
+    for (const citationKey of passage.citation_keys) {
+      const hit = citationByKey.get(citationKey);
+      if (!hit) {
+        throw new SynthesisValidationError(
+          `Unknown synthesis citation key: ${citationKey}`,
+          'A paragraph used a citation_key outside the trusted whitelist. Copy citation_keys exactly from the whitelist.',
+        );
+      }
+      usedHitKeys.add(`${hit.metadata.memory_id}@${hit.metadata.version}`);
+    }
   }
 
   const seenRefs = new Set<string>();
-  const sourceMemories: Array<{ memory_id: string; version: number }> = [];
   for (const cited of rawCheck.data.cited_memory_refs) {
     const key = `${cited.memory_id}@${cited.version}`;
     const matched = hitByKey.get(key);
@@ -220,15 +269,30 @@ export function parseAndAdaptSynthesis(params: {
         'cited_memory_refs had a mismatched memory_category or topic_key. Copy all four fields exactly from the whitelist.',
       );
     }
-    if (!seenRefs.has(key)) {
-      seenRefs.add(key);
-      sourceMemories.push({ memory_id: cited.memory_id, version: cited.version });
+    if (seenRefs.has(key)) {
+      throw new SynthesisValidationError('cited_memory_refs contained a duplicate Memory identity');
     }
+    seenRefs.add(key);
   }
+  if (seenRefs.size !== usedHitKeys.size || [...seenRefs].some((key) => !usedHitKeys.has(key))) {
+    throw new SynthesisValidationError(
+      'cited_memory_refs did not exactly match the paragraph citation mapping',
+      'cited_memory_refs must contain exactly the Memory identities referenced by paragraph citation_keys.',
+    );
+  }
+  const sourceMemories = rawCheck.data.cited_memory_refs.map((cited) => ({
+    memory_id: cited.memory_id,
+    version: cited.version,
+  }));
 
   const mergedGaps: string[] = [];
   const seenGaps = new Set<string>();
-  for (const gap of [...rawCheck.data.information_gaps, ...(params.extraGaps ?? [])]) {
+  const citationLabels = new Map(citationEntries.map(({ citationKey, hit }) => [citationKey, `${hit.metadata.memory_id}@v${hit.metadata.version}`]));
+  const modelGaps = rawCheck.data.information_gaps.map((item) => {
+    const labels = item.citation_keys.map((key) => citationLabels.get(key)!).join('、');
+    return labels ? `${item.text} [依据：${labels}]` : item.text;
+  });
+  for (const gap of [...modelGaps, ...(params.extraGaps ?? [])]) {
     const trimmed = gap.trim();
     if (trimmed && !seenGaps.has(trimmed)) {
       seenGaps.add(trimmed);
@@ -243,6 +307,7 @@ export function parseAndAdaptSynthesis(params: {
     mergedGaps,
     hitByKey,
     sourceMemories,
+    citationLabels,
   });
 
   return {

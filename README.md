@@ -236,7 +236,7 @@ R3交付前全量检查：typecheck、test（375通过、1真实Qwen烟测未配
 
 Update 验证候选来源在操作截止时间可用，再读并保留全部合法历史候选。可信目标 ID、同主题、关联 ID、来源、主体、报告期及 R3 历史词法命中只决定排序；零权重旧记忆仍作为完整确定性比较范围返回，并注明历史向量不可用、排序不是事实等同判定。它不生成提案、不执行 ADD。明确目标缺失、候选标题不适用有限词法语法或历史通道故障时仍安全降级。读取前后复核 Storage 候选身份，避免跨门禁 Writer 变更混入结果。Document/Context 证据保持独立来源，不包装成正式 Memory。
 
-R4 仍没有真实 Qwen 服务验收、可选 BGE 重排序、Agent 的 D12 资料兜底、Profile/Synthesis 生成或 T01–T21 全场景验收。前端演示数据仍未接入正式 Memory 库。
+R4 仍没有真实 Qwen 服务验收、可选 BGE 重排序或 T01–T21 全场景验收。前端演示数据仍未接入正式 Memory 库；Profile/Synthesis 与 Agent 的 D12 资料兜底状态见后续章节。
 
 R4 本地完整验证：`pnpm typecheck`、`pnpm test`（398通过、1项真实Qwen烟测因未配置跳过）、`pnpm build` 和 `git diff --check` 均通过。新增23项真实SQLite、文件与Writer集成回归；可控测试Provider不代表真实模型验收。无新增依赖或迁移。
 
@@ -250,7 +250,15 @@ Extraction 的 Context role、source_type 与底层来源通过 SourceStorage �
 
 Update 与 Retrieval 共享确定性完整比较诊断常量，核对全量候选数量与唯一 ID；历史向量不可用但全部旧快照已提供时可继续关系判断，PARTIAL、缺证据和缺目标仍阻断不安全决策。明确不同 subject_key 的普通原地更新或同身份争议被拒绝。
 
-`tests/integration/four-module.test.ts` 使用真实 SourceStorage、RetrievalService、Extraction、Update、SQLite、Markdown 和测试可控模型响应串联调用。工程测试不等于真实模型烟测或 T01–T21 完整业务验收；Profile、Synthesis 及资料兜底仍未实现。
+`tests/integration/four-module.test.ts` 使用真实 SourceStorage、RetrievalService、Extraction、Update、SQLite、Markdown 和测试可控模型响应串联调用。工程测试不等于真实模型烟测或 T01–T21 完整业务验收。
+
+## Profile / Synthesis
+
+`DefaultCompanyProfile` 通过正式完整范围 Read Retrieval 生成前五类确定性 Profile，并按需生成只读的第六类 Synthesis。消费边界核对候选计数、active 范围、历史快照、企业身份与来源证据；权威来源损坏直接失败。PARTIAL Profile 保留正式正文并逐条标记不可追溯，Synthesis 仅向模型发送来源完整的 Memory，零安全可用 Memory 时不调用模型。
+
+Profile 与 Synthesis 共用冻结 41 主题的确定性覆盖分析，并分别保留 verification、tracking、risk、lifecycle 限定。Synthesis 的每个事实或归纳段落必须使用可信宿主分配的请求级 `MREF_n` 引用键，适配器再绑定到精确 Memory ID/version 并核对引用清单；该结构校验不等于完整语义事实核验。Profile 不调用模型，两个入口均不写入 Memory、MemoryEvent 或正式状态。
+
+Synthesis 默认最多重试 1 次、硬上限 2 次；可信宿主的完整模型输入预算默认 64,000 UTF-8 字节、硬上限 256,000 字节。每次调用前核算 system、user、全部安全 Memory、围栏、确定性限定及重试反馈；超预算明确失败且不静默裁剪。UTF-8 字节数不是精确 Token 数。真实模型烟测与 T01–T21 完整业务验收仍未完成。
 
 ## Agent A1–A2（开发中）
 
