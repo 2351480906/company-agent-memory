@@ -1,0 +1,44 @@
+{
+  "source_pdf": "../../original/C002_doc_016_2024年半年度报告.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 21,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 46,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 48,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 49,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 99,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 104,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

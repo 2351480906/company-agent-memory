@@ -1,0 +1,51 @@
+{
+  "source_pdf": "../../original/C002_doc_016_2024年半年度报告.pdf",
+  "total_pages": 114,
+  "findings": [
+    {
+      "physical_page": 21,
+      "missing_numbers": [
+        "19.77%",
+        "43.98%"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 46,
+      "missing_numbers": [
+        "3,372,998.29",
+        "3,372,998.29"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 48,
+      "missing_numbers": [
+        "325,084.51",
+        "325,084.51"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 49,
+      "missing_numbers": [
+        "419,650.16"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 99,
+      "missing_numbers": [
+        "109,458.97"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 104,
+      "missing_numbers": [
+        "60.00"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

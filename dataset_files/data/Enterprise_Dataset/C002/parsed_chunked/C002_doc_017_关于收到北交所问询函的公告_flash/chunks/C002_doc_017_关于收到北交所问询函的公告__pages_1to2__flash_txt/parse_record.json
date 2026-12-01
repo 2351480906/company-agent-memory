@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C002_doc_017_关于收到北交所问询函的公告.pdf",
+  "source_sha256": "ccde8805b1e6cd50ef65f1e020a6064589d827a310ca6c9f12af122812d150d7",
+  "tier": "flash",
+  "pages": "1-2",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:10:07.395618+00:00",
+  "completed_at_utc": "2026-12-01T00:10:13.851952+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C002_doc_017_关于收到北交所问询函的公告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-2",
+    "--ocr-mode",
+    "txt"
+  ]
+}

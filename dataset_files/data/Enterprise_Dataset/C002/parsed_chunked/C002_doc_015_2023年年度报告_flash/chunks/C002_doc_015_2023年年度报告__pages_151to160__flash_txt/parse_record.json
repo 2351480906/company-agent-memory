@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C002_doc_015_2023年年度报告.pdf",
+  "source_sha256": "78f78f5cbd5387b803cd82a36160b710c3b91f6e5c37c8c10495c6a374535887",
+  "tier": "flash",
+  "pages": "151-160",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:23:43.907317+00:00",
+  "completed_at_utc": "2026-12-01T00:24:02.914978+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C002_doc_015_2023年年度报告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "151-160",
+    "--ocr-mode",
+    "txt"
+  ]
+}

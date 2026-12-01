@@ -1,0 +1,51 @@
+{
+  "source_pdf": "../../original/C002_doc_019_2025年半年度报告.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 110,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 14,
+          "bbox": [
+            28.35,
+            85.17,
+            805.05,
+            240.99
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 6,
+          "bbox": [
+            55.27,
+            286.58,
+            786.22,
+            383.49
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 4,
+          "columns": 7,
+          "bbox": [
+            55.27,
+            409.08,
+            786.22,
+            514.94
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

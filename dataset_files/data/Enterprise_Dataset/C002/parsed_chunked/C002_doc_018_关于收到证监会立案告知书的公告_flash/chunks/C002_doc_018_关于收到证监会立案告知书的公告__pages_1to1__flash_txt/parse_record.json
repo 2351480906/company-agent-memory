@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C002_doc_018_关于收到证监会立案告知书的公告.pdf",
+  "source_sha256": "639e7f7b766beb8ff252bab711871c9a85e458eb4edd92941f4956aff40523ef",
+  "tier": "flash",
+  "pages": "1-1",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:10:16.817595+00:00",
+  "completed_at_utc": "2026-12-01T00:10:25.560367+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C002_doc_018_关于收到证监会立案告知书的公告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-1",
+    "--ocr-mode",
+    "txt"
+  ]
+}

@@ -1,0 +1,87 @@
+{
+  "source_pdf": "../../original/C002_doc_015_2023年年度报告.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 90,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 91,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 135,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 8,
+          "columns": 3,
+          "bbox": [
+            76.34,
+            56.95,
+            546.28,
+            220.51
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 3,
+          "bbox": [
+            89.58,
+            277.56,
+            546.28,
+            423.1
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 7,
+          "columns": 5,
+          "bbox": [
+            89.58,
+            444.12,
+            546.28,
+            636.82
+          ]
+        },
+        {
+          "table": 4,
+          "strategy": "lines",
+          "rows": 3,
+          "columns": 3,
+          "bbox": [
+            89.58,
+            698.81,
+            546.28,
+            760.06
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 149,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    },
+    {
+      "physical_page": 150,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

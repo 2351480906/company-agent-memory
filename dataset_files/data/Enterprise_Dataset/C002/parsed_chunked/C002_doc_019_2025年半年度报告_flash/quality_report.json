@@ -1,0 +1,13 @@
+{
+  "source_pdf": "../../original/C002_doc_019_2025年半年度报告.pdf",
+  "total_pages": 127,
+  "findings": [
+    {
+      "physical_page": 110,
+      "missing_numbers": [
+        "37,994,700.0"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

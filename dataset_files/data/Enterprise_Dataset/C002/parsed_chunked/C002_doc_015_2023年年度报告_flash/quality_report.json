@@ -1,0 +1,48 @@
+{
+  "source_pdf": "../../original/C002_doc_015_2023年年度报告.pdf",
+  "total_pages": 160,
+  "findings": [
+    {
+      "physical_page": 90,
+      "missing_numbers": [
+        "325,084.51",
+        "325,084.51"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 91,
+      "missing_numbers": [
+        "325,084.51"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 135,
+      "missing_numbers": [
+        "163,941,818.15",
+        "163,941,818.15",
+        "151,124,683.28",
+        "151,124,683.28",
+        "151,124,683.28"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 149,
+      "missing_numbers": [
+        "60.00"
+      ],
+      "pdf_text_layer_empty": false
+    },
+    {
+      "physical_page": 150,
+      "missing_numbers": [
+        "6.63",
+        "6.63",
+        "6.63"
+      ],
+      "pdf_text_layer_empty": false
+    }
+  ]
+}

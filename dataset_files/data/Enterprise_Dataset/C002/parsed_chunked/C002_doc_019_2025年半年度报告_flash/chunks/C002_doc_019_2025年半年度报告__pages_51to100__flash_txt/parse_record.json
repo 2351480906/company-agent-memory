@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C002_doc_019_2025年半年度报告.pdf",
+  "source_sha256": "6963bcf53fd93a1c7a9abf2556aeed0d6322ebd190c8ebc099a28c45f48c45ee",
+  "tier": "flash",
+  "pages": "51-100",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:26:10.785256+00:00",
+  "completed_at_utc": "2026-12-01T00:26:30.462719+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C002_doc_019_2025年半年度报告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "51-100",
+    "--ocr-mode",
+    "txt"
+  ]
+}

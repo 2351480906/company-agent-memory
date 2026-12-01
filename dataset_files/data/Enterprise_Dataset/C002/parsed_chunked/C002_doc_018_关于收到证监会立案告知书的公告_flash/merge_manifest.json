@@ -1,0 +1,14 @@
+{
+  "source_pdf": "../../original/C002_doc_018_关于收到证监会立案告知书的公告.pdf",
+  "tier": "flash",
+  "ocr_mode": "txt",
+  "total_pages": 1,
+  "chunks": [
+    {
+      "pages": "1-1",
+      "folder": "chunks\\C002_doc_018_关于收到证监会立案告知书的公告__pages_1to1__flash_txt",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": []
+}
