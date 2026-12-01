@@ -1317,6 +1317,16 @@ describe('PR #15 review remediation: result identity, error passthrough, auth is
     });
     running.push(runtime);
 
+    const invalidSubject = { type: 'company', id: 'cmp invalid' } as unknown as typeof companyA;
+    await runtime.getCompanyProfile({ request_id: 'req_p_bad_subject_id', subject: invalidSubject, as_of: null });
+    expect(observed.at(-1)).toMatchObject({ request_id: 'req_p_bad_subject_id', company_id: 'unknown', status: 'INVALID_INPUT' });
+    await runtime.generateCompanySynthesis({ request_id: 'req_s_bad_subject_id', subject: invalidSubject, query_text: '综合观察', as_of: null });
+    expect(observed.at(-1)).toMatchObject({ request_id: 'req_s_bad_subject_id', company_id: 'unknown', status: 'INVALID_INPUT' });
+    await runtime.getCompanyProfile({ request_id: 'req_p_user_subject', subject: { type: 'user', id: 'usr_01' }, as_of: null });
+    expect(observed.at(-1)).toMatchObject({ request_id: 'req_p_user_subject', company_id: 'unknown', status: 'UNSUPPORTED_SUBJECT' });
+    await runtime.generateCompanySynthesis({ request_id: 'req_s_user_subject', subject: { type: 'user', id: 'usr_01' }, query_text: '综合观察', as_of: null });
+    expect(observed.at(-1)).toMatchObject({ request_id: 'req_s_user_subject', company_id: 'unknown', status: 'UNSUPPORTED_SUBJECT' });
+
     const profileSpy = vi.spyOn(DefaultCompanyProfile.prototype, 'getCompanyProfile');
     const synthSpy = vi.spyOn(DefaultCompanyProfile.prototype, 'generateCompanySynthesis');
     const histAsOf = world.cutoffAfterV1;

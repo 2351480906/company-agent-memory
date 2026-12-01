@@ -272,8 +272,9 @@ export class AgentRuntime {
     const started = performance.now();
     const raw = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : {};
     const requestId = responseRequestId(typeof raw.request_id === 'string' ? raw.request_id : '');
-    const companyId = typeof (raw.subject as { id?: unknown } | undefined)?.id === 'string'
-      ? (raw.subject as { id: string }).id
+    const subjectForObservation = c.subjectSchema.safeParse(raw.subject);
+    const companyId = subjectForObservation.success && subjectForObservation.data.type === 'company'
+      ? subjectForObservation.data.id
       : 'unknown';
     const fail = (
       status: 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
@@ -354,8 +355,9 @@ export class AgentRuntime {
     const started = performance.now();
     const raw = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : {};
     const requestId = responseRequestId(typeof raw.request_id === 'string' ? raw.request_id : '');
-    const companyId = typeof (raw.subject as { id?: unknown } | undefined)?.id === 'string'
-      ? (raw.subject as { id: string }).id
+    const subjectForObservation = c.subjectSchema.safeParse(raw.subject);
+    const companyId = subjectForObservation.success && subjectForObservation.data.type === 'company'
+      ? subjectForObservation.data.id
       : 'unknown';
     const fail = (
       status: 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
