@@ -13,12 +13,14 @@ import { SourceStorage } from '../storage/source-store.js';
 import { DefaultMemoryUpdate } from '../update/index.js';
 import {
   companyProfileRequestSchema,
+  companySynthesisRequestSchema,
   type AgentProfileObservability,
   type CompanyProfileRequest,
+  type CompanySynthesisRequest,
 } from './profile-workflow.js';
 import { researchRequestSchema, runResearchQuery, type ResearchRequest, type ResearchResult } from './query-workflow.js';
 
-export type { AgentProfileObservability, CompanyProfileRequest } from './profile-workflow.js';
+export type { AgentProfileObservability, CompanyProfileRequest, CompanySynthesisRequest } from './profile-workflow.js';
 
 type Header = { request_id: string; subject: { type: 'company'; id: string }; auth: c.AuthContext };
 type Commit = c.CommitMemoryInput;
@@ -329,6 +331,87 @@ export class AgentRuntime {
       principal_id: checked.header.auth.principal_id,
       actor_type: checked.header.auth.actor_type,
       model: null,
+      token_usage: null,
+      elapsed_ms: Math.max(0, performance.now() - started),
+    });
+    return result;
+  }
+
+  async generateCompanySynthesis(request: CompanySynthesisRequest): Promise<c.CompanySynthesisResult> {
+    const started = performance.now();
+    const raw = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : {};
+    const requestId = responseRequestId(typeof raw.request_id === 'string' ? raw.request_id : '');
+    const companyId = typeof (raw.subject as { id?: unknown } | undefined)?.id === 'string'
+      ? (raw.subject as { id: string }).id
+      : 'unknown';
+    const fail = (
+      status: 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
+      code: z.infer<typeof c.errorCodeSchema>,
+      message: string,
+    ): c.CompanySynthesisResult => {
+      const result = c.companySynthesisResultSchema.parse({
+        request_id: requestId,
+        status,
+        error: { code, message, retryable: false },
+      });
+      this.emitProfileObserve({
+        operation: 'generateCompanySynthesis',
+        request_id: result.request_id,
+        company_id: companyId,
+        as_of: null,
+        status: result.status,
+        error_code: code,
+        principal_id: this.auth.principal_id,
+        actor_type: this.auth.actor_type,
+        model: null,
+        token_usage: null,
+        elapsed_ms: Math.max(0, performance.now() - started),
+      });
+      return result;
+    };
+    const checked = this.gate(request, 'read');
+    if ('failure' in checked) {
+      return fail(
+        checked.failure.status as 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
+        checked.failure.code as z.infer<typeof c.errorCodeSchema>,
+        checked.failure.message,
+      );
+    }
+    const parsed = companySynthesisRequestSchema.safeParse(request);
+    if (!parsed.success) return fail('INVALID_INPUT', 'INVALID_INPUT', 'Invalid company synthesis request');
+    const modelFailure = this.modelGate();
+    if (modelFailure) {
+      return fail(
+        modelFailure.status as 'FORBIDDEN' | 'ERROR',
+        modelFailure.code as z.infer<typeof c.errorCodeSchema>,
+        modelFailure.message,
+      );
+    }
+    let rawResult: c.CompanySynthesisResult;
+    try {
+      rawResult = await this.profile.generateCompanySynthesis({
+        ...checked.header,
+        query_text: parsed.data.query_text,
+        as_of: parsed.data.as_of,
+      });
+    } catch {
+      return fail('ERROR', 'INTERNAL_ERROR', 'Company synthesis execution failed');
+    }
+    const verified = c.companySynthesisResultSchema.safeParse(rawResult);
+    if (!verified.success || verified.data.request_id !== checked.header.request_id) {
+      return fail('ERROR', 'INCONSISTENT_STORAGE', 'Company synthesis returned an invalid contract envelope');
+    }
+    const result = verified.data;
+    this.emitProfileObserve({
+      operation: 'generateCompanySynthesis',
+      request_id: result.request_id,
+      company_id: checked.header.subject.id,
+      as_of: parsed.data.as_of,
+      status: result.status,
+      error_code: 'error' in result ? result.error.code : null,
+      principal_id: checked.header.auth.principal_id,
+      actor_type: checked.header.auth.actor_type,
+      model: this.researchProvider?.model ?? null,
       token_usage: null,
       elapsed_ms: Math.max(0, performance.now() - started),
     });
