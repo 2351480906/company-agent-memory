@@ -57,3 +57,142 @@ it('checks trusted CLI authorization before inbox bytes and runs valid import an
   delete process.env.COMPANY_AGENT_HOST_CONFIG;
   await expect(main(['ask', 'cmp_cli', '主营业务'])).rejects.toThrow('COMPANY_AGENT_HOST_CONFIG');
 });
+
+it('runs governed CLI profile and synthesis commands with pre-authorization, outbound denial and zero formal writes', async () => {
+  const directory = await temporaryDirectory('agent-cli-profile-');
+  const root = join(directory, 'data');
+  const configPath = join(directory, 'host.json');
+  const config = {
+    root,
+    auth: {
+      principal_id: 'cli_analyst',
+      actor_type: 'human' as const,
+      authorized_company_ids: ['cmp_cli'],
+      capabilities: ['read' as const, 'write' as const],
+    },
+    allow_model_outbound: true,
+    managed_companies: [{ company_id: 'cmp_cli', company_name: '演示精密（CLI）', aliases: [] }],
+  };
+  const saveConfig = async () => writeFile(configPath, JSON.stringify(config));
+  await saveConfig();
+  process.env.COMPANY_AGENT_HOST_CONFIG = configPath;
+  process.env.DEEPSEEK_API_KEY = 'controlled-test-key';
+  const output: string[] = [];
+  vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    output.push(String(chunk));
+    return true;
+  });
+
+  await main(['init-company', 'cmp_cli']);
+  await mkdir(join(root, 'inbox'));
+  await writeFile(join(root, 'inbox', 'seed.md'), '【synthetic】主营精密压铸件。');
+
+  let modelCalls = 0;
+  let seededMemoryId = '';
+  vi.spyOn(PiDeepSeekChatProvider.prototype, 'complete').mockImplementation(async (request) => {
+    modelCalls++;
+    const prompt = request.messages.at(-1)?.content ?? '';
+    const found = /document_id: ([A-Za-z0-9_-]+), chunk_id: ([A-Za-z0-9_-]+)/.exec(prompt);
+    const ref = found ? { source_type: 'document_chunk', document_id: found[1], chunk_id: found[2] } : null;
+    if (prompt.includes('【来源清单（')) {
+      return JSON.stringify({
+        company_profile: [{ topic_key: 'main_business', title: '主营业务', body_markdown: '主营精密压铸件[S1]。', source_refs: [ref], time_info: null }],
+        financial_characteristics: null,
+        major_event: null,
+        tracking_issue: null,
+        review_record: null,
+      });
+    }
+    if (prompt.includes('候选记忆')) {
+      return JSON.stringify({
+        decision_status: 'decided',
+        action: 'ADD',
+        subtype: null,
+        target_memory_id: null,
+        reason: '正式导入',
+        evidence_refs: [ref],
+        proposed_patch: null,
+        suggested_related_memory_ids: [],
+      });
+    }
+    return JSON.stringify({
+      as_of_info: '截至当前CLI正式记忆',
+      overall_stance: '【已有事实】公司主营精密压铸件。',
+      cross_dimension_clues: [],
+      highlights_and_risks: { highlights: ['主营业务明确'], risks_and_concerns: [] },
+      information_gaps: ['尚缺财务数据'],
+      follow_up_focus: ['补充年报财务指标'],
+      cited_memory_refs: [
+        { memory_id: seededMemoryId, version: 1, memory_category: 'company_profile', topic_key: 'main_business' },
+      ],
+    });
+  });
+
+  await main(['ingest', 'cmp_cli', 'seed.md', 'basic_info']);
+  const ingestOut = JSON.parse(output.at(-1)!);
+  seededMemoryId = ingestOut.candidates[0].memory_id;
+  const callsAfterSeed = modelCalls;
+
+  const dbBefore = openStorageDatabase(join(root, 'memory.db'));
+  const memCountBefore = dbBefore.prepare('SELECT COUNT(*) AS n FROM memories').get()?.n;
+  const evtCountBefore = dbBefore.prepare('SELECT COUNT(*) AS n FROM memory_events').get()?.n;
+  const publishedAt = (dbBefore.prepare('SELECT updated_at FROM memories WHERE memory_id = ?').get(seededMemoryId) as { updated_at: string }).updated_at;
+  dbBefore.close();
+
+  // Read-only principal + outbound denied: profile works with 0 model calls; synthesis returns FORBIDDEN with 0 model calls
+  config.auth.capabilities = ['read'];
+  config.allow_model_outbound = false;
+  await saveConfig();
+
+  await main(['profile', 'cmp_cli']);
+  const profileOut = JSON.parse(output.at(-1)!);
+  expect(profileOut.status).toBe('OK');
+  expect(profileOut.data.body).toContain('演示精密（CLI）');
+  expect(profileOut.data.source_memories).toEqual([{ memory_id: seededMemoryId, version: 1 }]);
+  expect(modelCalls).toBe(callsAfterSeed);
+
+  await main(['profile', 'cmp_cli', publishedAt]);
+  const histProfileOut = JSON.parse(output.at(-1)!);
+  expect(histProfileOut.status).toBe('OK');
+  expect(histProfileOut.data.as_of).toBe(publishedAt);
+  expect(modelCalls).toBe(callsAfterSeed);
+
+  await main(['synthesis', 'cmp_cli', '请给出综合观察']);
+  const deniedSynthOut = JSON.parse(output.at(-1)!);
+  expect(deniedSynthOut.status).toBe('FORBIDDEN');
+  expect(modelCalls).toBe(callsAfterSeed);
+
+  // Enable outbound for read-only synthesis (current + historical as_of)
+  config.allow_model_outbound = true;
+  await saveConfig();
+  await main(['synthesis', 'cmp_cli', '请给出综合观察', publishedAt]);
+  const synthOut = JSON.parse(output.at(-1)!);
+  expect(synthOut.status).toBe('OK');
+  expect(synthOut.data.as_of).toBe(publishedAt);
+  expect(synthOut.data.source_memories).toEqual([{ memory_id: seededMemoryId, version: 1 }]);
+  expect(modelCalls).toBe(callsAfterSeed + 1);
+
+  // Invalid CLI arguments (non-UTC as_of or spoofed extra JSON args) rejected before runtime/model
+  await expect(main(['profile', 'cmp_cli', '2025'])).rejects.toThrow('UTC as_of');
+  await expect(main(['synthesis', 'cmp_cli', '综合观察', '2025'])).rejects.toThrow('UTC as_of');
+  await expect(main(['synthesis', 'cmp_cli', '综合观察', publishedAt, '{"auth":{}}'])).rejects.toThrow('optional [as_of] only');
+
+  // Unauthorized company rejected before runtime/model
+  config.auth.authorized_company_ids = ['cmp_other'];
+  await saveConfig();
+  await expect(main(['profile', 'cmp_cli'])).rejects.toThrow('read permission required before profile');
+  await expect(main(['synthesis', 'cmp_cli', '综合观察'])).rejects.toThrow('read permission required before synthesis');
+  expect(modelCalls).toBe(callsAfterSeed + 1);
+
+  // Missing config rejected
+  delete process.env.COMPANY_AGENT_HOST_CONFIG;
+  await expect(main(['profile', 'cmp_cli'])).rejects.toThrow('COMPANY_AGENT_HOST_CONFIG');
+  await expect(main(['synthesis', 'cmp_cli', '综合观察'])).rejects.toThrow('COMPANY_AGENT_HOST_CONFIG');
+
+  // Zero formal writes verified in SQLite
+  const dbAfter = openStorageDatabase(join(root, 'memory.db'));
+  expect(dbAfter.prepare('SELECT COUNT(*) AS n FROM memories').get()?.n).toBe(memCountBefore);
+  expect(dbAfter.prepare('SELECT COUNT(*) AS n FROM memory_events').get()?.n).toBe(evtCountBefore);
+  expect(dbAfter.prepare("SELECT COUNT(*) AS n FROM memories WHERE memory_category = 'company_synthesis'").get()?.n).toBe(0);
+  dbAfter.close();
+});
