@@ -1,0 +1,386 @@
+import { Fragment, useEffect, useRef, useState } from 'react';
+import type { MemoryRecordView, MemoryWorkbenchClient } from '../services/memory-client.js';
+import type { ManualMemoryEditInput } from '../services/chat-types.js';
+import {
+  CATEGORY_MAP,
+  LIFECYCLE_LABELS,
+  MEMORY_TYPE_LABELS,
+  RISK_LABELS,
+  TOPIC_MAP,
+  TRACKING_LABELS,
+  VERIFICATION_LABELS,
+  type VerificationStatus,
+} from '../services/taxonomy.js';
+import { ChevronRightIcon, CloseIcon, EditIcon, ExternalLinkIcon } from './Icons.js';
+import { FourDimStatusBadges } from './StatusBadges.js';
+
+export function MemoryDetailDrawer({
+  client,
+  companyId,
+  record,
+  versionIndex,
+  asOf,
+  onSelectVersion,
+  onClose,
+  onOpenAnchor,
+  onCompareEvents,
+  onSaveEdit,
+}: {
+  client: MemoryWorkbenchClient;
+  companyId: string;
+  record: MemoryRecordView;
+  versionIndex: number;
+  asOf: string | null;
+  onSelectVersion: (idx: number) => void;
+  onClose: () => void;
+  onOpenAnchor: (sourceId: string, anchor: string) => void;
+  onCompareEvents: (memoryId: string) => void;
+  onSaveEdit: (input: ManualMemoryEditInput) => void;
+}) {
+  const dialogRef = useRef<HTMLElement>(null);
+  const lastFocusRef = useRef<HTMLElement | null>(null);
+  const viewed = record.versions[versionIndex] ?? record.current;
+
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState(viewed.title);
+  const [editImpression, setEditImpression] = useState(viewed.impression ?? viewed.title);
+  const [editBody, setEditBody] = useState(viewed.body);
+  const [editStatus, setEditStatus] = useState<VerificationStatus>(viewed.verification_status);
+  const [editReason, setEditReason] = useState('');
+  const [editWarning, setEditWarning] = useState('');
+
+  useEffect(() => {
+    setEditing(false);
+    setEditTitle(viewed.title);
+    setEditImpression(viewed.impression ?? viewed.title);
+    setEditBody(viewed.body);
+    setEditStatus(viewed.verification_status);
+    setEditReason('');
+    setEditWarning('');
+  }, [record.memory_id, viewed.version]);
+
+  useEffect(() => {
+    lastFocusRef.current = document.activeElement as HTMLElement | null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    dialogRef.current?.focus();
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      lastFocusRef.current?.focus();
+    };
+  }, [record.memory_id]);
+
+  const canEdit = versionIndex === 0 && asOf === null;
+
+  const renderBodyWithClickableSources = (body: string) => {
+    const tokens = body.split(/(\[S\d+\])/g);
+    return tokens.map((tok, idx) => {
+      const m = tok.match(/^\[S(\d+)\]$/);
+      if (!m) return <Fragment key={idx}>{tok}</Fragment>;
+      const refIdx = Number(m[1]) - 1;
+      const binding = viewed.source_refs[refIdx];
+      const resolved = binding ? client.resolveAnchor(companyId, binding.anchor) : undefined;
+      if (!binding || !resolved) {
+        return (
+          <span key={idx} className="inline-source-sup is-static">
+            {tok}
+          </span>
+        );
+      }
+      return (
+        <button
+          type="button"
+          key={idx}
+          className="inline-source-sup"
+          title={`跳转原文：${resolved.source.title} · ${binding.anchor}`}
+          onClick={() => onOpenAnchor(resolved.source.id, binding.anchor)}
+        >
+          {tok}
+        </button>
+      );
+    });
+  };
+
+  return (
+    <div
+      className="backdrop"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
+    >
+      <aside
+        className="drawer"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="memory-drawer-title"
+        tabIndex={-1}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') onClose();
+          if (event.key === 'Tab') {
+            const controls = Array.from(
+              dialogRef.current?.querySelectorAll<HTMLElement>(
+                'button, a[href], select, input, textarea, [tabindex="0"]',
+              ) ?? [],
+            );
+            const first = controls[0];
+            const last = controls[controls.length - 1];
+            if (event.shiftKey && (document.activeElement === first || document.activeElement === dialogRef.current)) {
+              event.preventDefault();
+              last?.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first?.focus();
+            }
+          }
+        }}
+      >
+        <header className="drawer-header">
+          <div>
+            <small>
+              {viewed.memory_id} · {CATEGORY_MAP[viewed.memory_category].label} ·{' '}
+              {TOPIC_MAP[viewed.topic_key]?.label ?? viewed.topic_key}
+            </small>
+            <h3 id="memory-drawer-title">{viewed.title}</h3>
+          </div>
+          <button type="button" className="drawer-close" aria-label="关闭记忆详情" onClick={onClose}>
+            <CloseIcon size={15} />
+          </button>
+        </header>
+
+        <div className="drawer-content">
+          <div className="drawer-section-head">
+            <FourDimStatusBadges snapshot={viewed} showCategory={false} showTopic={false} />
+            {canEdit && !editing && (
+              <button type="button" className="outline-button" onClick={() => setEditing(true)}>
+                <EditIcon size={13} />
+                <span>修订 / 核验</span>
+              </button>
+            )}
+          </div>
+
+          {editing ? (
+            <form
+              className="edit-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const maxRef = viewed.source_refs.length;
+                const citedNums = Array.from(editBody.matchAll(/\[S(\d+)\]/g)).map((m) => Number(m[1]));
+                const invalidRef = citedNums.find((n) => n < 1 || n > maxRef);
+                if (invalidRef !== undefined) {
+                  setEditWarning(`来源标记 [S${invalidRef}] 超出当前版本来源范围（1–${maxRef}），请核对后再保存。`);
+                  return;
+                }
+                setEditWarning('');
+                onSaveEdit({
+                  company_id: companyId,
+                  memory_id: record.memory_id,
+                  title: editTitle,
+                  impression: editImpression,
+                  body: editBody,
+                  verification_status: editStatus,
+                  change_reason: editReason || '人工审阅修订并生成不可变新版本（前端演示态）',
+                });
+                setEditing(false);
+              }}
+            >
+              <div className="section-kicker">
+                人工审阅修订 · 生成不可变新版本 v{viewed.version + 1}（不覆盖旧快照）
+              </div>
+              <label>
+                记忆标题
+                <input
+                  aria-label="编辑记忆标题"
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                />
+              </label>
+              <label>
+                一句话印象（列表摘要）
+                <input
+                  aria-label="编辑一句话印象"
+                  value={editImpression}
+                  onChange={(e) => setEditImpression(e.target.value)}
+                />
+              </label>
+              <label>
+                记忆正文（有效来源标记：[S1]–[S{viewed.source_refs.length}]）
+                <textarea
+                  aria-label="编辑记忆正文"
+                  rows={4}
+                  value={editBody}
+                  onChange={(e) => {
+                    setEditBody(e.target.value);
+                    setEditWarning('');
+                  }}
+                />
+              </label>
+              {editWarning && (
+                <div className="edit-warning" role="alert">
+                  {editWarning}
+                </div>
+              )}
+              <label>
+                核验状态（人工确认）
+                <select
+                  aria-label="编辑核验状态"
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as VerificationStatus)}
+                >
+                  {Object.entries(VERIFICATION_LABELS).map(([k, label]) => (
+                    <option key={k} value={k}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                变更说明
+                <input
+                  aria-label="编辑变更说明"
+                  placeholder="说明修订或核验理由"
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                />
+              </label>
+              <div className="badge-row" style={{ justifyContent: 'flex-end' }}>
+                <button type="button" className="outline-button" onClick={() => setEditing(false)}>
+                  取消
+                </button>
+                <button type="submit" className="primary-button">
+                  保存为 v{viewed.version + 1}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <p className="memory-card-body">{renderBodyWithClickableSources(viewed.body)}</p>
+          )}
+
+          <div className="meta-grid">
+            <div className="meta-cell">
+              <small>查看版本</small>
+              <b>
+                v{viewed.version}
+                {versionIndex === 0 ? ' · 当前最新' : ' · 历史快照'}
+              </b>
+            </div>
+            <div className="meta-cell">
+              <small>发布日期</small>
+              <b>{viewed.changed_at.slice(0, 10)}</b>
+            </div>
+            <div className="meta-cell">
+              <small>记忆类型</small>
+              <b>{MEMORY_TYPE_LABELS[viewed.memory_type]}</b>
+            </div>
+            <div className="meta-cell">
+              <small>生命周期 / 核验</small>
+              <b>
+                {LIFECYCLE_LABELS[viewed.lifecycle_status]} / {VERIFICATION_LABELS[viewed.verification_status]}
+              </b>
+            </div>
+            <div className="meta-cell">
+              <small>跟踪 / 风险</small>
+              <b>
+                {viewed.tracking_status ? TRACKING_LABELS[viewed.tracking_status] : '不适用'}
+                {viewed.risk_status ? ` · ${RISK_LABELS[viewed.risk_status]}` : ''}
+              </b>
+            </div>
+            <div className="meta-cell">
+              <small>业务时间</small>
+              <b>
+                {viewed.report_periods.length > 0
+                  ? viewed.report_periods.join(' / ')
+                  : viewed.event_time ?? viewed.work_time ?? viewed.status_as_of ?? '长期有效'}
+              </b>
+            </div>
+          </div>
+
+          {viewed.competing_hypotheses && viewed.competing_hypotheses.length > 0 && (
+            <div className="hypothesis-panel">
+              <div className="drawer-section-head">
+                <b className="hypothesis-title">竞争性风险假设（保留提出主体，未升级为事实）</b>
+              </div>
+              {viewed.competing_hypotheses.map((hyp) => (
+                <div key={hyp.id} className="hypothesis-card">
+                  <div className="badge-row">
+                    <span className="status-badge tone-unverified">{hyp.proponent}</span>
+                    <span className="status-badge tone-pending">{hyp.status}</span>
+                  </div>
+                  <p className="hypothesis-copy">{hyp.summary}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="drawer-section">
+            <div className="drawer-section-head">
+              <b className="drawer-section-title">来源依据</b>
+              <small className="muted-copy">{viewed.source_refs.length} 处引用</small>
+            </div>
+            {viewed.source_refs.map((binding) => {
+              const resolved = client.resolveAnchor(companyId, binding.anchor);
+              if (!resolved) return null;
+              return (
+                <button
+                  type="button"
+                  key={`${binding.marker}-${binding.anchor}`}
+                  className="evidence-row"
+                  onClick={() => onOpenAnchor(resolved.source.id, binding.anchor)}
+                >
+                  <span className="citation-code">{binding.marker}</span>
+                  <div className="evidence-row-copy">
+                    <b>
+                      {resolved.source.title}（{resolved.source.kind_label}）
+                    </b>
+                    <small>
+                      {binding.anchor} · {resolved.segment.title}
+                    </small>
+                  </div>
+                  <span className="evidence-row-icon" aria-hidden="true">
+                    <ExternalLinkIcon size={13} />
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="drawer-section">
+            <div className="drawer-section-head">
+              <b className="drawer-section-title">版本历史</b>
+              <small className="muted-copy">{record.versions.length} 个快照</small>
+            </div>
+            {record.versions.map((snap, idx) => (
+              <button
+                type="button"
+                key={snap.version}
+                className={`history-button ${idx === versionIndex ? 'is-selected' : ''}`}
+                onClick={() => onSelectVersion(idx)}
+              >
+                <div className="drawer-section-head">
+                  <b>
+                    v{snap.version}
+                    {idx === 0 ? ' · 当前' : ' · 历史'}
+                  </b>
+                  <small>
+                    {snap.changed_at.slice(0, 10)} · {VERIFICATION_LABELS[snap.verification_status]}
+                  </small>
+                </div>
+                <p>{snap.change_reason}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <footer className="drawer-footer">
+          <span>修订仅追加不可变新版本，历史快照完整保留</span>
+          {record.versions.length > 1 && (
+            <button type="button" className="primary-button" onClick={() => onCompareEvents(record.memory_id)}>
+              <span>在版本演进中对比</span>
+              <ChevronRightIcon size={13} />
+            </button>
+          )}
+        </footer>
+      </aside>
+    </div>
+  );
+}

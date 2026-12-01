@@ -1,0 +1,808 @@
+import { useRef, useState } from 'react';
+import type {
+  CompanyOverview,
+  CompanyProfileView,
+  CompanySynthesisView,
+  MemoryEventView,
+  MemoryRecordView,
+  MemoryWorkbenchClient,
+  SourceDocumentView,
+} from '../services/memory-client.js';
+import {
+  downloadMarkdownText,
+  UPLOAD_COMPANY_OPTIONS,
+  type LocalPreviewState,
+} from '../services/pdf-upload.js';
+import {
+  CATEGORY_MAP,
+  LIFECYCLE_LABELS,
+  MEMORY_CATEGORIES,
+  TOPIC_MAP,
+  TOPIC_ORDER,
+  VERIFICATION_LABELS,
+  type EventAction,
+  type LifecycleStatus,
+  type VerificationStatus,
+} from '../services/taxonomy.js';
+import {
+  ArrowLeftIcon,
+  ArrowRightIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ChevronUpIcon,
+  CloseIcon,
+  DownloadIcon,
+  MenuIcon,
+  MessageIcon,
+  SearchIcon,
+  SlidersIcon,
+  UploadIcon,
+} from './Icons.js';
+import { InlineSynthesisBlock } from './InlineSynthesisBlock.js';
+import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadges.js';
+
+export type LibraryTab = 'profile' | 'evolution' | 'sources';
+
+export function MemoryLibraryWorkspace({
+  client,
+  companies,
+  selectedCompanyId,
+  activeTab,
+  asOf,
+  profile,
+  synthesis,
+  events,
+  sources,
+  activeEventId,
+  selectedSourceId,
+  highlightedAnchor,
+  sourceQuery,
+  uploadCompanyId,
+  pdfUploading,
+  preview,
+  notice,
+  onClearNotice,
+  onOpenMobileNav,
+  onSelectCompany,
+  onChangeTab,
+  onChangeAsOf,
+  onExportProfile,
+  onStartChatForCompany,
+  onBackToChat,
+  onOpenMemory,
+  onOpenMemoryVersion,
+  onSelectEvent,
+  onSelectSource,
+  onSourceQueryChange,
+  onUploadCompanyChange,
+  onFileUpload,
+  onClosePreview,
+  onOpenAnchor,
+}: {
+  client: MemoryWorkbenchClient;
+  companies: CompanyOverview[];
+  selectedCompanyId: string | null;
+  activeTab: LibraryTab;
+  asOf: string | null;
+  profile: CompanyProfileView | null;
+  synthesis: CompanySynthesisView | null;
+  events: MemoryEventView[];
+  sources: SourceDocumentView[];
+  activeEventId: string | null;
+  selectedSourceId: string;
+  highlightedAnchor: string | null;
+  sourceQuery: string;
+  uploadCompanyId: string;
+  pdfUploading: boolean;
+  preview: LocalPreviewState | null;
+  notice: string;
+  onClearNotice: () => void;
+  onOpenMobileNav: () => void;
+  onSelectCompany: (companyId: string | null) => void;
+  onChangeTab: (tab: LibraryTab) => void;
+  onChangeAsOf: (asOf: string | null) => void;
+  onExportProfile: () => void;
+  onStartChatForCompany: (companyName: string) => void;
+  onBackToChat: () => void;
+  onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void;
+  onOpenMemoryVersion: (memoryId: string, version: number) => void;
+  onSelectEvent: (eventId: string) => void;
+  onSelectSource: (sourceId: string) => void;
+  onSourceQueryChange: (val: string) => void;
+  onUploadCompanyChange: (val: string) => void;
+  onFileUpload: (file: File) => Promise<void>;
+  onClosePreview: () => void;
+  onOpenAnchor: (sourceId: string, anchor: string) => void;
+}) {
+  const [companyQuery, setCompanyQuery] = useState('');
+  const [onlyAlerts, setOnlyAlerts] = useState(false);
+
+  const [showFilters, setShowFilters] = useState(false);
+  const [showGaps, setShowGaps] = useState(false);
+  const [memSearch, setMemSearch] = useState('');
+  const [verificationFilter, setVerificationFilter] = useState<VerificationStatus | 'all'>('all');
+  const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleStatus | 'all'>('active');
+  const [actionFilter, setActionFilter] = useState<EventAction | 'ALL'>('ALL');
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  // ============================================================================
+  // LEVEL 1: Multi-Company Card Wall (Swiss-minimalist directory)
+  // ============================================================================
+  if (!selectedCompanyId || !profile || !synthesis) {
+    const companyCards = companies.map((comp) => {
+      const p = client.getCompanyProfile(comp.company_id, null);
+      const s = client.getCompanySynthesis(comp.company_id, null);
+      const pendingCount = p.memories.filter(
+        (m) => m.current.verification_status === 'pending' || m.current.verification_status === 'unverified',
+      ).length;
+      const hasAlert = p.disputed_count > 0 || p.risk_count > 0 || pendingCount > 0;
+      return { comp, profile: p, synthesis: s, pendingCount, hasAlert };
+    });
+
+    const alertTotal = companyCards.filter((item) => item.hasAlert).length;
+    const filteredCards = companyCards.filter(({ comp, hasAlert }) => {
+      if (onlyAlerts && !hasAlert) return false;
+      if (!companyQuery.trim()) return true;
+      const q = companyQuery.trim().toLowerCase();
+      return `${comp.name} ${comp.code} ${comp.sector}`.toLowerCase().includes(q);
+    });
+
+    return (
+      <main className="library-main" aria-label="企业记忆库工作台">
+        <header className="chat-topbar">
+          <div className="chat-topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-label="打开导航菜单"
+              onClick={onOpenMobileNav}
+            >
+              <MenuIcon size={16} />
+            </button>
+            <span className="chat-topbar-title">企业记忆库</span>
+          </div>
+
+          <div className="chat-topbar-right">
+            <button type="button" className="panel-toggle-btn" onClick={onBackToChat}>
+              <span>返回对话</span>
+            </button>
+          </div>
+        </header>
+
+        {notice && (
+          <div className="action-notice" role="status">
+            <span>{notice}</span>
+            <button type="button" className="icon-dismiss-btn" aria-label="关闭提示" onClick={onClearNotice}>
+              <CloseIcon size={14} />
+            </button>
+          </div>
+        )}
+
+        <div className="library-scroll">
+          <div className="library-wall-container">
+            <div className="wall-intro">
+              <h1>已归档企业记忆</h1>
+              <p>选择企业卡片，查看结构化记忆印象、版本演进与原始出处</p>
+            </div>
+
+            <div className="wall-toolbar">
+              <div className="company-pills">
+                <button
+                  type="button"
+                  className={`company-pill-btn ${!onlyAlerts ? 'is-selected' : ''}`}
+                  onClick={() => setOnlyAlerts(false)}
+                >
+                  全部企业 ({companies.length})
+                </button>
+                <button
+                  type="button"
+                  className={`company-pill-btn ${onlyAlerts ? 'is-selected' : ''}`}
+                  onClick={() => setOnlyAlerts(true)}
+                >
+                  仅看异常 ({alertTotal})
+                </button>
+              </div>
+
+              <div className="search-field">
+                <span className="search-field-icon" aria-hidden="true">
+                  <SearchIcon size={14} />
+                </span>
+                <input
+                  className="company-search-input"
+                  aria-label="搜索企业库"
+                  placeholder="搜索企业名称或行业…"
+                  value={companyQuery}
+                  onChange={(e) => setCompanyQuery(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="company-wall-grid" aria-label="企业卡片墙">
+              {filteredCards.map(({ comp, profile: p, synthesis: s, pendingCount }) => (
+                <button
+                  type="button"
+                  key={comp.company_id}
+                  className="company-wall-card"
+                  onClick={() => {
+                    onSelectCompany(comp.company_id);
+                    onChangeTab('profile');
+                    setMemSearch('');
+                    setVerificationFilter('all');
+                    setLifecycleFilter('active');
+                    setShowFilters(false);
+                    setShowGaps(false);
+                  }}
+                >
+                  <div className="wall-card-top">
+                    <span className="wall-avatar" aria-hidden="true">
+                      {comp.name.slice(0, 1)}
+                    </span>
+                    <div className="wall-card-identity">
+                      <div className="wall-card-title-row">
+                        <h3>{comp.name}</h3>
+                        <span className="wall-card-code">{comp.code}</span>
+                      </div>
+                      <span className="wall-card-sector">{comp.sector.replace(/^专精特新\s*·\s*/, '')}</span>
+                    </div>
+                  </div>
+
+                  <p className="wall-card-summary">{s.card_stance}</p>
+
+                  <div className="wall-card-foot">
+                    <span className="badge-row">
+                      {p.disputed_count > 0 && (
+                        <span className="status-badge tone-disputed">争议 {p.disputed_count}</span>
+                      )}
+                      {p.risk_count > 0 && (
+                        <span className="status-badge tone-risk">风险 {p.risk_count}</span>
+                      )}
+                      {pendingCount > 0 && (
+                        <span className="status-badge tone-pending">待复核 {pendingCount}</span>
+                      )}
+                      {p.disputed_count === 0 && p.risk_count === 0 && pendingCount === 0 && (
+                        <span className="wall-card-clean">
+                          <i className="wall-clean-dot" />
+                          <span>正常</span>
+                        </span>
+                      )}
+                    </span>
+                    <span className="wall-card-foot-right">
+                      <span className="wall-card-count">{p.memories.length} 条</span>
+                      <span className="wall-arrow-circle" aria-hidden="true">
+                        <ArrowRightIcon size={13} />
+                      </span>
+                    </span>
+                  </div>
+                </button>
+              ))}
+            </div>
+
+            {filteredCards.length === 0 && (
+              <div className="panel-card empty-state">
+                <b>未找到匹配企业</b>
+              </div>
+            )}
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  // ============================================================================
+  // LEVEL 2: Focused Single-Company Detail View (inline 6th-category 综合观察)
+  // ============================================================================
+  const searchRes = client.searchMemories({
+    company_id: selectedCompanyId,
+    query_text: memSearch,
+    as_of: asOf,
+    category: 'all',
+    topic_key: 'all',
+    verified_only: false,
+    verification_status: verificationFilter,
+    lifecycle_status: lifecycleFilter,
+    tracking_status: 'all',
+    risk_status: 'all',
+    report_period: 'all',
+  });
+
+  const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
+  const visibleEvents =
+    actionFilter === 'ALL' ? events : events.filter((evt) => evt.action === actionFilter);
+  const currentEvent =
+    visibleEvents.find((evt) => evt.event_id === activeEventId) ?? visibleEvents[0] ?? null;
+
+  const visibleSources = sources.filter((doc) => {
+    if (!sourceQuery.trim()) return true;
+    const hay = `${doc.id} ${doc.title} ${doc.kind_label}`.toLowerCase();
+    return hay.includes(sourceQuery.trim().toLowerCase());
+  });
+  const activeSource =
+    visibleSources.find((s) => s.id === selectedSourceId) ?? visibleSources[0] ?? sources[0] ?? null;
+
+  return (
+    <main className="library-main" aria-label="企业记忆库工作台">
+      <header className="chat-topbar">
+        <div className="chat-topbar-left">
+          <button
+            type="button"
+            className="mobile-menu-btn"
+            aria-label="打开导航菜单"
+            onClick={onOpenMobileNav}
+          >
+            <MenuIcon size={16} />
+          </button>
+          <button
+            type="button"
+            className="back-link-btn"
+            onClick={() => onSelectCompany(null)}
+          >
+            <ArrowLeftIcon size={14} />
+            <span>全部企业</span>
+          </button>
+          <span className="topbar-sep">/</span>
+          <span className="chat-topbar-title">{profile.company.name}</span>
+        </div>
+
+        <div className="chat-topbar-right">
+          <button type="button" className="panel-toggle-btn" onClick={onBackToChat}>
+            <span>返回对话</span>
+          </button>
+        </div>
+      </header>
+
+      {notice && (
+        <div className="action-notice" role="status">
+          <span>{notice}</span>
+          <button type="button" className="icon-dismiss-btn" aria-label="关闭提示" onClick={onClearNotice}>
+            <CloseIcon size={14} />
+          </button>
+        </div>
+      )}
+
+      <div className="library-scroll">
+        <div className="library-focused-container">
+          {/* Company Header with Inline 6th-Category Synthesis directly below company name */}
+          <section className="company-summary-head">
+            <div className="company-summary-top">
+              <div className="company-summary-title-group">
+                <h1>{profile.company.name}</h1>
+                <span className="company-summary-sector">{profile.company.sector}</span>
+              </div>
+
+              <div className="company-summary-actions">
+                <select
+                  className={`compact-asof-select ${asOf ? 'is-historical' : ''}`}
+                  aria-label="记忆库历史时间点 as_of"
+                  value={asOf ?? ''}
+                  onChange={(e) => onChangeAsOf(e.target.value || null)}
+                >
+                  {profile.company.as_of_presets.map((preset) => (
+                    <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
+                      {preset.label}
+                    </option>
+                  ))}
+                </select>
+                <button type="button" className="outline-button" onClick={onExportProfile}>
+                  <DownloadIcon size={14} />
+                  <span>导出画像</span>
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => onStartChatForCompany(profile.company.name)}
+                >
+                  <MessageIcon size={14} />
+                  <span>发起对话</span>
+                </button>
+              </div>
+            </div>
+
+            <InlineSynthesisBlock
+              synthesis={synthesis}
+              onOpenMemoryVersion={onOpenMemoryVersion}
+            />
+          </section>
+
+          {asOf && (
+            <div className="historical-banner" role="note">
+              <span>历史快照回放中（截至 {asOf.slice(0, 10)}）</span>
+              <button type="button" className="link-button" onClick={() => onChangeAsOf(null)}>
+                返回最新
+              </button>
+            </div>
+          )}
+
+          {/* Crisp 3-Tab Bar */}
+          <div className="library-tabs-row">
+            <nav className="library-tabs" role="tablist" aria-label="企业记忆库功能视图">
+              {(
+                [
+                  ['profile', `记忆印象 (${profile.memories.length})`],
+                  ['evolution', `演进 (${events.length})`],
+                  ['sources', `原始出处 (${sources.length})`],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  type="button"
+                  role="tab"
+                  key={key}
+                  aria-selected={activeTab === key}
+                  className={`library-tab ${activeTab === key ? 'active' : ''}`}
+                  onClick={() => onChangeTab(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            {activeTab === 'profile' && (
+              <button
+                type="button"
+                className="subtle-tool-btn"
+                onClick={() => setShowFilters((v) => !v)}
+              >
+                <SlidersIcon size={13} />
+                <span>{showFilters ? '收起筛选' : '筛选'}</span>
+              </button>
+            )}
+          </div>
+
+          {/* TAB 1: SCANNABLE 5-CATEGORY IMPRESSION SECTIONS */}
+          {activeTab === 'profile' && (
+            <div className="section-stack">
+              {showFilters && (
+                <div className="panel-card compact-filter-bar">
+                  <input
+                    aria-label="记忆库关键词筛选"
+                    placeholder="按关键词筛选…"
+                    value={memSearch}
+                    onChange={(e) => setMemSearch(e.target.value)}
+                  />
+                  <select
+                    aria-label="核验状态筛选"
+                    value={verificationFilter}
+                    onChange={(e) => setVerificationFilter(e.target.value as VerificationStatus | 'all')}
+                  >
+                    <option value="all">全部核验状态</option>
+                    {Object.entries(VERIFICATION_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>
+                        {v}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="生命周期筛选"
+                    value={lifecycleFilter}
+                    onChange={(e) => setLifecycleFilter(e.target.value as LifecycleStatus | 'all')}
+                  >
+                    <option value="active">{LIFECYCLE_LABELS.active}</option>
+                    <option value="all">含已失效</option>
+                    <option value="invalidated">仅已失效</option>
+                  </select>
+                </div>
+              )}
+
+              {MEMORY_CATEGORIES.map((cat) => {
+                const items = searchRes.hits
+                  .filter((m) => m.current.memory_category === cat.key)
+                  .sort(
+                    (a, b) =>
+                      (TOPIC_ORDER[a.current.topic_key] ?? 999) -
+                      (TOPIC_ORDER[b.current.topic_key] ?? 999),
+                  );
+                if (items.length === 0) return null;
+                return (
+                  <section key={cat.key} className="memory-section">
+                    <div className="memory-section-head">
+                      <h3 className="memory-section-title">{cat.label}</h3>
+                      <span className="memory-section-count">{items.length}</span>
+                    </div>
+                    <div className="impression-tile-grid">
+                      {items.map((rec) => (
+                        <MemoryCard
+                          key={rec.memory_id}
+                          record={rec}
+                          variant="tile"
+                          onOpen={() => onOpenMemory(rec, 0)}
+                        />
+                      ))}
+                    </div>
+                  </section>
+                );
+              })}
+
+              {searchRes.hits.length === 0 && (
+                <div className="panel-card empty-state">
+                  <b>暂无匹配记忆</b>
+                </div>
+              )}
+
+              <div className="gaps-disclosure">
+                <button
+                  type="button"
+                  className="gaps-disclosure-btn"
+                  onClick={() => setShowGaps((v) => !v)}
+                >
+                  <span>
+                    信息缺口 · 核心 P0 缺 {p0Gaps.length} 项（共 {profile.information_gaps.length} 个未覆盖主题）
+                  </span>
+                  <span className="inline-icon-label">
+                    <span>{showGaps ? '收起' : '展开查看'}</span>
+                    {showGaps ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
+                  </span>
+                </button>
+                {showGaps && (
+                  <div className="badge-row gaps-pill-list">
+                    {p0Gaps.map((g) => (
+                      <span key={g.topic_key} className="gap-pill is-p0">
+                        P0 · {g.label}
+                      </span>
+                    ))}
+                    {profile.information_gaps
+                      .filter((g) => !g.is_core_p0)
+                      .slice(0, 12)
+                      .map((g) => (
+                        <span key={g.topic_key} className="gap-pill">
+                          {CATEGORY_MAP[g.category].shortLabel} · {g.label}
+                        </span>
+                      ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB 2: EVOLUTION & DIFF */}
+          {activeTab === 'evolution' && (
+            <div className="tab-stack">
+              <div className="pill-filter-row">
+                {(
+                  [
+                    ['ALL', '全部'],
+                    ['ADD', '新增'],
+                    ['UPDATE', '更新'],
+                    ['FLAG_DISPUTE', '争议'],
+                    ['INVALIDATE', '失效'],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    type="button"
+                    key={k}
+                    className={`pill-btn ${actionFilter === k ? 'active' : ''}`}
+                    onClick={() => setActionFilter(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              {visibleEvents.length === 0 || !currentEvent ? (
+                <div className="panel-card empty-state">
+                  <b>暂无演进记录</b>
+                </div>
+              ) : (
+                <div className="library-split-pane">
+                  <aside className="memory-row-list">
+                    {visibleEvents.map((evt) => (
+                      <button
+                        type="button"
+                        key={evt.event_id}
+                        className={`history-button ${currentEvent.event_id === evt.event_id ? 'is-selected' : ''}`}
+                        onClick={() => onSelectEvent(evt.event_id)}
+                      >
+                        <div className="drawer-section-head">
+                          <b>{TOPIC_MAP[evt.topic_key]?.label ?? evt.topic_key}</b>
+                          <small>{evt.changed_at.slice(0, 10)}</small>
+                        </div>
+                        <p>{evt.diff_summary}</p>
+                      </button>
+                    ))}
+                  </aside>
+
+                  <section className="panel-card detail-stack">
+                    <div className="drawer-section-head">
+                      <EventActionBadge action={currentEvent.action} subtype={currentEvent.subtype} />
+                      <button
+                        type="button"
+                        className="link-button"
+                        onClick={() => {
+                          const rec = client.getMemoryRecord(selectedCompanyId, currentEvent.memory_id, asOf);
+                          if (rec) onOpenMemory(rec, 0);
+                        }}
+                      >
+                        <span>打开详情</span>
+                        <ChevronRightIcon size={13} />
+                      </button>
+                    </div>
+
+                    <div className="compare-grid">
+                      <article className="compare-box">
+                        <b className="compare-title">
+                          变更前（{currentEvent.before_snapshot ? `v${currentEvent.before_snapshot.version}` : '新建'}）
+                        </b>
+                        {currentEvent.before_snapshot ? (
+                          <>
+                            <FourDimStatusBadges snapshot={currentEvent.before_snapshot} />
+                            <p>{currentEvent.before_snapshot.body}</p>
+                          </>
+                        ) : (
+                          <p className="muted-copy">首次建立记忆</p>
+                        )}
+                      </article>
+
+                      <article className={`compare-box ${currentEvent.action === 'FLAG_DISPUTE' ? 'is-dispute' : 'is-after'}`}>
+                        <b className="compare-title">变更后（v{currentEvent.after_snapshot.version}）</b>
+                        <FourDimStatusBadges snapshot={currentEvent.after_snapshot} />
+                        <p>{currentEvent.after_snapshot.body}</p>
+                      </article>
+                    </div>
+
+                    {currentEvent.dispute_sides && currentEvent.dispute_sides.length > 0 && (
+                      <div className="hypothesis-panel">
+                        <b className="hypothesis-title">争议双方来源对比</b>
+                        <div className="compare-grid">
+                          {currentEvent.dispute_sides.map((side) => (
+                            <div key={side.label} className="hypothesis-card">
+                              <b className="compare-title">{side.label}</b>
+                              <p className="hypothesis-copy">{side.stance}</p>
+                              {side.anchors.map((anc) => {
+                                const resolved = client.resolveAnchor(selectedCompanyId, anc);
+                                if (!resolved) return null;
+                                return (
+                                  <button
+                                    type="button"
+                                    key={anc}
+                                    className="link-button"
+                                    onClick={() => onOpenAnchor(resolved.source.id, anc)}
+                                  >
+                                    <span>原文 {anc}</span>
+                                    <ChevronRightIcon size={12} />
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* TAB 3: PROVENANCE SOURCES & PDF PREPROCESSING */}
+          {activeTab === 'sources' && (
+            <div className="tab-stack">
+              <div className="panel-card compact-filter-bar">
+                <input
+                  aria-label="筛选来源"
+                  placeholder="搜索出处材料…"
+                  value={sourceQuery}
+                  onChange={(e) => onSourceQueryChange(e.target.value)}
+                />
+                <select
+                  aria-label="PDF 归属企业"
+                  disabled={pdfUploading}
+                  value={uploadCompanyId}
+                  onChange={(e) => onUploadCompanyChange(e.target.value)}
+                >
+                  {UPLOAD_COMPANY_OPTIONS.map((opt) => (
+                    <option key={opt.value || 'unassigned'} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="outline-button"
+                  disabled={pdfUploading}
+                  onClick={() => fileRef.current?.click()}
+                >
+                  <UploadIcon size={14} />
+                  <span>{pdfUploading ? '解析中…' : '上传 PDF / 预览文本'}</span>
+                </button>
+                <input
+                  ref={fileRef}
+                  className="visually-hidden"
+                  type="file"
+                  accept=".pdf,.txt,.md"
+                  disabled={pdfUploading}
+                  aria-label="上传 PDF 或本地文本"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (!file) return;
+                    await onFileUpload(file);
+                  }}
+                />
+              </div>
+
+              {preview && (
+                <section className="local-preview">
+                  <div className="drawer-section-head">
+                    <b>
+                      {preview.origin === 'reused'
+                        ? '命中数据集（直接复用）'
+                        : preview.origin === 'needs_review'
+                          ? '已解析（待人工复核）'
+                          : preview.origin === 'converted'
+                            ? '已自动解析并保存'
+                            : '本地预览'}{' '}
+                      · {preview.name}
+                    </b>
+                    <div className="badge-row">
+                      {preview.origin !== 'local' && (
+                        <button
+                          type="button"
+                          className="link-button"
+                          onClick={() => downloadMarkdownText(preview.name, preview.text)}
+                        >
+                          <DownloadIcon size={13} />
+                          <span>下载 Markdown</span>
+                        </button>
+                      )}
+                      <button type="button" className="link-button" onClick={onClosePreview}>
+                        <CloseIcon size={13} />
+                        <span>关闭</span>
+                      </button>
+                    </div>
+                  </div>
+                  <pre>{preview.text || '（文件内容为空）'}</pre>
+                </section>
+              )}
+
+              <div className="library-split-pane">
+                <aside className="memory-row-list">
+                  {visibleSources.map((doc) => (
+                    <button
+                      type="button"
+                      key={doc.id}
+                      className={`history-button ${activeSource?.id === doc.id ? 'is-selected' : ''}`}
+                      onClick={() => onSelectSource(doc.id)}
+                    >
+                      <div className="drawer-section-head">
+                        <b>{doc.title}</b>
+                        <small>{doc.kind_label}</small>
+                      </div>
+                      <small className="muted-copy">
+                        {doc.published_at} · {doc.segments.length} 段
+                      </small>
+                    </button>
+                  ))}
+                </aside>
+
+                {activeSource && (
+                  <section className="panel-card detail-stack">
+                    <h2 className="source-doc-title">{activeSource.title}</h2>
+                    {activeSource.segments.map((seg) => (
+                      <article
+                        key={seg.anchor}
+                        className={`evidence-section ${highlightedAnchor === seg.anchor ? 'highlighted' : ''} ${
+                          seg.role === 'assistant' ? 'is-assistant' : ''
+                        }`}
+                      >
+                        <div className="badge-row">
+                          <span className="citation-code">{seg.anchor}</span>
+                          <b className="segment-title">{seg.title}</b>
+                          {seg.speaker_label && (
+                            <span
+                              className={`status-badge ${seg.role === 'assistant' ? 'tone-unverified' : 'tone-verified'}`}
+                            >
+                              {seg.speaker_label}
+                            </span>
+                          )}
+                        </div>
+                        <blockquote>{seg.text}</blockquote>
+                      </article>
+                    ))}
+                  </section>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </main>
+  );
+}
