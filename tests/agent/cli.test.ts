@@ -118,12 +118,12 @@ it('runs governed CLI profile and synthesis commands with pre-authorization, out
       });
     }
     return JSON.stringify({
-      as_of_info: '截至当前CLI正式记忆',
-      overall_stance: '【已有事实】公司主营精密压铸件。',
+      as_of_info: { text: '截至当前CLI正式记忆', citation_keys: ['MREF_1'] },
+      overall_stance: { text: '【已有事实】公司主营精密压铸件。', citation_keys: ['MREF_1'] },
       cross_dimension_clues: [],
-      highlights_and_risks: { highlights: ['主营业务明确'], risks_and_concerns: [] },
-      information_gaps: ['尚缺财务数据'],
-      follow_up_focus: ['补充年报财务指标'],
+      highlights_and_risks: { highlights: [{ text: '主营业务明确', citation_keys: ['MREF_1'] }], risks_and_concerns: [] },
+      information_gaps: [{ text: '尚缺财务数据', citation_keys: [] }],
+      follow_up_focus: [{ text: '补充年报财务指标', citation_keys: [] }],
       cited_memory_refs: [
         { memory_id: seededMemoryId, version: 1, memory_category: 'company_profile', topic_key: 'main_business' },
       ],
