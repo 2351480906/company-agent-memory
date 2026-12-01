@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C003_doc_007_2024年半年度报告.pdf",
+  "source_sha256": "be60ed6e7462f443c41078fd67a63a14e28979ac7aafb05e120402a00953346d",
+  "tier": "flash",
+  "pages": "1-50",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:26:59.039740+00:00",
+  "completed_at_utc": "2026-12-01T00:27:23.469059+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C003_doc_007_2024年半年度报告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-50",
+    "--ocr-mode",
+    "txt"
+  ]
+}

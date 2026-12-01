@@ -1,0 +1,14 @@
+{
+  "source_pdf": "../../original/C004_doc_007_关于购买资产暨关联交易的公告.pdf",
+  "tier": "flash",
+  "ocr_mode": "txt",
+  "total_pages": 18,
+  "chunks": [
+    {
+      "pages": "1-18",
+      "folder": "chunks\\C004_doc_007_关于购买资产暨关联交易的公告__pages_1to18__flash_txt",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": []
+}

@@ -1,0 +1,15 @@
+{
+  "source_pdf": "../../original/C004_doc_008_国投证券关于关联交易事项的核查意见.pdf",
+  "result_dir": "C004_doc_008_国投证券关于关联交易事项的核查意见_flash",
+  "audited_markdown": "combined_repaired.md",
+  "status": "pass_with_content_fallbacks",
+  "structural_errors": [],
+  "chunks": 1,
+  "covered_pages": 16,
+  "broken_image_links": [],
+  "confirmed_content_issue_pages": [
+    7
+  ],
+  "visually_confirmed_false_positive_pages": [],
+  "boundary_issue_pages": []
+}

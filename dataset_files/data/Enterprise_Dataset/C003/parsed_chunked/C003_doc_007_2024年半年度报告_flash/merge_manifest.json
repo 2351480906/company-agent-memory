@@ -1,0 +1,33 @@
+{
+  "source_pdf": "../../original/C003_doc_007_2024年半年度报告.pdf",
+  "tier": "flash",
+  "ocr_mode": "txt",
+  "total_pages": 128,
+  "chunks": [
+    {
+      "pages": "1-50",
+      "folder": "chunks\\C003_doc_007_2024年半年度报告__pages_1to50__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "51-100",
+      "folder": "chunks\\C003_doc_007_2024年半年度报告__pages_51to100__flash_txt",
+      "page_idx_convention": "original"
+    },
+    {
+      "pages": "101-128",
+      "folder": "chunks\\C003_doc_007_2024年半年度报告__pages_101to128__flash_txt",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": [
+    [
+      50,
+      51
+    ],
+    [
+      100,
+      101
+    ]
+  ]
+}

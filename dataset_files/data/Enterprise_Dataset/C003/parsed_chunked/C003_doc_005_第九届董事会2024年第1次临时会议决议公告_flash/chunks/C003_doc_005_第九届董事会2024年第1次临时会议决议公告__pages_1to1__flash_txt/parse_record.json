@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C003_doc_005_第九届董事会2024年第1次临时会议决议公告.pdf",
+  "source_sha256": "80ae5bdd7d7426a6cb6e226408e09732fe7bf410ef38d03f22ff0c7287f486fa",
+  "tier": "flash",
+  "pages": "1-1",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:04:55.547517+00:00",
+  "completed_at_utc": "2026-12-01T00:05:06.882217+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C003_doc_005_第九届董事会2024年第1次临时会议决议公告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-1",
+    "--ocr-mode",
+    "txt"
+  ]
+}

@@ -1,0 +1,14 @@
+{
+  "source_pdf": "../../original/C004_doc_008_国投证券关于关联交易事项的核查意见.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 7,
+      "method": "native_pdf_text_fallback",
+      "tables": [],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

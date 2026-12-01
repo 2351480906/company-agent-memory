@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C004_doc_010_骏鹏通信2024年度业绩承诺实现情况公告.pdf",
+  "source_sha256": "dcac5e34e136fada677bfe484d43a03008294c2d63f4cce748ae3fbedda3a106",
+  "tier": "flash",
+  "pages": "1-3",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:12:10.835320+00:00",
+  "completed_at_utc": "2026-12-01T00:12:19.168823+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C004_doc_010_骏鹏通信2024年度业绩承诺实现情况公告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-3",
+    "--ocr-mode",
+    "txt"
+  ]
+}

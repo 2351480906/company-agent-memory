@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C003_doc_006_投资建设相关项目的公告.pdf",
+  "source_sha256": "bb63d3ebbb20b44cdb03d15ff1570ac19a7cab42be4043397fc35cb5d12d4677",
+  "tier": "flash",
+  "pages": "1-3",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:10:39.403316+00:00",
+  "completed_at_utc": "2026-12-01T00:10:47.193647+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C003_doc_006_投资建设相关项目的公告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-3",
+    "--ocr-mode",
+    "txt"
+  ]
+}

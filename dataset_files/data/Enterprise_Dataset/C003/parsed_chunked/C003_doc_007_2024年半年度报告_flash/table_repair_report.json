@@ -1,0 +1,51 @@
+{
+  "source_pdf": "../../original/C003_doc_007_2024年半年度报告.pdf",
+  "output": "combined_repaired.md",
+  "repaired_pages": [
+    {
+      "physical_page": 94,
+      "method": "vector_table_reconstruction",
+      "tables": [
+        {
+          "table": 1,
+          "strategy": "lines",
+          "rows": 12,
+          "columns": 5,
+          "bbox": [
+            61.54,
+            76.4,
+            550.68,
+            245.94
+          ]
+        },
+        {
+          "table": 2,
+          "strategy": "lines",
+          "rows": 5,
+          "columns": 5,
+          "bbox": [
+            87.27,
+            293.39,
+            534.21,
+            365.31
+          ]
+        },
+        {
+          "table": 3,
+          "strategy": "lines",
+          "rows": 15,
+          "columns": 3,
+          "bbox": [
+            87.27,
+            469.93,
+            534.21,
+            681.88
+          ]
+        }
+      ],
+      "missing_numbers_after_repair": []
+    }
+  ],
+  "pages_with_remaining_number_gaps": [],
+  "status": "pass"
+}

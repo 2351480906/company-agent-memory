@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C004_doc_007_关于购买资产暨关联交易的公告.pdf",
+  "source_sha256": "c06bffcc74a7e1adfb11bad8c8310b033464071923298f25c42244e64fa3d6fe",
+  "tier": "flash",
+  "pages": "1-18",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:11:14.939427+00:00",
+  "completed_at_utc": "2026-12-01T00:11:27.667218+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C004_doc_007_关于购买资产暨关联交易的公告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-18",
+    "--ocr-mode",
+    "txt"
+  ]
+}

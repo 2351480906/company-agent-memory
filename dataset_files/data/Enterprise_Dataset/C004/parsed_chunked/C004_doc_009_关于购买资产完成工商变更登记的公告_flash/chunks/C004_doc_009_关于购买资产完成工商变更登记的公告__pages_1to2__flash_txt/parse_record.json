@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C004_doc_009_关于购买资产完成工商变更登记的公告.pdf",
+  "source_sha256": "7ca6646f0de37dcef995fdeeb6828381db96e1a9dc824ed930f1ff6192665bd8",
+  "tier": "flash",
+  "pages": "1-2",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:11:52.715450+00:00",
+  "completed_at_utc": "2026-12-01T00:12:07.596807+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C004_doc_009_关于购买资产完成工商变更登记的公告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-2",
+    "--ocr-mode",
+    "txt"
+  ]
+}

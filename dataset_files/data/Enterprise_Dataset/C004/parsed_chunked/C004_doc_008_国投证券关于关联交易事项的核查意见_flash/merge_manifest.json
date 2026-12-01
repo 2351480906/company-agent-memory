@@ -1,0 +1,14 @@
+{
+  "source_pdf": "../../original/C004_doc_008_国投证券关于关联交易事项的核查意见.pdf",
+  "tier": "flash",
+  "ocr_mode": "txt",
+  "total_pages": 16,
+  "chunks": [
+    {
+      "pages": "1-16",
+      "folder": "chunks\\C004_doc_008_国投证券关于关联交易事项的核查意见__pages_1to16__flash_txt",
+      "page_idx_convention": "original"
+    }
+  ],
+  "boundary_review_pages": []
+}

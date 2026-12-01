@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C004_doc_006_关于调整购买资产方案的公告.pdf",
+  "source_sha256": "f0cd1fd7a6eae2496f68f9e1fc2b1d8029d4cb976d8d64e00a52bed841f1f822",
+  "tier": "flash",
+  "pages": "1-3",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:11:04.303055+00:00",
+  "completed_at_utc": "2026-12-01T00:11:12.066875+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C004_doc_006_关于调整购买资产方案的公告.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-3",
+    "--ocr-mode",
+    "txt"
+  ]
+}

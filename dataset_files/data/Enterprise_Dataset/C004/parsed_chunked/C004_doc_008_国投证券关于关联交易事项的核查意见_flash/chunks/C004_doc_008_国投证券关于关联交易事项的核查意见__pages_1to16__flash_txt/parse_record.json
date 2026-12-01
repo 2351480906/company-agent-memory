@@ -1,0 +1,23 @@
+{
+  "source_pdf": "C004_doc_008_国投证券关于关联交易事项的核查意见.pdf",
+  "source_sha256": "836b5e20568fca5a89900a2b2956dfc96339a601a6e5b7eb5fb4102da49f7983",
+  "tier": "flash",
+  "pages": "1-16",
+  "ocr_mode": "txt",
+  "model_source": "default",
+  "started_at_utc": "2026-12-01T00:11:33.525487+00:00",
+  "completed_at_utc": "2026-12-01T00:11:47.708904+00:00",
+  "command": [
+    "mineru-kit.exe",
+    "parse",
+    "C004_doc_008_国投证券关于关联交易事项的核查意见.pdf",
+    "--format",
+    "zip",
+    "--tier",
+    "flash",
+    "--pages",
+    "1-16",
+    "--ocr-mode",
+    "txt"
+  ]
+}
