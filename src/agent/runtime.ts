@@ -10,6 +10,7 @@ import { openStorageDatabase } from '../storage/database.js';
 import type { StateApprover } from '../storage/memory-store.js';
 import { SourceStorage } from '../storage/source-store.js';
 import { DefaultMemoryUpdate } from '../update/index.js';
+import { researchRequestSchema, runResearchQuery, type ResearchRequest, type ResearchResult } from './query-workflow.js';
 
 type Header = { request_id: string; subject: { type: 'company'; id: string }; auth: c.AuthContext };
 type Commit = c.CommitMemoryInput;
@@ -29,6 +30,8 @@ export interface AgentRuntimeOptions {
   resolveSubjectKey?: (candidate: Readonly<c.CandidateMemory>) => string | null;
   resolveTargetMemoryIds?: (candidate: Readonly<c.CandidateMemory>) => string[];
   now?: () => Date;
+  allowHumanFeedbackExtraction?: boolean;
+  maxResearchPromptBytes?: number;
 }
 
 export interface AgentRequest {
@@ -47,6 +50,28 @@ export type ContextRequest = AgentRequest & {
   context_id?: string;
   source_type: c.AppendContextInput['source_type'];
   messages: c.AppendContextInput['messages'];
+};
+
+export type ResearchSessionRequest = ResearchRequest & {
+  source_operation_id: string;
+  session_id: string;
+  user_message_id: string;
+  assistant_message_id: string;
+  /** Host-persisted timestamp makes a Context append replay use the same canonical payload. */
+  occurred_at: string;
+  /** Trusted host opts in only for human feedback or work records with lasting value. */
+  extract_human_feedback?: boolean;
+  user_source_refs?: Source[];
+  human_feedback?: { message_id: string; body: string; source_refs?: Source[] };
+  /** Original trusted receipt retained by the host for replay; never accepted as a new answer. */
+  recovery?: { answer: string; answer_kind: 'long_term_memory' | 'source_evidence'; citations: import('./query-workflow.js').ResearchCitation[] };
+};
+
+export type ResearchSessionResult = {
+  research: ResearchResult;
+  context_status: 'saved' | 'not_authorized' | 'not_saved' | 'failed' | 'recovery_required';
+  context_result?: c.AppendContextResult;
+  memory_report?: AgentReport;
 };
 
 export interface CandidateReceipt {
@@ -91,20 +116,39 @@ const responseRequestId = (value: string) => c.idSchema.safeParse(value).success
 const authCopy = (auth: c.AuthContext): c.AuthContext => ({ ...auth, authorized_company_ids: [...auth.authorized_company_ids], capabilities: [...auth.capabilities] });
 const operationId = (header: Header, sourceOperation: string, candidateIndex: number, attempt: number) =>
   `agent_${createHash('sha256').update(JSON.stringify([header.subject.id, header.auth.principal_id, header.auth.actor_type, header.request_id, sourceOperation, candidateIndex, attempt])).digest('hex').slice(0, 40)}`;
+const researchSessionSchema = researchRequestSchema.extend({
+  source_operation_id: c.idSchema, session_id: c.idSchema, user_message_id: c.idSchema, assistant_message_id: c.idSchema,
+  occurred_at: c.utcSchema, extract_human_feedback: z.boolean().optional(), user_source_refs: z.array(c.sourceRefSchema).optional(),
+  human_feedback: z.object({ message_id: c.idSchema, body: z.string().trim().min(1), source_refs: z.array(c.sourceRefSchema).optional() }).strict().optional(),
+  recovery: z.object({ answer: z.string().min(1), answer_kind: z.enum(['long_term_memory', 'source_evidence']), citations: z.array(z.object({ citation_id: c.idSchema, source_kind: z.enum(['long_term_memory', 'source_evidence']), memory_id: c.idSchema.optional(), version: z.number().int().positive().optional(), source_ref: c.sourceRefSchema, evidence: c.sourceEvidenceSchema }).strict()) }).strict().optional(),
+}).strict();
+type ParsedResearchSession = z.infer<typeof researchSessionSchema>;
+const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 40);
+const sessionIdentity = (request: ParsedResearchSession, header: Header): string =>
+  digest([header.subject.id, header.auth.principal_id, header.auth.actor_type, request.source_operation_id, request.session_id, request.user_message_id, request.assistant_message_id, request.occurred_at, request.query_text, request.explicit_conditions, request.as_of, request.read_scope, request.max_context_chars ?? null, request.max_context_tokens ?? null, request.extract_human_feedback ?? false, request.user_source_refs ?? [], request.human_feedback ?? null]);
+const researchReceiptDigest = (receipt: NonNullable<ParsedResearchSession['recovery']>): string => digest([
+  receipt.answer_kind,
+  receipt.citations.map(item => [item.citation_id, item.source_kind, item.memory_id ?? null, item.version ?? null, item.source_ref, item.evidence]),
+]);
+const sessionContextId = (identity: string, receipt: NonNullable<ParsedResearchSession['recovery']>): string =>
+  `research_${identity}_${researchReceiptDigest(receipt)}`;
 
 /** One trusted owner per Storage root. Requests cannot supply auth, model providers or RetrievalResult. */
 export class AgentRuntime {
   private readonly extraction: DefaultMemoryExtraction;
   private readonly retrieval: RetrievalService;
   private readonly update: DefaultMemoryUpdate;
+  private readonly researchProvider: ChatCompletionProvider | null;
   private readonly now: () => Date;
   private readonly resolveSubjectKey: AgentRuntimeOptions['resolveSubjectKey'];
   private readonly resolveTargetMemoryIds: AgentRuntimeOptions['resolveTargetMemoryIds'];
   private readonly decisionTails = new Map<string, Promise<void>>();
+  private readonly sessionTails = new Map<string, Promise<void>>();
   private closed = false;
 
   private constructor(private readonly storage: SourceStorage, private readonly auth: c.AuthContext, options: AgentRuntimeOptions) {
     const chatProvider = options.allowModelOutbound ? options.chatProvider : null;
+    this.researchProvider = chatProvider;
     this.extraction = new DefaultMemoryExtraction({ storage, chatProvider });
     this.retrieval = new RetrievalService(storage);
     this.update = new DefaultMemoryUpdate({ chatProvider });
@@ -113,12 +157,17 @@ export class AgentRuntime {
     this.resolveTargetMemoryIds = options.resolveTargetMemoryIds;
     this.allowModelOutbound = options.allowModelOutbound;
     this.modelAvailable = chatProvider !== null;
+    this.allowHumanFeedbackExtraction = options.allowHumanFeedbackExtraction === true;
+    this.maxResearchPromptBytes = z.number().int().positive().parse(options.maxResearchPromptBytes ?? 32_000);
   }
   private readonly allowModelOutbound: boolean;
   private readonly modelAvailable: boolean;
+  private readonly allowHumanFeedbackExtraction: boolean;
+  private readonly maxResearchPromptBytes: number;
 
   static async open(options: AgentRuntimeOptions): Promise<AgentRuntime> {
     const auth = c.authContextSchema.parse(options.auth);
+    z.number().int().positive().parse(options.maxResearchPromptBytes ?? 32_000);
     Object.freeze(auth.authorized_company_ids);
     Object.freeze(auth.capabilities);
     Object.freeze(auth);
@@ -153,6 +202,17 @@ export class AgentRuntime {
     }
   }
 
+  private async inSession<T>(key: string, run: () => Promise<T>): Promise<T> {
+    const previous = this.sessionTails.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>(resolve => { release = resolve; });
+    const tail = previous.then(() => current, () => current);
+    this.sessionTails.set(key, tail);
+    await previous.catch(() => undefined);
+    try { return await run(); }
+    finally { release(); if (this.sessionTails.get(key) === tail) this.sessionTails.delete(key); }
+  }
+
   private gate(raw: unknown, capability: 'read' | 'write' | 'rebuild_indexes' = 'write'): { header: Header } | { failure: Failure } {
     const minimal = z.object({ request_id: c.idSchema, subject: c.subjectSchema }).safeParse(raw);
     if (!minimal.success) return { failure: issue('INVALID_INPUT', 'INVALID_INPUT', 'Invalid request header') };
@@ -174,6 +234,87 @@ export class AgentRuntime {
 
   private empty(request: AgentRequest, failure: Failure): AgentReport {
     return { request_id: request?.request_id ?? 'invalid_request', company_id: request?.subject?.id ?? 'unknown', status: 'failed', source_operation_id: request?.source_operation_id ?? 'invalid_operation', source_refs: [], extracted_count: 0, extraction_failures: [], candidates: [], unprocessed_candidate_ids: [], failure };
+  }
+
+  async ask(request: ResearchRequest): Promise<ResearchResult> {
+    const started = performance.now();
+    const checked = this.gate(request, 'read');
+    const base = { request_id: responseRequestId(request?.request_id), company_id: request?.subject?.id ?? 'unknown', citations: [], diagnostics: [] };
+    if ('failure' in checked) return { ...base, status: checked.failure.status as ResearchResult['status'], error: checked.failure };
+    const parsed = researchRequestSchema.safeParse(request);
+    if (!parsed.success) return { ...base, status: 'INVALID_INPUT', error: issue('INVALID_INPUT', 'INVALID_INPUT', 'Invalid research query') };
+    const modelFailure = this.modelGate();
+    if (modelFailure) return { ...base, status: modelFailure.status as ResearchResult['status'], error: modelFailure };
+    const result = await runResearchQuery(checked.header, parsed.data, this.retrieval, this.storage, this.researchProvider!, this.maxResearchPromptBytes);
+    return { ...result, observability: { principal_id: checked.header.auth.principal_id, actor_type: checked.header.auth.actor_type, model: this.researchProvider!.model, token_usage: null, elapsed_ms: Math.max(0, performance.now() - started) } };
+  }
+
+  async researchSession(request: ResearchSessionRequest): Promise<ResearchSessionResult> {
+    const base = { request_id: responseRequestId(request?.request_id), company_id: request?.subject?.id ?? 'unknown', citations: [], diagnostics: [] };
+    const read = this.gate(request, 'read');
+    if ('failure' in read) return { research: { ...base, status: read.failure.status as ResearchResult['status'], error: read.failure }, context_status: 'not_saved' };
+    const parsed = researchSessionSchema.safeParse(request);
+    if (!parsed.success || (parsed.success && parsed.data.extract_human_feedback === true && (!this.allowHumanFeedbackExtraction || !parsed.data.human_feedback)) || (parsed.success && parsed.data.human_feedback && parsed.data.extract_human_feedback !== true))
+      return { research: { ...base, status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: 'Invalid or unauthorized research session input' } }, context_status: 'not_saved' };
+    const checked = this.gate(request, 'write');
+    if ('failure' in checked) {
+      if (parsed.data.recovery) return { research: { ...base, status: checked.failure.status as ResearchResult['status'], error: checked.failure }, context_status: 'not_authorized' };
+      const { source_operation_id: _, session_id: __, user_message_id: ___, assistant_message_id: ____, occurred_at: _____, extract_human_feedback: ______, user_source_refs: _______, human_feedback: ________, recovery: _________, ...query } = parsed.data;
+      const research = await this.ask(query);
+      return { research, context_status: 'not_authorized' };
+    }
+    const identity = sessionIdentity(parsed.data, checked.header);
+    return this.inSession(`${checked.header.subject.id}:${checked.header.auth.principal_id}:${request.source_operation_id}`, async () => {
+      const recorded = await this.storage.getRecordedResearchSession({ ...checked.header, operation_id: request.source_operation_id, context_identity: identity, ...(request.recovery ? { receipt_digest: researchReceiptDigest(request.recovery) } : {}), session_id: request.session_id, user_message_id: request.user_message_id, assistant_message_id: request.assistant_message_id, occurred_at: request.occurred_at, query_text: request.query_text, user_source_refs: request.user_source_refs ?? [], ...(request.human_feedback ? { human_feedback: request.human_feedback } : {}) });
+      if (recorded.status === 'OK') {
+        const recovery = request.recovery;
+        const refs = recovery?.citations.map(item => item.source_ref) ?? [];
+        const uniqueRefs = [...new Map(refs.map(ref => [JSON.stringify(ref), ref])).values()];
+        if (!recovery)
+          return { research: { ...base, status: 'PARTIAL', error: { code: 'SOURCE_UNAVAILABLE', message: 'Original research answer and citations required for replay' } }, context_status: 'recovery_required' };
+        if (recovery.answer !== recorded.data.answer || JSON.stringify(uniqueRefs) !== JSON.stringify(recorded.data.assistant_source_refs) || recovery.citations.some(item => item.source_kind !== recovery.answer_kind))
+          return { research: { ...base, status: 'ERROR', error: { code: 'IDEMPOTENCY_CONFLICT', message: 'Research recovery payload differs from recorded transcript' } }, context_status: 'failed' };
+        const allowed = new Set(recovery.citations.map(item => item.citation_id));
+        const used = [...recovery.answer.matchAll(/\[([^\]\n]{1,64})\]/g)].map(match => match[1]!);
+        if (allowed.size !== recovery.citations.length || used.length === 0 || used.some(id => !allowed.has(id)))
+          return { research: { ...base, status: 'ERROR', error: { code: 'IDEMPOTENCY_CONFLICT', message: 'Original citation table does not match the recorded answer' } }, context_status: 'failed' };
+        const resolved = await this.storage.resolveSources({ ...checked.header, source_refs: uniqueRefs, as_of: request.as_of });
+        if (resolved.status !== 'OK' || recovery.citations.some(item => {
+          const actual = resolved.data.sources.find(source => source.status === 'FOUND' && JSON.stringify(source.evidence.ref) === JSON.stringify(item.source_ref));
+          return !actual || actual.status !== 'FOUND' || JSON.stringify(actual.evidence) !== JSON.stringify(item.evidence);
+        })) return { research: { ...base, status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: 'Recorded research evidence could not be verified' } }, context_status: 'failed' };
+        for (const item of recovery.citations) {
+          if (item.source_kind === 'source_evidence') {
+            if (item.memory_id !== undefined || item.version !== undefined) return { research: { ...base, status: 'ERROR', error: { code: 'IDEMPOTENCY_CONFLICT', message: 'Source citation has unexpected Memory identity' } }, context_status: 'failed' };
+          } else {
+            if (!item.memory_id || !item.version) return { research: { ...base, status: 'ERROR', error: { code: 'IDEMPOTENCY_CONFLICT', message: 'Memory citation identity missing' } }, context_status: 'failed' };
+            const memory = await this.storage.getMemory({ ...checked.header, memory_id: item.memory_id, version: item.version });
+            if (memory.status !== 'OK' || (request.as_of && memory.data.snapshot.changed_at > request.as_of) || !memory.data.snapshot.metadata.source_refs.some(ref => JSON.stringify(ref) === JSON.stringify(item.source_ref)))
+              return { research: { ...base, status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: 'Recorded Memory version could not be verified' } }, context_status: 'failed' };
+          }
+        }
+        return { research: { ...base, status: 'OK', answer: recovery.answer, answer_kind: recovery.answer_kind, citations: recovery.citations, diagnostics: request.extract_human_feedback === true ? ['Feedback was not reprocessed; the host must retain its original memory report'] : [] }, context_status: 'saved', context_result: recorded.data.context_result };
+      }
+      if (recorded.status !== 'NO_MATCH') return { research: { ...base, status: recorded.status as ResearchResult['status'], error: recorded.error }, context_status: 'failed' };
+      if (request.recovery) return { research: { ...base, status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: 'No recorded session for recovery payload' } }, context_status: 'failed' };
+      const { source_operation_id: _, session_id: __, user_message_id: ___, assistant_message_id: ____, occurred_at: _____, extract_human_feedback: ______, user_source_refs: _______, human_feedback: ________, recovery: _________, ...query } = parsed.data;
+      const research = await this.ask(query);
+      if (research.status !== 'OK' || !research.answer) return { research, context_status: 'not_saved' };
+      const assistantRefs = [...new Map(research.citations.map(citation => [JSON.stringify(citation.source_ref), citation.source_ref])).values()];
+      const receipt = { answer: research.answer, answer_kind: research.answer_kind!, citations: research.citations };
+      const input = c.appendContextInputSchema.safeParse({ ...checked.header, operation_id: request.source_operation_id, context_id: sessionContextId(identity, receipt), session_id: request.session_id, source_type: 'research_record', messages: [
+        { message_id: request.user_message_id, role: 'user', body: request.query_text, occurred_at: request.occurred_at, source_refs: request.user_source_refs ?? [] },
+        { message_id: request.assistant_message_id, role: 'assistant', body: research.answer, occurred_at: request.occurred_at, source_refs: assistantRefs },
+        ...(request.human_feedback ? [{ message_id: request.human_feedback.message_id, role: 'user' as const, body: request.human_feedback.body, occurred_at: request.occurred_at, source_refs: request.human_feedback.source_refs ?? [] }] : []),
+      ] });
+      if (!input.success) return { research, context_status: 'failed' };
+      const context_result = await this.storage.appendContext(input.data);
+      if (context_result.status !== 'OK') return { research, context_status: 'failed', context_result };
+      if (context_result.data.reused) return { research: { ...base, status: 'PARTIAL', error: { code: 'SOURCE_UNAVAILABLE', message: 'Recorded Context requires original research receipt' } }, context_status: 'recovery_required', context_result };
+      if (!request.human_feedback) return { research, context_status: 'saved', context_result };
+      const memory_report = await this.processExistingSources({ request_id: request.request_id, subject: request.subject, source_operation_id: `${request.source_operation_id}_feedback`, source_refs: [{ type: 'context_message', context_id: context_result.data.context_id, message_id: request.human_feedback.message_id }] });
+      return { research, context_status: 'saved', context_result, memory_report };
+    });
   }
 
   async inspectMemory(request: { request_id: string; subject: c.Subject; memory_id: string; version?: number; as_of?: string | null }): Promise<c.GetMemoryResult> {

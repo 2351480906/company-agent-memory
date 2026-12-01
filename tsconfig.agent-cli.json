@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "rootDir": "src", "outDir": "dist-agent" },
+  "include": ["src/agent/cli.ts"],
+  "exclude": ["tests", "web"]
+}

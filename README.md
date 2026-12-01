@@ -256,7 +256,17 @@ Update 与 Retrieval 共享确定性完整比较诊断常量，核对全量候�
 
 `src/agent/runtime.ts` 提供可信宿主装配与文档、Context、已有 SourceRef 的正式记忆处理入口。宿主固定 AuthContext、模型外发许可、Provider、可选业务主体映射及 StateApprover。Agent 逐候选调用真实 Retrieval → Update → Writer；Storage 是唯一正式写入入口。报告区分提取失败、候选决策、已发布但索引待恢复的版本与事件 ID，并保留提交原始 payload 供可信宿主跨重启重放。普通日志不得记录该 payload。重复来源不会自动再次提取，需由可信宿主以新请求显式处理已有 SourceRef。
 
-Agent 不提供跨多候选原子事务或任务持久化日志；可信宿主须持久保存请求身份、提交 payload 和报告。`retryCommit` 只接受 Storage 已记录的操作，并由 Writer 再核对原 payload。若进程在来源发布后、候选提交操作记录前退出，来源重放会停在待处理状态；宿主须以新请求显式处理已有 SourceRef，不能声称自动恢复整个批次。A3 研究问答、D12 来源兜底及 A5 会话/CLI 尚未实施。Agent 的真实模型烟测与 T01–T21 业务验收仍待执行。
+Agent 不提供跨多候选原子事务或任务持久化日志；可信宿主须持久保存请求身份、提交 payload 和报告。`retryCommit` 只接受 Storage 已记录的操作，并由 Writer 再核对原 payload。若进程在来源发布后、候选提交操作记录前退出，来源重放会停在待处理状态；宿主须以新请求显式处理已有 SourceRef，不能声称自动恢复整个批次。Agent 的真实模型烟测与 T01–T21 业务验收仍待执行。
+
+## Agent A3–A5（开发中）
+
+`AgentRuntime.ask` 使用正式 Read Retrieval、版本级状态和有序来源证据构建研究上下文；每个 Memory 的局部 `[S1]` 映射到本次不与输入材料碰撞的 `[C数字]`，引用格式校验不等于事实核验。Agent 与 Retrieval 复用同一有限查询解析和完整列举判定，结构化条件位于列举语句前后均不会转入普通模型回答；完整列举由已验证的全部命中确定性组织。完整模型输入受可信宿主预算限制，超预算返回 `PARTIAL`。Read `NO_MATCH` 时，Storage 内部只读定位器检查当前文档 FTS 与权威原件，随后通过正式 `resolveSources` 读取资料；资料结果标记为“资料证据，非长期记忆”，不进入 Update。显式条件无法可靠映射到资料元数据时返回 `INVALID_INPUT`。
+
+`researchSession` 保存普通研究提问和 AI 回答为 Context，但普通提问不作为独立企业事实证据；即使显式交给 Extraction 处理，也只作为辅助上下文，只有可信 `independent_refs` 明确包含自身的人工 Context 才能被候选直接引用。只有可信宿主配置 `allowHumanFeedbackExtraction`、请求明确 `extract_human_feedback: true` 且提供独立 `human_feedback` 人工记录时才处理反馈。可信宿主必须安全持久保存完整原请求（含查询条件、会话及消息 ID、时间、反馈内容和来源）、原回答、`answer_kind`、完整有序引用映射和原始 Context 回执；重放时传入原 `recovery` 回执。运行时将 `answer_kind` 及每项 citation ID、来源类型、Memory/version、SourceRef 和证据绑定到可信 Context 操作回执，恢复时精确核验；缺少该绑定的旧会话记录保守拒绝恢复。显式恢复需要写权限，权限不足时不会退回重新生成回答。已记录操作不重新调用模型或自动重提取；缺失原回执返回 `recovery_required`，与已记录内容冲突返回错误。回执含敏感正文，不得写入普通日志。尚无跨进程整批任务日志；只读身份可研究，但不保存对话。
+
+Pi Agent SDK 使用 `@earendil-works/pi-agent-core` 与 `pi-ai` 的 DeepSeek 模型适配器。模型回合的工具列表为空，所有 Storage、Retrieval、权限和 Writer 调用均留在确定性 TypeScript 运行时。宿主必须明确设置 `allowModelOutbound` 并提供 `DEEPSEEK_API_KEY`；默认不向外发送企业资料。Qwen Embedding 仍是独立的本机或私网 Provider，必须单独配置。未配置模型、真实 DeepSeek 烟测和完整业务验收不得视为通过。
+
+最小本地 CLI：`pnpm agent <command> <company_id> ...`，支持 `init-company`、`ingest`、`append-context`、`ask`、`inspect-memory`、`resolve-source`、`rebuild-indexes`。运行进程需由可信本地宿主设置绝对路径 `COMPANY_AGENT_HOST_CONFIG`，该 JSON 文件和数据根目录 `inbox/` 均由可信本地操作员管理，包含 `root`、`auth`、`allow_model_outbound`、可选 `deepseek_model`、`qwen` 以及用于 `init-company` 的 `managed_companies`。CLI 参数不构造授权身份；`init-company` 仅注册配置中预置的企业；`ingest` 在读取 `inbox/` 字节前校验公司、读写权限和文件参数。本地 CLI 未提供操作系统级多用户隔离，不能直接暴露给非可信用户。不要将宿主配置、API Key、真实资料或运行数据提交到仓库。
 
 PR #13 限定整改：同一 AgentRuntime 内按企业串行化每条候选的完整 Retrieval→Update→Writer 决策区间及提交重放，不同企业仍可并行；不提供跨宿主分布式锁。禁止模型外发时，运行时不向业务模块或 Storage 装配 Chat/Embedding Provider，已发布版本可保守保留索引待恢复。可信授权使用不可变内部快照和调用/回执副本。新正式提交 ID 绑定企业及可信 actor；原恢复 payload 的 ID 不重算。提交后事件回执核验异常标记为 `published_receipt_pending`，保留已发布 ID/version 并停止后续候选。
 

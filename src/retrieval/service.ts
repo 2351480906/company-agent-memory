@@ -4,7 +4,7 @@ import type {MemoryRetrieval} from '../domain/ports.js';
 import {canonical} from '../storage/source-files.js';
 import type {SourceStorage} from '../storage/source-store.js';
 import {topicLabels} from '../storage/index-text.js';
-import {RetrievalFilterBuilder,parseRetrievalQueryText,relevanceTextForFilter} from './filter-builder.js';
+import {RetrievalFilterBuilder,completeListingForQuery,parseRetrievalQueryText,relevanceTextForFilter} from './filter-builder.js';
 import type {SelectionInput} from './metadata-sql.js';
 import { HISTORICAL_METADATA_COMPARISON, HISTORICAL_VECTOR_LIMITATION } from './update-diagnostics.js';
 
@@ -91,9 +91,9 @@ export class RetrievalService implements MemoryRetrieval {
   if(filter.read_scope==='history'&&filter.as_of===null)return this.fail(request_id,'INVALID_INPUT','INVALID_INPUT','history scope requires as_of');
   if(relevanceTextForFilter(original)===null)return this.fail(request_id,'INVALID_INPUT','INVALID_INPUT','Explicit query restrictions do not match filter');
   const parsed=parseRetrievalQueryText(original.query_text);
-  const listing=/^(?:请)?(?:列出|展示|显示|查看)\s*(?:全部|所有)(.*)$/u.exec(parsed.residual.trim());
+  const listing=completeListingForQuery(original.query_text);
   if(listing){
-   const requestedTopic=listing[1]!.trim().replace(/(?:的)?(?:记忆|记录)$/u,'');
+   const requestedTopic=listing.requestedTopic;
    const topic=Object.entries(topicLabels).find(([,label])=>label===requestedTopic)?.[0];
    const topics=filter.conditional_filters.topic_keys;
    const alignedTopic=topic!==undefined&&topics?.length===1&&topics[0]===topic&&original.condition_origins.some(origin=>origin.field==='topic_keys'&&origin.explicit&&origin.origin!=='model');

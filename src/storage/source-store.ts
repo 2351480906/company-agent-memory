@@ -15,6 +15,8 @@ import { MemoryPersistence, MemoryError, type StateApprover } from './memory-sto
 import { IndexManager } from './indexes.js';
 import type { EmbeddingProvider } from '../providers/embedding.js';
 import { resolveDataPath } from './paths.js';
+import { normalizeIndexText } from './index-text.js';
+import { parseRetrievalQueryText } from '../retrieval/filter-builder.js';
 
 const roots = new Set<string>();
 const requestHeader = z.object({ request_id: c.idSchema, subject: c.subjectSchema }).passthrough();
@@ -464,6 +466,109 @@ export class SourceStorage implements MemoryStorage {
     });
   }
 
+  /** Read-only, authority-checked provenance attributes for research prompts. */
+  describeSourceRefs(input: c.ResolveSourcesInput) {
+    const detail = z.object({ ref: c.sourceRefSchema, source_type: z.string(), role: z.string().nullable(), occurred_at: c.utcSchema.nullable(), available_at: c.utcSchema, document_type: z.string().nullable(), report_period: c.reportPeriodSchema.nullable() }).strict();
+    const result = c.resultSchema(z.object({ details: z.array(detail) }).strict());
+    return this.invoke(input, c.resolveSourcesInputSchema, result, 'read', async value => {
+      const details = [];
+      for (const ref of value.source_refs) {
+        const resolved = await this.source(value.subject.id, ref, value.as_of);
+        if (resolved.status !== 'FOUND') throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Provenance source unavailable');
+        if (ref.type === 'document_chunk') {
+          const row = this.db.prepare('SELECT document_type,report_period FROM documents WHERE company_id=? AND document_id=?').get(value.subject.id, ref.document_id);
+          if (!row) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Document provenance missing');
+          details.push({ ref, source_type: 'document', role: null, occurred_at: null, available_at: resolved.evidence.available_at, document_type: z.string().parse(row.document_type), report_period: c.reportPeriodSchema.nullable().parse(row.report_period) });
+        } else {
+          const row = this.db.prepare('SELECT * FROM contexts WHERE company_id=? AND context_id=?').get(value.subject.id, ref.context_id);
+          if (!row) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Context provenance missing');
+          const context = await this.checkedContext(row, value.subject.id, ref.context_id);
+          const message = context.messages.find(item => item.message_id === ref.message_id);
+          if (!message) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Context message provenance missing');
+          details.push({ ref, source_type: context.source_type, role: message.role, occurred_at: message.occurred_at, available_at: message.available_at, document_type: null, report_period: null });
+        }
+      }
+      return { request_id: value.request_id, status: 'OK', data: { details } };
+    });
+  }
+
+  /** Internal research-session replay lookup; verifies the recorded operation against its authoritative Context file. */
+  getRecordedResearchSession(input: { request_id: string; subject: c.Subject; auth: c.AuthContext; operation_id: string; context_identity: string; receipt_digest?: string; session_id: string; user_message_id: string; assistant_message_id: string; occurred_at: string; query_text: string; user_source_refs: c.SourceRef[]; human_feedback?: { message_id: string; body: string; source_refs?: c.SourceRef[] } }) {
+    const digest = z.string().regex(/^[a-f0-9]{40}$/);
+    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, operation_id: c.idSchema, context_identity: digest, receipt_digest: digest.optional(), session_id: c.idSchema, user_message_id: c.idSchema, assistant_message_id: c.idSchema, occurred_at: c.utcSchema, query_text: z.string().min(1), user_source_refs: z.array(c.sourceRefSchema), human_feedback: z.object({ message_id: c.idSchema, body: z.string().min(1), source_refs: z.array(c.sourceRefSchema).optional() }).strict().optional() }).strict();
+    const result = c.resultSchema(z.object({ context_result: c.appendContextResultSchema, answer: z.string(), assistant_source_refs: z.array(c.sourceRefSchema) }).strict());
+    return this.invoke(input, schema, result, 'write', async value => {
+      const rows = this.db.prepare('SELECT company_id,principal_id,kind,result_json FROM source_operations WHERE operation_id=?').all(value.operation_id);
+      if (!rows.length) throw failure('NO_MATCH', 'NO_MATCH', 'Research session operation not recorded');
+      if (rows.some(row => row.company_id !== value.subject.id || row.principal_id !== value.auth.principal_id)) throw failure('FORBIDDEN', 'FORBIDDEN', 'Research session belongs to another company or actor');
+      if (rows.length !== 1 || rows[0]!.kind !== 'context') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Operation ID belongs to a different source action');
+      const recorded = c.appendContextResultSchema.parse(JSON.parse(z.string().parse(rows[0]!.result_json)));
+      if (recorded.status !== 'OK') throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Recorded research receipt is invalid');
+      const expectedPrefix = `research_${value.context_identity}_`;
+      if (!recorded.data.context_id.startsWith(expectedPrefix)) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Recorded research operation has different query identity or lacks verifiable citation binding');
+      if (value.receipt_digest && recorded.data.context_id !== `${expectedPrefix}${value.receipt_digest}`) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Research recovery citation mapping differs from the recorded receipt');
+      const contextId = recorded.data.context_id;
+      const contextRow = this.db.prepare('SELECT * FROM contexts WHERE company_id=? AND context_id=?').get(value.subject.id, contextId);
+      if (!contextRow) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Recorded research Context is missing');
+      const context = await this.checkedContext(contextRow, value.subject.id, contextId);
+      if (context.messages.length !== (value.human_feedback ? 3 : 2) || context.source_type !== 'research_record') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Recorded Context is not the expected research transcript');
+      const user = context.messages[0]!, assistant = context.messages[1]!;
+      if (user.message_id !== value.user_message_id || user.role !== 'user' || assistant.message_id !== value.assistant_message_id || assistant.role !== 'assistant') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Research message identity changed');
+      const payload = { subject: value.subject, actor: { principal_id: value.auth.principal_id, actor_type: value.auth.actor_type }, session_id: value.session_id, context_id: contextId, source_type: 'research_record', messages: [
+        { message_id: user.message_id, role: user.role, body: value.query_text, occurred_at: value.occurred_at, source_refs: value.user_source_refs },
+        { message_id: assistant.message_id, role: assistant.role, body: assistant.body, occurred_at: value.occurred_at, source_refs: assistant.source_refs },
+        ...(value.human_feedback ? [{ message_id: value.human_feedback.message_id, role: 'user' as const, body: value.human_feedback.body, occurred_at: value.occurred_at, source_refs: value.human_feedback.source_refs ?? [] }] : []),
+      ] };
+      const replayed = c.appendContextResultSchema.parse(await this.replay(value.subject.id, value.auth.principal_id, value.operation_id, 'context', payload));
+      if (replayed.status !== 'OK' || replayed.data.context_id !== contextId) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Research Context replay could not be verified');
+      return { request_id: value.request_id, status: 'OK', data: { context_result: { ...replayed, request_id: value.request_id }, answer: assistant.body, assistant_source_refs: assistant.source_refs } };
+    });
+  }
+
+  /** D12 read-only locator. References still require a separate resolveSources authority check. */
+  locateSourceRefs(input: { request_id: string; subject: c.Subject; auth: c.AuthContext; filter: c.RetrievalFilter }) {
+    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, filter: c.retrievalFilterSchema }).strict();
+    const result = c.resultSchema(z.object({ refs: z.array(c.sourceRefSchema), warnings: z.array(z.string()) }).strict());
+    return this.invoke(input, schema, result, 'read', async value => {
+      const filter = value.filter;
+      if (filter.mode !== 'read' || filter.company_id !== value.subject.id || filter.hard_filters.company_id !== value.subject.id) throw failure('FORBIDDEN', 'FORBIDDEN', 'Source scope differs from authorized company');
+      const supported = new Set(['report_periods']);
+      if (filter.condition_origins.some(origin => origin.explicit && !supported.has(origin.field))) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Explicit Memory condition cannot be mapped to source metadata');
+      const parsedQuery = parseRetrievalQueryText(filter.query_text);
+      if (parsedQuery.invalid) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Source query contains an ambiguous restriction');
+      const query = normalizeIndexText(parsedQuery.residual).trim().replace(/^(?:请问|请查询|请说明)/u, '').replace(/(?:是多少|是什么|怎么样|如何|情况|吗|呢)?[？?。]?$/u, '').trim();
+      if (!query) throw failure('INVALID_INPUT', 'INVALID_INPUT', 'Source fallback requires searchable terms');
+      const company = value.subject.id;
+      const documents = this.db.prepare("SELECT document_id,report_period,uploaded_at,parsed_at FROM documents WHERE company_id=? AND parse_status='completed' ORDER BY document_id").all(company);
+      const eligible: string[] = [];
+      for (const row of documents) {
+        const doc = z.object({ document_id: c.idSchema, report_period: c.reportPeriodSchema.nullable(), uploaded_at: c.utcSchema, parsed_at: c.utcSchema.nullable() }).parse(row);
+        if (filter.as_of && (doc.uploaded_at > filter.as_of || !doc.parsed_at || doc.parsed_at > filter.as_of)) continue;
+        if (filter.conditional_filters.report_periods && (!doc.report_period || !filter.conditional_filters.report_periods.includes(doc.report_period))) continue;
+        eligible.push(doc.document_id);
+      }
+      const ranked = await this.indexes.rankDocumentFts(company, eligible, query);
+      const refs: c.SourceRef[] = ranked.matches.map(item => ({ type: 'document_chunk', ...item }));
+      if (!filter.conditional_filters.report_periods) {
+        const contexts = this.db.prepare('SELECT context_id,file_path,content_hash,created_at FROM contexts WHERE company_id=? ORDER BY context_id').all(company);
+        for (const raw of contexts) {
+          const row = z.object({ context_id: c.idSchema, file_path: z.string(), content_hash: c.hashSchema, created_at: c.utcSchema }).parse(raw);
+          if (filter.as_of && row.created_at > filter.as_of) continue;
+          const context = await this.checkedContext(row, company, row.context_id);
+          for (const message of context.messages) {
+            if (filter.as_of && message.available_at > filter.as_of) continue;
+            if (message.role !== 'user' || context.source_type === 'synthetic_conversation' || (context.context_id.startsWith('research_') && message.message_id === context.messages[0]?.message_id)) continue;
+            if (normalizeIndexText(message.body).includes(query)) refs.push({ type: 'context_message', context_id: row.context_id, message_id: message.message_id });
+          }
+        }
+      }
+      const data = { refs, warnings: ranked.missing.length ? ['Document FTS binding incomplete'] : [] };
+      if (ranked.missing.length) return { request_id: value.request_id, status: 'PARTIAL', data, error: { code: 'SOURCE_UNAVAILABLE', message: 'Document FTS binding incomplete', retryable: false } };
+      if (!refs.length) throw failure('NO_MATCH', 'NO_MATCH', 'No source evidence matched');
+      return { request_id: value.request_id, status: 'OK', data };
+    });
+  }
+
   /** Internal, authorized Context trust lookup; all recursion stays inside one read gate. */
   resolveContextTrust(input: c.ResolveSourcesInput): Promise<ContextTrustResult> {
     return this.invoke(input, contextTrustInput, contextTrustResultSchema, 'read', async value => {
@@ -481,6 +586,7 @@ export class SourceStorage implements MemoryStorage {
         const context = await this.checkedContext(row, company, ref.context_id);
         const message = context.messages.find(item => item.message_id === ref.message_id);
         if (!message) throw failure('ERROR', 'SOURCE_UNAVAILABLE', 'Context message missing');
+        if (context.context_id.startsWith('research_') && message.message_id === context.messages[0]?.message_id) return [];
         if (message.role === 'user' && context.source_type !== 'synthetic_conversation') return [ref];
         active.add(key);
         try {

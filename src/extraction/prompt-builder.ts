@@ -158,7 +158,8 @@ export function buildExtractionUserPrompt(params: {
       if (trust) {
         metaParts.push(`role=${trust.role}`);
         if (trust.source_type) metaParts.push(`source_type=${trust.source_type}`);
-        if (trust.role === 'assistant' || trust.source_type === 'synthetic_conversation') {
+        const independentlyTrusted = trust.independent_refs?.some((candidate) => sourceKey(candidate) === sourceKey(ev.ref)) === true;
+        if (trust.role === 'assistant' || trust.source_type === 'synthetic_conversation' || !independentlyTrusted) {
           metaParts.push('仅作辅助上下文，正式事实引用须指向已验证的原始资料');
         }
       }
