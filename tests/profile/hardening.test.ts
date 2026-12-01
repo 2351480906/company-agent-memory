@@ -5,6 +5,7 @@ import { sourceEvidenceSchema, type RetrievalResult } from '../../src/domain/ope
 import type { MemoryRetrieval } from '../../src/domain/ports.js';
 import type { SourceRef } from '../../src/domain/primitives.js';
 import { DefaultCompanyProfile, SynthesisValidationError, parseAndAdaptSynthesis } from '../../src/profile/index.js';
+import { buildSynthesisUserPrompt } from '../../src/profile/synthesis-prompt-builder.js';
 
 type SourceEvidence = z.infer<typeof sourceEvidenceSchema>;
 const supported = (text: string, citationKeys: string[] = ['MREF_1']) => ({ text, citation_keys: citationKeys });
@@ -346,6 +347,31 @@ it.each([
   expect(() => parseAndAdaptSynthesis({
     rawText: JSON.stringify({
       as_of_info: passage, overall_stance: supported('观察结论'), cross_dimension_clues: [],
+      highlights_and_risks: { highlights: [], risks_and_concerns: [] }, information_gaps: [], follow_up_focus: [],
+      cited_memory_refs: [{ memory_id: 'mem_profile', version: 1, memory_category: 'company_profile', topic_key: 'main_business' }],
+    }),
+    companyId: 'cmp_profile', asOf: null, allowedHits: [hit()],
+  })).toThrow(SynthesisValidationError);
+});
+
+it('isolates source MREF markers in query, Memory title, and body before assigning citation keys', () => {
+  const prompt = buildSynthesisUserPrompt({
+    companyId: 'cmp_profile', queryText: '原问题包含 MREF_1 与 MREF_2', asOf: null,
+    hits: [hit({ memory_id: 'mem_a', title: '标题 MREF_1', body: '正文 MREF_2' }), hit({ memory_id: 'mem_b', title: '另一个标题', body: '正文 MREF_1' })],
+  });
+  expect(prompt).toContain('citation_key: MREF_1, memory_id: mem_a');
+  expect(prompt).toContain('citation_key: MREF_2, memory_id: mem_b');
+  expect(prompt).not.toContain('原问题包含 MREF_1 与 MREF_2');
+  expect(prompt).not.toContain('标题 MREF_1');
+  expect(prompt).not.toContain('正文 MREF_2');
+  expect(prompt).toContain('[原文引用标记已隔离]');
+});
+
+it('rejects numeric-leading explicit Memory ID/version text', () => {
+  const passage = supported('根据 123@v9 得出结论。');
+  expect(() => parseAndAdaptSynthesis({
+    rawText: JSON.stringify({
+      as_of_info: supported('当前'), overall_stance: passage, cross_dimension_clues: [],
       highlights_and_risks: { highlights: [], risks_and_concerns: [] }, information_gaps: [], follow_up_focus: [],
       cited_memory_refs: [{ memory_id: 'mem_profile', version: 1, memory_category: 'company_profile', topic_key: 'main_business' }],
     }),

@@ -233,7 +233,7 @@ export function parseAndAdaptSynthesis(params: {
   ];
   const usedHitKeys = new Set<string>();
   for (const passage of passages) {
-    if (/\b[A-Za-z][A-Za-z0-9_-]*@v[1-9][0-9]*\b/.test(passage.text)
+    if (/(?:^|[^A-Za-z0-9_-])[A-Za-z0-9][A-Za-z0-9_-]*@v[1-9][0-9]*\b/.test(passage.text)
       || /\bMREF_[1-9][0-9]*\b/.test(passage.text)
       || /\[[Ss][1-9][0-9]*\]/.test(passage.text)) {
       throw new SynthesisValidationError('Synthesis text contains a direct or colliding citation marker');
