@@ -152,7 +152,7 @@ it('keeps each Memory local S1 marker in a distinct request citation namespace',
       if (!match) throw new Error('Expected source');
       const financial = prompt.includes('营收20亿元');
       const ref = { source_type: 'document_chunk', document_id: match[1], chunk_id: match[2] };
-      return JSON.stringify({ company_profile: financial ? null : [{ topic_key: 'main_business', title: '主营业务', body_markdown: '主营压铸件[S1]。[C3]是历史正文标记。', source_refs: [ref], time_info: null }], financial_characteristics: financial ? [{ topic_key: 'revenue_performance', title: '营业收入', body_markdown: '营收20亿元[S1]。', source_refs: [ref], time_info: null }] : null, major_event: null, tracking_issue: null, review_record: null });
+      return JSON.stringify({ company_profile: financial ? null : [{ topic_key: 'main_business', title: '主营业务', body_markdown: '主营压铸件[S1]。[C3]是历史正文标记。', source_refs: [ref], time_info: { report_periods: ['2024'], event_time: null, effective_from: null, effective_to: null, status_as_of: null, work_time: null } }], financial_characteristics: financial ? [{ topic_key: 'revenue_performance', title: '营业收入', body_markdown: '营收20亿元[S1]。', source_refs: [ref], time_info: { report_periods: ['2024'], event_time: null, effective_from: null, effective_to: null, status_as_of: null, work_time: null } }] : null, major_event: null, tracking_issue: null, review_record: null });
     }
     if (prompt.includes('候选记忆')) {
       if (!match) throw new Error('Expected source');
@@ -184,6 +184,14 @@ it('keeps each Memory local S1 marker in a distinct request citation namespace',
   expect(answerCalls).toBe(0);
   expect(new Set(result.citations.map(item => item.memory_id)).size).toBe(2);
   expect(new Set(result.citations.map(item => JSON.stringify(item.source_ref))).size).toBe(2);
+  for (const [request_id, query_text] of [['req_list_prefix', '报告期:2024 列出全部记忆'], ['req_list_suffix', '列出全部记忆 报告期:2024']] as const) {
+    const callsBefore = answerCalls;
+    const listed = await runtime.ask({ request_id, subject, query_text, explicit_conditions: { memory_categories: ['company_profile', 'financial_characteristics'] }, as_of: null, read_scope: 'focused' });
+    expect(listed.status).toBe('OK');
+    expect(listed.answer?.match(/Memory \w+@1/g)).toHaveLength(2);
+    expect(listed.citations).toHaveLength(2);
+    expect(answerCalls).toBe(callsBefore);
+  }
   const forged = await runtime.ask({ request_id: 'req_forged_citation', subject, query_text: '[C4] 主营业务', explicit_conditions: { memory_ids: [result.citations[0]!.memory_id!] }, as_of: null, read_scope: 'focused' });
   expect(forged.status).toBe('OK');
   expect(forged.citations[0]?.citation_id).not.toBe('C4');

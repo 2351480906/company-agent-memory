@@ -1422,7 +1422,7 @@ describe('DefaultMemoryExtraction port', () => {
       rawText: unknownStatus,
       companyId: 'C_TEST_01',
       allowedSourceRefs: allowed,
-      contextTrustByRefKey: new Map([['ctx:ctx_1:msg_1', { role: 'user', source_type: 'research_record' }]]),
+      contextTrustByRefKey: new Map([['ctx:ctx_1:msg_1', { role: 'user', source_type: 'research_record', independent_refs: [{ type: 'context_message', context_id: 'ctx_1', message_id: 'msg_1' }] }]]),
     });
     expect(adapted.candidates[0]?.status_suggestions?.tracking_status).toBe('unknown');
   });

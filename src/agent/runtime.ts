@@ -122,8 +122,16 @@ const researchSessionSchema = researchRequestSchema.extend({
   human_feedback: z.object({ message_id: c.idSchema, body: z.string().trim().min(1), source_refs: z.array(c.sourceRefSchema).optional() }).strict().optional(),
   recovery: z.object({ answer: z.string().min(1), answer_kind: z.enum(['long_term_memory', 'source_evidence']), citations: z.array(z.object({ citation_id: c.idSchema, source_kind: z.enum(['long_term_memory', 'source_evidence']), memory_id: c.idSchema.optional(), version: z.number().int().positive().optional(), source_ref: c.sourceRefSchema, evidence: c.sourceEvidenceSchema }).strict()) }).strict().optional(),
 }).strict();
-const sessionContextId = (request: z.infer<typeof researchSessionSchema>, header: Header): string =>
-  `research_${createHash('sha256').update(JSON.stringify([header.subject.id, header.auth.principal_id, header.auth.actor_type, request.source_operation_id, request.session_id, request.user_message_id, request.assistant_message_id, request.occurred_at, request.query_text, request.explicit_conditions, request.as_of, request.read_scope, request.max_context_chars ?? null, request.max_context_tokens ?? null, request.extract_human_feedback ?? false, request.user_source_refs ?? [], request.human_feedback ?? null])).digest('hex').slice(0, 40)}`;
+type ParsedResearchSession = z.infer<typeof researchSessionSchema>;
+const digest = (value: unknown): string => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 40);
+const sessionIdentity = (request: ParsedResearchSession, header: Header): string =>
+  digest([header.subject.id, header.auth.principal_id, header.auth.actor_type, request.source_operation_id, request.session_id, request.user_message_id, request.assistant_message_id, request.occurred_at, request.query_text, request.explicit_conditions, request.as_of, request.read_scope, request.max_context_chars ?? null, request.max_context_tokens ?? null, request.extract_human_feedback ?? false, request.user_source_refs ?? [], request.human_feedback ?? null]);
+const researchReceiptDigest = (receipt: NonNullable<ParsedResearchSession['recovery']>): string => digest([
+  receipt.answer_kind,
+  receipt.citations.map(item => [item.citation_id, item.source_kind, item.memory_id ?? null, item.version ?? null, item.source_ref, item.evidence]),
+]);
+const sessionContextId = (identity: string, receipt: NonNullable<ParsedResearchSession['recovery']>): string =>
+  `research_${identity}_${researchReceiptDigest(receipt)}`;
 
 /** One trusted owner per Storage root. Requests cannot supply auth, model providers or RetrievalResult. */
 export class AgentRuntime {
@@ -250,13 +258,14 @@ export class AgentRuntime {
       return { research: { ...base, status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: 'Invalid or unauthorized research session input' } }, context_status: 'not_saved' };
     const checked = this.gate(request, 'write');
     if ('failure' in checked) {
+      if (parsed.data.recovery) return { research: { ...base, status: checked.failure.status as ResearchResult['status'], error: checked.failure }, context_status: 'not_authorized' };
       const { source_operation_id: _, session_id: __, user_message_id: ___, assistant_message_id: ____, occurred_at: _____, extract_human_feedback: ______, user_source_refs: _______, human_feedback: ________, recovery: _________, ...query } = parsed.data;
       const research = await this.ask(query);
       return { research, context_status: 'not_authorized' };
     }
-    const identity = sessionContextId(parsed.data, checked.header);
+    const identity = sessionIdentity(parsed.data, checked.header);
     return this.inSession(`${checked.header.subject.id}:${checked.header.auth.principal_id}:${request.source_operation_id}`, async () => {
-      const recorded = await this.storage.getRecordedResearchSession({ ...checked.header, operation_id: request.source_operation_id, context_id: identity, session_id: request.session_id, user_message_id: request.user_message_id, assistant_message_id: request.assistant_message_id, occurred_at: request.occurred_at, query_text: request.query_text, user_source_refs: request.user_source_refs ?? [], ...(request.human_feedback ? { human_feedback: request.human_feedback } : {}) });
+      const recorded = await this.storage.getRecordedResearchSession({ ...checked.header, operation_id: request.source_operation_id, context_identity: identity, ...(request.recovery ? { receipt_digest: researchReceiptDigest(request.recovery) } : {}), session_id: request.session_id, user_message_id: request.user_message_id, assistant_message_id: request.assistant_message_id, occurred_at: request.occurred_at, query_text: request.query_text, user_source_refs: request.user_source_refs ?? [], ...(request.human_feedback ? { human_feedback: request.human_feedback } : {}) });
       if (recorded.status === 'OK') {
         const recovery = request.recovery;
         const refs = recovery?.citations.map(item => item.source_ref) ?? [];
@@ -292,7 +301,8 @@ export class AgentRuntime {
       const research = await this.ask(query);
       if (research.status !== 'OK' || !research.answer) return { research, context_status: 'not_saved' };
       const assistantRefs = [...new Map(research.citations.map(citation => [JSON.stringify(citation.source_ref), citation.source_ref])).values()];
-      const input = c.appendContextInputSchema.safeParse({ ...checked.header, operation_id: request.source_operation_id, context_id: identity, session_id: request.session_id, source_type: 'research_record', messages: [
+      const receipt = { answer: research.answer, answer_kind: research.answer_kind!, citations: research.citations };
+      const input = c.appendContextInputSchema.safeParse({ ...checked.header, operation_id: request.source_operation_id, context_id: sessionContextId(identity, receipt), session_id: request.session_id, source_type: 'research_record', messages: [
         { message_id: request.user_message_id, role: 'user', body: request.query_text, occurred_at: request.occurred_at, source_refs: request.user_source_refs ?? [] },
         { message_id: request.assistant_message_id, role: 'assistant', body: research.answer, occurred_at: request.occurred_at, source_refs: assistantRefs },
         ...(request.human_feedback ? [{ message_id: request.human_feedback.message_id, role: 'user' as const, body: request.human_feedback.body, occurred_at: request.occurred_at, source_refs: request.human_feedback.source_refs ?? [] }] : []),

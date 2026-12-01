@@ -493,27 +493,34 @@ export class SourceStorage implements MemoryStorage {
   }
 
   /** Internal research-session replay lookup; verifies the recorded operation against its authoritative Context file. */
-  getRecordedResearchSession(input: { request_id: string; subject: c.Subject; auth: c.AuthContext; operation_id: string; context_id: string; session_id: string; user_message_id: string; assistant_message_id: string; occurred_at: string; query_text: string; user_source_refs: c.SourceRef[]; human_feedback?: { message_id: string; body: string; source_refs?: c.SourceRef[] } }) {
-    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, operation_id: c.idSchema, context_id: c.idSchema, session_id: c.idSchema, user_message_id: c.idSchema, assistant_message_id: c.idSchema, occurred_at: c.utcSchema, query_text: z.string().min(1), user_source_refs: z.array(c.sourceRefSchema), human_feedback: z.object({ message_id: c.idSchema, body: z.string().min(1), source_refs: z.array(c.sourceRefSchema).optional() }).strict().optional() }).strict();
+  getRecordedResearchSession(input: { request_id: string; subject: c.Subject; auth: c.AuthContext; operation_id: string; context_identity: string; receipt_digest?: string; session_id: string; user_message_id: string; assistant_message_id: string; occurred_at: string; query_text: string; user_source_refs: c.SourceRef[]; human_feedback?: { message_id: string; body: string; source_refs?: c.SourceRef[] } }) {
+    const digest = z.string().regex(/^[a-f0-9]{40}$/);
+    const schema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, operation_id: c.idSchema, context_identity: digest, receipt_digest: digest.optional(), session_id: c.idSchema, user_message_id: c.idSchema, assistant_message_id: c.idSchema, occurred_at: c.utcSchema, query_text: z.string().min(1), user_source_refs: z.array(c.sourceRefSchema), human_feedback: z.object({ message_id: c.idSchema, body: z.string().min(1), source_refs: z.array(c.sourceRefSchema).optional() }).strict().optional() }).strict();
     const result = c.resultSchema(z.object({ context_result: c.appendContextResultSchema, answer: z.string(), assistant_source_refs: z.array(c.sourceRefSchema) }).strict());
     return this.invoke(input, schema, result, 'write', async value => {
-      const rows = this.db.prepare('SELECT company_id,principal_id,kind FROM source_operations WHERE operation_id=?').all(value.operation_id);
+      const rows = this.db.prepare('SELECT company_id,principal_id,kind,result_json FROM source_operations WHERE operation_id=?').all(value.operation_id);
       if (!rows.length) throw failure('NO_MATCH', 'NO_MATCH', 'Research session operation not recorded');
       if (rows.some(row => row.company_id !== value.subject.id || row.principal_id !== value.auth.principal_id)) throw failure('FORBIDDEN', 'FORBIDDEN', 'Research session belongs to another company or actor');
       if (rows.length !== 1 || rows[0]!.kind !== 'context') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Operation ID belongs to a different source action');
-      const contextRow = this.db.prepare('SELECT * FROM contexts WHERE company_id=? AND context_id=?').get(value.subject.id, value.context_id);
-      if (!contextRow) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Recorded research operation has different query identity');
-      const context = await this.checkedContext(contextRow, value.subject.id, value.context_id);
+      const recorded = c.appendContextResultSchema.parse(JSON.parse(z.string().parse(rows[0]!.result_json)));
+      if (recorded.status !== 'OK') throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Recorded research receipt is invalid');
+      const expectedPrefix = `research_${value.context_identity}_`;
+      if (!recorded.data.context_id.startsWith(expectedPrefix)) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Recorded research operation has different query identity or lacks verifiable citation binding');
+      if (value.receipt_digest && recorded.data.context_id !== `${expectedPrefix}${value.receipt_digest}`) throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Research recovery citation mapping differs from the recorded receipt');
+      const contextId = recorded.data.context_id;
+      const contextRow = this.db.prepare('SELECT * FROM contexts WHERE company_id=? AND context_id=?').get(value.subject.id, contextId);
+      if (!contextRow) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Recorded research Context is missing');
+      const context = await this.checkedContext(contextRow, value.subject.id, contextId);
       if (context.messages.length !== (value.human_feedback ? 3 : 2) || context.source_type !== 'research_record') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Recorded Context is not the expected research transcript');
       const user = context.messages[0]!, assistant = context.messages[1]!;
       if (user.message_id !== value.user_message_id || user.role !== 'user' || assistant.message_id !== value.assistant_message_id || assistant.role !== 'assistant') throw failure('ERROR', 'IDEMPOTENCY_CONFLICT', 'Research message identity changed');
-      const payload = { subject: value.subject, actor: { principal_id: value.auth.principal_id, actor_type: value.auth.actor_type }, session_id: value.session_id, context_id: value.context_id, source_type: 'research_record', messages: [
+      const payload = { subject: value.subject, actor: { principal_id: value.auth.principal_id, actor_type: value.auth.actor_type }, session_id: value.session_id, context_id: contextId, source_type: 'research_record', messages: [
         { message_id: user.message_id, role: user.role, body: value.query_text, occurred_at: value.occurred_at, source_refs: value.user_source_refs },
         { message_id: assistant.message_id, role: assistant.role, body: assistant.body, occurred_at: value.occurred_at, source_refs: assistant.source_refs },
         ...(value.human_feedback ? [{ message_id: value.human_feedback.message_id, role: 'user' as const, body: value.human_feedback.body, occurred_at: value.occurred_at, source_refs: value.human_feedback.source_refs ?? [] }] : []),
       ] };
       const replayed = c.appendContextResultSchema.parse(await this.replay(value.subject.id, value.auth.principal_id, value.operation_id, 'context', payload));
-      if (replayed.status !== 'OK' || replayed.data.context_id !== value.context_id) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Research Context replay could not be verified');
+      if (replayed.status !== 'OK' || replayed.data.context_id !== contextId) throw failure('ERROR', 'INCONSISTENT_STORAGE', 'Research Context replay could not be verified');
       return { request_id: value.request_id, status: 'OK', data: { context_result: { ...replayed, request_id: value.request_id }, answer: assistant.body, assistant_source_refs: assistant.source_refs } };
     });
   }

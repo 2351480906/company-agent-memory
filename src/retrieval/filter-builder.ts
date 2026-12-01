@@ -73,6 +73,14 @@ export function parseRetrievalQueryText(queryText: string): { clauses: Partial<R
   return { clauses, residual, invalid };
 }
 
+/** Shared finite full-listing recognition after controlled conditions are removed. */
+export function completeListingForQuery(queryText: string): { requestedTopic: string } | null {
+  const parsed = parseRetrievalQueryText(queryText);
+  if (parsed.invalid) return null;
+  const match = /^(?:请)?(?:列出|展示|显示|查看)\s*(?:全部|所有)(.*)$/u.exec(parsed.residual.trim());
+  return match ? { requestedTopic: match[1]!.trim().replace(/(?:的)?(?:记忆|记录)$/u, '') } : null;
+}
+
 /** Refuse hand-built filters that would lose an explicit query restriction. */
 export function relevanceTextForFilter(filter: RetrievalFilter): string | null {
   const parsed = parseRetrievalQueryText(filter.query_text);

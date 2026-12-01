@@ -163,7 +163,8 @@ function hasUnsupportedContextSource(
   return refs.some((ref) => {
     if (ref.type !== 'context_message') return false;
     const trust = contextTrustByRefKey?.get(sourceRefKey(ref));
-    return !trust || trust.role !== 'user' || (trust.source_type !== 'real_conversation' && trust.source_type !== 'research_record');
+    const independentlyTrusted = trust?.independent_refs?.some((candidate) => sourceRefKey(candidate) === sourceRefKey(ref)) === true;
+    return !trust || trust.role !== 'user' || (trust.source_type !== 'real_conversation' && trust.source_type !== 'research_record') || !independentlyTrusted;
   });
 }
 
@@ -197,8 +198,8 @@ function adaptSingleCandidate(params: {
   if (hasUnsupportedContextSource(mappedRefs, contextTrustByRefKey)) {
     throw new ExtractionValidationError(
       'evidence',
-      'Candidate relies solely on unbacked assistant reply or synthetic conversation without primary evidence',
-      `${category} candidate cannot rely solely on AI/assistant replies or synthetic conversations without primary document or human verification sources.`,
+      'Candidate directly cites an assistant reply, synthetic conversation, or other Context that is not trusted as independent evidence',
+      `${category} candidate cannot directly cite AI, synthetic, ordinary research-question, or indirectly backed Context; cite an independently trusted human record or verified original source.`,
     );
   }
 

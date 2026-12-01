@@ -3,6 +3,7 @@ import * as c from '../domain/contracts.js';
 import type { ChatCompletionProvider } from '../providers/llm-chat.js';
 import type { RetrievalService } from '../retrieval/service.js';
 import type { SourceStorage } from '../storage/source-store.js';
+import { completeListingForQuery } from '../retrieval/filter-builder.js';
 
 export const researchRequestSchema = z.object({
   request_id: c.idSchema,
@@ -112,7 +113,7 @@ export async function runResearchQuery(
   if (described.status !== 'OK') return { ...base, status: described.status, retrieval_status: found.status, error: described.error };
   const sources = citations.map((item, index) => `[${item.citation_id}] ${JSON.stringify(described.data.details[index])}; location=${item.evidence.relative_path}; section=${stateValue(item.evidence.section)}; text=${item.evidence.text}`).join('\n');
   const context = `企业 ${header.subject.id}; 历史截止 ${request.as_of ?? '当前'}\n${blocks.join('\n\n')}\n资料证据:\n${sources}`;
-  if (/^(?:请)?(?:列出|展示|显示|查看)\s*(?:全部|所有)/u.test(request.query_text.trim())) {
+  if (completeListingForQuery(request.query_text)) {
     if (!withinBudget(request, context, hostPromptBytes)) return { ...base, status: 'PARTIAL', retrieval_status: found.status, diagnostics: ['Complete listing exceeds trusted prompt budget'], error: { code: 'SOURCE_UNAVAILABLE', message: 'Complete listing budget exceeded' } };
     const answer = found.data.hits.map((hit, index) => {
       const cited = citations.filter(item => item.memory_id === hit.metadata.memory_id && item.version === hit.metadata.version);

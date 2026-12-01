@@ -260,9 +260,9 @@ Agent 不提供跨多候选原子事务或任务持久化日志；可信宿主�
 
 ## Agent A3–A5（开发中）
 
-`AgentRuntime.ask` 使用正式 Read Retrieval、版本级状态和有序来源证据构建研究上下文；每个 Memory 的局部 `[S1]` 映射到本次不与输入材料碰撞的 `[C数字]`，引用格式校验不等于事实核验。完整列举由已验证的全部命中确定性组织；完整模型输入受可信宿主预算限制，超预算返回 `PARTIAL`。Read `NO_MATCH` 时，Storage 内部只读定位器检查当前文档 FTS 与权威原件，随后通过正式 `resolveSources` 读取资料；资料结果标记为“资料证据，非长期记忆”，不进入 Update。显式条件无法可靠映射到资料元数据时返回 `INVALID_INPUT`。
+`AgentRuntime.ask` 使用正式 Read Retrieval、版本级状态和有序来源证据构建研究上下文；每个 Memory 的局部 `[S1]` 映射到本次不与输入材料碰撞的 `[C数字]`，引用格式校验不等于事实核验。Agent 与 Retrieval 复用同一有限查询解析和完整列举判定，结构化条件位于列举语句前后均不会转入普通模型回答；完整列举由已验证的全部命中确定性组织。完整模型输入受可信宿主预算限制，超预算返回 `PARTIAL`。Read `NO_MATCH` 时，Storage 内部只读定位器检查当前文档 FTS 与权威原件，随后通过正式 `resolveSources` 读取资料；资料结果标记为“资料证据，非长期记忆”，不进入 Update。显式条件无法可靠映射到资料元数据时返回 `INVALID_INPUT`。
 
-`researchSession` 保存普通研究提问和 AI 回答为 Context，但普通提问不作为独立企业事实证据。只有可信宿主配置 `allowHumanFeedbackExtraction`、请求明确 `extract_human_feedback: true` 且提供独立 `human_feedback` 人工记录时才处理反馈。可信宿主必须安全持久保存完整原请求（含查询条件、会话及消息 ID、时间、反馈内容和来源）、原回答、`answer_kind`、完整引用表和原始 Context 回执；重放时传入原 `recovery` 回执。已记录操作先核验权威 Context 和来源，不重新调用模型或自动重提取；缺失原回执返回 `recovery_required`，与已记录内容冲突返回错误。回执含敏感正文，不得写入普通日志。尚无跨进程整批任务日志；只读身份可研究，但不保存对话。
+`researchSession` 保存普通研究提问和 AI 回答为 Context，但普通提问不作为独立企业事实证据；即使显式交给 Extraction 处理，也只作为辅助上下文，只有可信 `independent_refs` 明确包含自身的人工 Context 才能被候选直接引用。只有可信宿主配置 `allowHumanFeedbackExtraction`、请求明确 `extract_human_feedback: true` 且提供独立 `human_feedback` 人工记录时才处理反馈。可信宿主必须安全持久保存完整原请求（含查询条件、会话及消息 ID、时间、反馈内容和来源）、原回答、`answer_kind`、完整有序引用映射和原始 Context 回执；重放时传入原 `recovery` 回执。运行时将 `answer_kind` 及每项 citation ID、来源类型、Memory/version、SourceRef 和证据绑定到可信 Context 操作回执，恢复时精确核验；缺少该绑定的旧会话记录保守拒绝恢复。显式恢复需要写权限，权限不足时不会退回重新生成回答。已记录操作不重新调用模型或自动重提取；缺失原回执返回 `recovery_required`，与已记录内容冲突返回错误。回执含敏感正文，不得写入普通日志。尚无跨进程整批任务日志；只读身份可研究，但不保存对话。
 
 Pi Agent SDK 使用 `@earendil-works/pi-agent-core` 与 `pi-ai` 的 DeepSeek 模型适配器。模型回合的工具列表为空，所有 Storage、Retrieval、权限和 Writer 调用均留在确定性 TypeScript 运行时。宿主必须明确设置 `allowModelOutbound` 并提供 `DEEPSEEK_API_KEY`；默认不向外发送企业资料。Qwen Embedding 仍是独立的本机或私网 Provider，必须单独配置。未配置模型、真实 DeepSeek 烟测和完整业务验收不得视为通过。
 
