@@ -1,5 +1,7 @@
-import { mkdir, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
 import { main } from '../../src/agent/cli.js';
 import { PiDeepSeekChatProvider } from '../../src/providers/pi-deepseek-chat.js';
@@ -133,11 +135,39 @@ it('runs governed CLI profile and synthesis commands with pre-authorization, out
   seededMemoryId = ingestOut.candidates[0].memory_id;
   const callsAfterSeed = modelCalls;
 
-  const dbBefore = openStorageDatabase(join(root, 'memory.db'));
-  const memCountBefore = dbBefore.prepare('SELECT COUNT(*) AS n FROM memories').get()?.n;
-  const evtCountBefore = dbBefore.prepare('SELECT COUNT(*) AS n FROM memory_events').get()?.n;
-  const publishedAt = (dbBefore.prepare('SELECT updated_at FROM memories WHERE memory_id = ?').get(seededMemoryId) as { updated_at: string }).updated_at;
-  dbBefore.close();
+  const captureCliState = async () => {
+    const db = openStorageDatabase(join(root, 'memory.db'));
+    try {
+      const memories = db.prepare('SELECT * FROM memories ORDER BY memory_id').all();
+      const events = db.prepare('SELECT * FROM memory_events ORDER BY event_id').all();
+      const synthCount = Number(
+        (db.prepare("SELECT COUNT(*) AS n FROM memories WHERE memory_category = 'company_synthesis'").get() as { n: number }).n,
+      );
+      const files: Array<{ path: string; sha256: string }> = [];
+      const walk = async (dir: string): Promise<void> => {
+        if (!existsSync(dir)) return;
+        for (const entry of await readdir(dir, { withFileTypes: true })) {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) await walk(full);
+          else if (entry.isFile()) {
+            const bytes = await readFile(full);
+            files.push({
+              path: relative(root, full).replaceAll('\\', '/'),
+              sha256: createHash('sha256').update(bytes).digest('hex'),
+            });
+          }
+        }
+      };
+      await walk(join(root, 'companies'));
+      files.sort((a, b) => a.path.localeCompare(b.path));
+      return { memories, events, synthCount, files };
+    } finally {
+      db.close();
+    }
+  };
+
+  const stateBefore = await captureCliState();
+  const publishedAt = (stateBefore.memories[0] as { updated_at: string }).updated_at;
 
   // Read-only principal + outbound denied: profile works with 0 model calls; synthesis returns FORBIDDEN with 0 model calls
   config.auth.capabilities = ['read'];
@@ -157,12 +187,17 @@ it('runs governed CLI profile and synthesis commands with pre-authorization, out
   expect(histProfileOut.data.as_of).toBe(publishedAt);
   expect(modelCalls).toBe(callsAfterSeed);
 
+  // T08: --as-of form for profile
+  await main(['profile', 'cmp_cli', '--as-of', publishedAt]);
+  expect(JSON.parse(output.at(-1)!)).toMatchObject({ status: 'OK', data: { as_of: publishedAt } });
+  expect(modelCalls).toBe(callsAfterSeed);
+
   await main(['synthesis', 'cmp_cli', '请给出综合观察']);
   const deniedSynthOut = JSON.parse(output.at(-1)!);
   expect(deniedSynthOut.status).toBe('FORBIDDEN');
   expect(modelCalls).toBe(callsAfterSeed);
 
-  // Enable outbound for read-only synthesis (current + historical as_of)
+  // Enable outbound for read-only synthesis (positional as_of and --as-of forms)
   config.allow_model_outbound = true;
   await saveConfig();
   await main(['synthesis', 'cmp_cli', '请给出综合观察', publishedAt]);
@@ -172,9 +207,20 @@ it('runs governed CLI profile and synthesis commands with pre-authorization, out
   expect(synthOut.data.source_memories).toEqual([{ memory_id: seededMemoryId, version: 1 }]);
   expect(modelCalls).toBe(callsAfterSeed + 1);
 
-  // Invalid CLI arguments (non-UTC as_of or spoofed extra JSON args) rejected before runtime/model
+  // T08: --as-of form for synthesis
+  await main(['synthesis', 'cmp_cli', '--as-of', publishedAt, '请给出综合观察']);
+  expect(JSON.parse(output.at(-1)!)).toMatchObject({
+    status: 'OK',
+    data: { as_of: publishedAt, source_memories: [{ memory_id: seededMemoryId, version: 1 }] },
+  });
+  expect(modelCalls).toBe(callsAfterSeed + 2);
+
+  // Invalid CLI arguments (non-UTC as_of, malformed --as-of, or spoofed extra JSON args) rejected before runtime/model
   await expect(main(['profile', 'cmp_cli', '2025'])).rejects.toThrow('UTC as_of');
+  await expect(main(['profile', 'cmp_cli', '--as-of', '2025'])).rejects.toThrow('UTC as_of');
   await expect(main(['synthesis', 'cmp_cli', '综合观察', '2025'])).rejects.toThrow('UTC as_of');
+  await expect(main(['synthesis', 'cmp_cli', '--as-of', '2025', '综合观察'])).rejects.toThrow('UTC timestamp');
+  await expect(main(['synthesis', 'cmp_cli', '--as-of', publishedAt])).rejects.toThrow('UTC timestamp and query');
   await expect(main(['synthesis', 'cmp_cli', '综合观察', publishedAt, '{"auth":{}}'])).rejects.toThrow('optional [as_of] only');
 
   // Unauthorized company rejected before runtime/model
@@ -182,17 +228,25 @@ it('runs governed CLI profile and synthesis commands with pre-authorization, out
   await saveConfig();
   await expect(main(['profile', 'cmp_cli'])).rejects.toThrow('read permission required before profile');
   await expect(main(['synthesis', 'cmp_cli', '综合观察'])).rejects.toThrow('read permission required before synthesis');
-  expect(modelCalls).toBe(callsAfterSeed + 1);
+  expect(modelCalls).toBe(callsAfterSeed + 2);
+
+  // T09: Duplicate company_id in managed_companies rejected at host config validation time
+  config.auth.authorized_company_ids = ['cmp_cli'];
+  config.managed_companies = [
+    { company_id: 'cmp_cli', company_name: '企业A', aliases: [] },
+    { company_id: 'cmp_cli', company_name: '企业B', aliases: [] },
+  ];
+  await saveConfig();
+  await expect(main(['profile', 'cmp_cli'])).rejects.toThrow('Duplicate managed_companies entry');
+  expect(modelCalls).toBe(callsAfterSeed + 2);
 
   // Missing config rejected
   delete process.env.COMPANY_AGENT_HOST_CONFIG;
   await expect(main(['profile', 'cmp_cli'])).rejects.toThrow('COMPANY_AGENT_HOST_CONFIG');
   await expect(main(['synthesis', 'cmp_cli', '综合观察'])).rejects.toThrow('COMPANY_AGENT_HOST_CONFIG');
 
-  // Zero formal writes verified in SQLite
-  const dbAfter = openStorageDatabase(join(root, 'memory.db'));
-  expect(dbAfter.prepare('SELECT COUNT(*) AS n FROM memories').get()?.n).toBe(memCountBefore);
-  expect(dbAfter.prepare('SELECT COUNT(*) AS n FROM memory_events').get()?.n).toBe(evtCountBefore);
-  expect(dbAfter.prepare("SELECT COUNT(*) AS n FROM memories WHERE memory_category = 'company_synthesis'").get()?.n).toBe(0);
-  dbAfter.close();
+  // Strict zero formal writes verified via full SQLite rows + full companies/ file SHA-256 snapshot
+  const stateAfter = await captureCliState();
+  expect(stateAfter).toEqual(stateBefore);
+  expect(stateAfter.synthCount).toBe(0);
 });

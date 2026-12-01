@@ -11,6 +11,7 @@ import {
 import { AgentRuntime } from '../../src/agent/runtime.js';
 import { riskStatusSchema, trackingStatusSchema } from '../../src/domain/taxonomy.js';
 import { DefaultMemoryExtraction } from '../../src/extraction/index.js';
+import { DefaultCompanyProfile } from '../../src/profile/index.js';
 import { ChatProviderUnavailableError, type ChatCompletionProvider, type ChatCompletionRequest } from '../../src/providers/llm-chat.js';
 import { RetrievalService } from '../../src/retrieval/service.js';
 import { openStorageDatabase } from '../../src/storage/database.js';
@@ -53,6 +54,7 @@ interface FormalStateSnapshot {
   memories: Array<Record<string, unknown>>;
   events: Array<Record<string, unknown>>;
   memoryFiles: Array<{ path: string; sha256: string }>;
+  otherCompanyFiles: Array<{ path: string; sha256: string }>;
   synthesisRowsInMemories: number;
 }
 
@@ -75,14 +77,10 @@ async function captureFormalState(rootDir: string): Promise<FormalStateSnapshot>
   const db = openStorageDatabase(join(rootDir, 'memory.db'));
   try {
     const memories = db
-      .prepare(
-        'SELECT memory_id, company_id, memory_category, memory_type, topic_key, version, lifecycle_status, verification_status, tracking_status, risk_status, content_hash FROM memories ORDER BY memory_id',
-      )
+      .prepare('SELECT * FROM memories ORDER BY memory_id')
       .all() as Array<Record<string, unknown>>;
     const events = db
-      .prepare(
-        'SELECT event_id, memory_id, action, subtype, from_version, to_version, changed_at FROM memory_events ORDER BY memory_id, to_version',
-      )
+      .prepare('SELECT * FROM memory_events ORDER BY event_id')
       .all() as Array<Record<string, unknown>>;
     const synthesisRowsInMemories = Number(
       (
@@ -95,18 +93,19 @@ async function captureFormalState(rootDir: string): Promise<FormalStateSnapshot>
     const companiesDir = join(rootDir, 'companies');
     const allFiles = await listFilesRecursive(companiesDir);
     const memoryFiles: Array<{ path: string; sha256: string }> = [];
+    const otherCompanyFiles: Array<{ path: string; sha256: string }> = [];
     for (const file of allFiles) {
       const rel = relative(rootDir, file).replaceAll('\\', '/');
-      if (rel.includes('/memories/')) {
-        const bytes = await readFile(file);
-        memoryFiles.push({
-          path: rel,
-          sha256: createHash('sha256').update(bytes).digest('hex'),
-        });
-      }
+      const bytes = await readFile(file);
+      const entry = {
+        path: rel,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+      };
+      if (rel.includes('/memories/')) memoryFiles.push(entry);
+      else otherCompanyFiles.push(entry);
     }
 
-    return { memories, events, memoryFiles, synthesisRowsInMemories };
+    return { memories, events, memoryFiles, otherCompanyFiles, synthesisRowsInMemories };
   } finally {
     db.close();
   }
@@ -745,7 +744,7 @@ describe('AgentRuntime CompanyProfile integration (real Storage + Retrieval + Pr
     });
     expect(await captureFormalState(world.root)).toEqual(before);
     expect(before.synthesisRowsInMemories).toBe(0);
-  });
+  }, 15_000);
 
   it('handles empty company profile gaps, enforces entrance order (User -> Auth -> Input -> Closed), and preserves Retrieval PARTIAL/ERROR verbatim', async () => {
     const world = await seedRealWorld();
@@ -905,7 +904,7 @@ describe('AgentRuntime CompanyProfile integration (real Storage + Retrieval + Pr
 
     expect(modelCalls).toBe(0);
     expect(await captureFormalState(world.root)).toEqual(before);
-  });
+  }, 15_000);
 });
 
 describe('AgentRuntime CompanySynthesis integration (governed outbound + citation integrity + zero writes)', () => {
@@ -1057,7 +1056,7 @@ describe('AgentRuntime CompanySynthesis integration (governed outbound + citatio
       token_usage: null,
     });
     expect(await captureFormalState(world.root)).toEqual(before);
-  });
+  }, 15_000);
 
   it('enforces outbound policy, missing provider, schema finite retry, and PARTIAL/ERROR/NO_MATCH preservation', async () => {
     const world = await seedRealWorld();
@@ -1288,5 +1287,306 @@ describe('AgentRuntime CompanySynthesis integration (governed outbound + citatio
     expect(modelCalls).toBe(callsBeforeErr);
 
     expect(await captureFormalState(world.root)).toEqual(before);
-  });
+  }, 15_000);
+});
+
+describe('PR #15 review remediation: result identity, error passthrough, auth isolation, closed precedence, and failure observability', () => {
+  it('rejects mismatched company_id, as_of, or request_id on OK and PARTIAL results (M-01, T01-T03) and records validated as_of on failures (m-01)', async () => {
+    const world = await seedRealWorld();
+    const before = await captureFormalState(world.root);
+    const observed: AgentProfileObservability[] = [];
+
+    const runtime = await AgentRuntime.open({
+      root: world.root,
+      auth: authReadOnlyA,
+      allowModelOutbound: true,
+      chatProvider: { model: 'controlled-m01', async complete() { return '{}'; } },
+      onProfileObserve: (event) => observed.push(event),
+    });
+    running.push(runtime);
+
+    const profileSpy = vi.spyOn(DefaultCompanyProfile.prototype, 'getCompanyProfile');
+    const synthSpy = vi.spyOn(DefaultCompanyProfile.prototype, 'generateCompanySynthesis');
+    const histAsOf = world.cutoffAfterV1;
+    const validProfileData = {
+      company_id: 'cmp_syn_alpha',
+      generated_at: '2026-06-01T00:00:00.000Z',
+      as_of: histAsOf,
+      source_memories: [],
+      body: '# 企业长期记忆总览',
+      information_gaps: [],
+      stale: false,
+    };
+    const validSynthData = {
+      company_id: 'cmp_syn_alpha',
+      generated_at: '2026-06-01T00:00:00.000Z',
+      as_of: histAsOf,
+      source_memories: [{ memory_id: world.memBusinessId, version: 1 }],
+      body: '# 企业综合观察',
+      information_gaps: [],
+    };
+
+    // T01: Profile OK & PARTIAL with wrong company_id -> ERROR / INCONSISTENT_STORAGE
+    profileSpy.mockResolvedValueOnce({
+      request_id: 'req_p_wrong_cmp_ok',
+      status: 'OK',
+      data: { ...validProfileData, company_id: 'cmp_syn_beta' },
+    });
+    const pWrongCmpOk = await runtime.getCompanyProfile({ request_id: 'req_p_wrong_cmp_ok', subject: companyA, as_of: histAsOf });
+    expect(pWrongCmpOk).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', retryable: false } });
+    expect(observed.at(-1)).toMatchObject({ request_id: 'req_p_wrong_cmp_ok', as_of: histAsOf, error_code: 'INCONSISTENT_STORAGE' });
+
+    profileSpy.mockResolvedValueOnce({
+      request_id: 'req_p_wrong_cmp_partial',
+      status: 'PARTIAL',
+      data: { ...validProfileData, company_id: 'cmp_syn_beta' },
+      error: { code: 'SOURCE_UNAVAILABLE', message: 'partial', retryable: false },
+    });
+    const pWrongCmpPartial = await runtime.getCompanyProfile({ request_id: 'req_p_wrong_cmp_partial', subject: companyA, as_of: histAsOf });
+    expect(pWrongCmpPartial).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', retryable: false } });
+
+    // T02: Profile OK & PARTIAL with wrong as_of -> ERROR / INCONSISTENT_STORAGE
+    profileSpy.mockResolvedValueOnce({
+      request_id: 'req_p_wrong_asof_ok',
+      status: 'OK',
+      data: { ...validProfileData, as_of: null },
+    });
+    const pWrongAsOfOk = await runtime.getCompanyProfile({ request_id: 'req_p_wrong_asof_ok', subject: companyA, as_of: histAsOf });
+    expect(pWrongAsOfOk).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', retryable: false } });
+    expect(observed.at(-1)?.as_of).toBe(histAsOf);
+
+    profileSpy.mockResolvedValueOnce({
+      request_id: 'req_p_wrong_asof_partial',
+      status: 'PARTIAL',
+      data: { ...validProfileData, as_of: null },
+      error: { code: 'SOURCE_UNAVAILABLE', message: 'partial', retryable: false },
+    });
+    const pWrongAsOfPartial = await runtime.getCompanyProfile({ request_id: 'req_p_wrong_asof_partial', subject: companyA, as_of: histAsOf });
+    expect(pWrongAsOfPartial).toMatchObject({ status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', retryable: false } });
+
+    // T03: Profile & Synthesis mismatched request_id -> ERROR / INCONSISTENT_STORAGE
+    profileSpy.mockResolvedValueOnce({
+      request_id: 'req_other_id',
+      status: 'OK',
+      data: validProfileData,
+    });
+    expect(await runtime.getCompanyProfile({ request_id: 'req_p_wrong_reqid', subject: companyA, as_of: histAsOf })).toMatchObject({
+      request_id: 'req_p_wrong_reqid',
+      status: 'ERROR',
+      error: { code: 'INCONSISTENT_STORAGE', retryable: false },
+    });
+
+    // T01-T03 for Synthesis (OK & PARTIAL)
+    synthSpy.mockResolvedValueOnce({
+      request_id: 'req_s_wrong_cmp_ok',
+      status: 'OK',
+      data: { ...validSynthData, company_id: 'cmp_syn_beta' },
+    });
+    expect(await runtime.generateCompanySynthesis({ request_id: 'req_s_wrong_cmp_ok', subject: companyA, query_text: '综合观察', as_of: histAsOf })).toMatchObject({
+      status: 'ERROR',
+      error: { code: 'INCONSISTENT_STORAGE', retryable: false },
+    });
+    expect(observed.at(-1)).toMatchObject({ request_id: 'req_s_wrong_cmp_ok', as_of: histAsOf, error_code: 'INCONSISTENT_STORAGE' });
+
+    synthSpy.mockResolvedValueOnce({
+      request_id: 'req_s_wrong_cmp_partial',
+      status: 'PARTIAL',
+      data: { ...validSynthData, company_id: 'cmp_syn_beta' },
+      error: { code: 'SOURCE_UNAVAILABLE', message: 'partial', retryable: false },
+    });
+    expect(await runtime.generateCompanySynthesis({ request_id: 'req_s_wrong_cmp_partial', subject: companyA, query_text: '综合观察', as_of: histAsOf })).toMatchObject({
+      status: 'ERROR',
+      error: { code: 'INCONSISTENT_STORAGE', retryable: false },
+    });
+
+    synthSpy.mockResolvedValueOnce({
+      request_id: 'req_s_wrong_asof',
+      status: 'OK',
+      data: { ...validSynthData, as_of: null },
+    });
+    expect(await runtime.generateCompanySynthesis({ request_id: 'req_s_wrong_asof', subject: companyA, query_text: '综合观察', as_of: histAsOf })).toMatchObject({
+      status: 'ERROR',
+      error: { code: 'INCONSISTENT_STORAGE', retryable: false },
+    });
+
+    synthSpy.mockResolvedValueOnce({
+      request_id: 'req_other_synth',
+      status: 'OK',
+      data: validSynthData,
+    });
+    expect(await runtime.generateCompanySynthesis({ request_id: 'req_s_wrong_reqid', subject: companyA, query_text: '综合观察', as_of: histAsOf })).toMatchObject({
+      request_id: 'req_s_wrong_reqid',
+      status: 'ERROR',
+      error: { code: 'INCONSISTENT_STORAGE', retryable: false },
+    });
+
+    // m-01: outbound denial after valid schema preserves historical as_of in observability, while pre-schema failure keeps as_of=null
+    runtime.close();
+    const deniedObserved: AgentProfileObservability[] = [];
+    const deniedRuntime = await AgentRuntime.open({
+      root: world.root,
+      auth: authReadOnlyA,
+      allowModelOutbound: false,
+      chatProvider: { model: 'blocked', async complete() { return '{}'; } },
+      onProfileObserve: (event) => deniedObserved.push(event),
+    });
+    running.push(deniedRuntime);
+    await deniedRuntime.generateCompanySynthesis({
+      request_id: 'req_s_denied_hist',
+      subject: companyA,
+      query_text: '历史综合观察',
+      as_of: histAsOf,
+    });
+    expect(deniedObserved.at(-1)).toMatchObject({
+      request_id: 'req_s_denied_hist',
+      status: 'FORBIDDEN',
+      error_code: 'FORBIDDEN',
+      as_of: histAsOf,
+    });
+    await deniedRuntime.generateCompanySynthesis({
+      request_id: 'req_s_bad_schema',
+      subject: companyA,
+      query_text: '   ',
+      as_of: histAsOf,
+    });
+    expect(deniedObserved.at(-1)).toMatchObject({
+      request_id: 'req_s_bad_schema',
+      status: 'INVALID_INPUT',
+      as_of: null,
+    });
+
+    expect(await captureFormalState(world.root)).toEqual(before);
+  }, 15_000);
+
+  it('passes through FORBIDDEN, error.message, and retryable verbatim (T04-T05), isolates AuthContext from mutation (T06), and enforces closed precedence (T07)', async () => {
+    const world = await seedRealWorld();
+    const before = await captureFormalState(world.root);
+
+    // T06: External AuthContext mutation after AgentRuntime.open and downstream mutation inside Profile call do not affect runtime auth
+    const mutableAuth = {
+      principal_id: 'isolated_reader',
+      actor_type: 'human' as const,
+      authorized_company_ids: ['cmp_syn_alpha'],
+      capabilities: ['read' as const],
+    };
+    const runtime = await AgentRuntime.open({
+      root: world.root,
+      auth: mutableAuth,
+      allowModelOutbound: true,
+      chatProvider: { model: 'controlled-t04', async complete() { return '{}'; } },
+    });
+    running.push(runtime);
+
+    // Mutate caller's original object after open()
+    mutableAuth.authorized_company_ids.push('cmp_syn_beta');
+    mutableAuth.capabilities.push('write' as unknown as 'read');
+    mutableAuth.principal_id = 'tampered_caller';
+
+    expect(
+      (await runtime.getCompanyProfile({ request_id: 'req_t06_cross', subject: companyB, as_of: null })).status,
+    ).toBe('FORBIDDEN');
+
+    const profileSpy = vi.spyOn(DefaultCompanyProfile.prototype, 'getCompanyProfile');
+    const synthSpy = vi.spyOn(DefaultCompanyProfile.prototype, 'generateCompanySynthesis');
+
+    // Downstream code mutating the received auth copy must not pollute runtime's frozen auth
+    profileSpy.mockImplementationOnce(async (input) => {
+      input.auth.authorized_company_ids.push('cmp_syn_beta');
+      input.auth.principal_id = 'downstream_tampered';
+      return {
+        request_id: input.request_id,
+        status: 'FORBIDDEN',
+        error: { code: 'FORBIDDEN', message: 'Downstream read denied verbatim', retryable: false },
+      };
+    });
+    // T04 + T05: FORBIDDEN and exact error message/retryable passed through verbatim
+    const pForbidden = await runtime.getCompanyProfile({ request_id: 'req_t04_p_forb', subject: companyA, as_of: null });
+    expect(pForbidden).toEqual({
+      request_id: 'req_t04_p_forb',
+      status: 'FORBIDDEN',
+      error: { code: 'FORBIDDEN', message: 'Downstream read denied verbatim', retryable: false },
+    });
+    expect(
+      (await runtime.getCompanyProfile({ request_id: 'req_t06_after_downstream', subject: companyB, as_of: null })).status,
+    ).toBe('FORBIDDEN');
+
+    synthSpy.mockResolvedValueOnce({
+      request_id: 'req_t04_s_forb',
+      status: 'FORBIDDEN',
+      error: { code: 'FORBIDDEN', message: 'Downstream synthesis denied verbatim', retryable: false },
+    });
+    expect(await runtime.generateCompanySynthesis({ request_id: 'req_t04_s_forb', subject: companyA, query_text: '综合观察', as_of: null })).toEqual({
+      request_id: 'req_t04_s_forb',
+      status: 'FORBIDDEN',
+      error: { code: 'FORBIDDEN', message: 'Downstream synthesis denied verbatim', retryable: false },
+    });
+
+    // T05: retryable=true and exact error message preserved on PARTIAL & ERROR
+    profileSpy.mockResolvedValueOnce({
+      request_id: 'req_t05_p_partial',
+      status: 'PARTIAL',
+      data: {
+        company_id: 'cmp_syn_alpha',
+        generated_at: '2026-06-01T00:00:00.000Z',
+        as_of: null,
+        source_memories: [],
+        body: '# 总览',
+        information_gaps: ['gap'],
+        stale: false,
+      },
+      error: { code: 'SOURCE_UNAVAILABLE', message: 'Temporary read glitch', retryable: true },
+    });
+    expect(await runtime.getCompanyProfile({ request_id: 'req_t05_p_partial', subject: companyA, as_of: null })).toMatchObject({
+      status: 'PARTIAL',
+      error: { code: 'SOURCE_UNAVAILABLE', message: 'Temporary read glitch', retryable: true },
+    });
+
+    synthSpy.mockResolvedValueOnce({
+      request_id: 'req_t05_s_err',
+      status: 'ERROR',
+      error: { code: 'MODEL_UNAVAILABLE', message: 'Upstream 503 retryable', retryable: true },
+    });
+    expect(await runtime.generateCompanySynthesis({ request_id: 'req_t05_s_err', subject: companyA, query_text: '综合观察', as_of: null })).toEqual({
+      request_id: 'req_t05_s_err',
+      status: 'ERROR',
+      error: { code: 'MODEL_UNAVAILABLE', message: 'Upstream 503 retryable', retryable: true },
+    });
+
+    // T07: Closed runtime precedence when combined with invalid header, User subject, cross-company, or invalid schema
+    runtime.close();
+    expect(
+      await runtime.getCompanyProfile({
+        request_id: 'bad id!',
+        subject: companyB,
+        as_of: 'bad-as-of' as unknown as null,
+      }),
+    ).toMatchObject({ status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT' } });
+
+    expect(
+      await runtime.getCompanyProfile({
+        request_id: 'req_t07_user_closed',
+        subject: { type: 'user', id: 'usr_1' },
+        as_of: 'bad-as-of' as unknown as null,
+      }),
+    ).toMatchObject({ status: 'UNSUPPORTED_SUBJECT', error: { code: 'UNSUPPORTED_SUBJECT' } });
+
+    expect(
+      await runtime.getCompanyProfile({
+        request_id: 'req_t07_cross_closed',
+        subject: companyB,
+        as_of: 'bad-as-of' as unknown as null,
+      }),
+    ).toMatchObject({ status: 'ERROR', error: { code: 'INTERNAL_ERROR' } });
+
+    expect(
+      await runtime.generateCompanySynthesis({
+        request_id: 'req_t07_s_cross_closed',
+        subject: companyB,
+        query_text: '',
+        as_of: 'bad-as-of' as unknown as null,
+      }),
+    ).toMatchObject({ status: 'ERROR', error: { code: 'INTERNAL_ERROR' } });
+
+    expect(await captureFormalState(world.root)).toEqual(before);
+  }, 15_000);
 });

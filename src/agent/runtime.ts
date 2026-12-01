@@ -279,6 +279,7 @@ export class AgentRuntime {
       status: 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
       code: z.infer<typeof c.errorCodeSchema>,
       message: string,
+      asOf: string | null = null,
     ): c.CompanyProfileResult => {
       const result = c.companyProfileResultSchema.parse({
         request_id: requestId,
@@ -289,7 +290,7 @@ export class AgentRuntime {
         operation: 'getCompanyProfile',
         request_id: result.request_id,
         company_id: companyId,
-        as_of: null,
+        as_of: asOf,
         status: result.status,
         error_code: code,
         principal_id: this.auth.principal_id,
@@ -314,13 +315,25 @@ export class AgentRuntime {
     try {
       rawResult = await this.profile.getCompanyProfile({ ...checked.header, as_of: parsed.data.as_of });
     } catch {
-      return fail('ERROR', 'INTERNAL_ERROR', 'Company profile execution failed');
+      return fail('ERROR', 'INTERNAL_ERROR', 'Company profile execution failed', parsed.data.as_of);
     }
     const verified = c.companyProfileResultSchema.safeParse(rawResult);
     if (!verified.success || verified.data.request_id !== checked.header.request_id) {
-      return fail('ERROR', 'INCONSISTENT_STORAGE', 'Company profile returned an invalid contract envelope');
+      return fail('ERROR', 'INCONSISTENT_STORAGE', 'Company profile returned an invalid contract envelope', parsed.data.as_of);
     }
     const result = verified.data;
+    if (
+      'data' in result &&
+      result.data !== undefined &&
+      (result.data.company_id !== checked.header.subject.id || result.data.as_of !== parsed.data.as_of)
+    ) {
+      return fail(
+        'ERROR',
+        'INCONSISTENT_STORAGE',
+        'Company profile result does not match the requested company or as_of',
+        parsed.data.as_of,
+      );
+    }
     this.emitProfileObserve({
       operation: 'getCompanyProfile',
       request_id: result.request_id,
@@ -348,6 +361,7 @@ export class AgentRuntime {
       status: 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
       code: z.infer<typeof c.errorCodeSchema>,
       message: string,
+      asOf: string | null = null,
     ): c.CompanySynthesisResult => {
       const result = c.companySynthesisResultSchema.parse({
         request_id: requestId,
@@ -358,7 +372,7 @@ export class AgentRuntime {
         operation: 'generateCompanySynthesis',
         request_id: result.request_id,
         company_id: companyId,
-        as_of: null,
+        as_of: asOf,
         status: result.status,
         error_code: code,
         principal_id: this.auth.principal_id,
@@ -385,6 +399,7 @@ export class AgentRuntime {
         modelFailure.status as 'FORBIDDEN' | 'ERROR',
         modelFailure.code as z.infer<typeof c.errorCodeSchema>,
         modelFailure.message,
+        parsed.data.as_of,
       );
     }
     let rawResult: c.CompanySynthesisResult;
@@ -395,13 +410,25 @@ export class AgentRuntime {
         as_of: parsed.data.as_of,
       });
     } catch {
-      return fail('ERROR', 'INTERNAL_ERROR', 'Company synthesis execution failed');
+      return fail('ERROR', 'INTERNAL_ERROR', 'Company synthesis execution failed', parsed.data.as_of);
     }
     const verified = c.companySynthesisResultSchema.safeParse(rawResult);
     if (!verified.success || verified.data.request_id !== checked.header.request_id) {
-      return fail('ERROR', 'INCONSISTENT_STORAGE', 'Company synthesis returned an invalid contract envelope');
+      return fail('ERROR', 'INCONSISTENT_STORAGE', 'Company synthesis returned an invalid contract envelope', parsed.data.as_of);
     }
     const result = verified.data;
+    if (
+      'data' in result &&
+      result.data !== undefined &&
+      (result.data.company_id !== checked.header.subject.id || result.data.as_of !== parsed.data.as_of)
+    ) {
+      return fail(
+        'ERROR',
+        'INCONSISTENT_STORAGE',
+        'Company synthesis result does not match the requested company or as_of',
+        parsed.data.as_of,
+      );
+    }
     this.emitProfileObserve({
       operation: 'generateCompanySynthesis',
       request_id: result.request_id,

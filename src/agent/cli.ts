@@ -18,7 +18,21 @@ const hostConfigSchema = z.object({
   allow_model_outbound: z.boolean(),
   deepseek_model: z.string().optional(),
   qwen: z.object({ endpoint: z.string(), revision: z.string(), runtime: z.string(), dimensions: z.number().int().positive() }).strict().optional(),
-  managed_companies: z.array(z.object({ company_id: c.idSchema, company_name: z.string().min(1), aliases: z.array(z.string().min(1)) }).strict()).optional(),
+  managed_companies: z.array(
+    z.object({ company_id: c.idSchema, company_name: z.string().min(1), aliases: z.array(z.string().min(1)) }).strict(),
+  ).superRefine((items, ctx) => {
+    const seen = new Set<string>();
+    for (const [index, item] of items.entries()) {
+      if (seen.has(item.company_id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [index, 'company_id'],
+          message: `Duplicate managed_companies entry for company_id: ${item.company_id}`,
+        });
+      }
+      seen.add(item.company_id);
+    }
+  }).optional(),
 }).strict();
 
 function parseProfileArgs(rest: string[]): { as_of: string | null } {
