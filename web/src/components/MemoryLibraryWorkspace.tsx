@@ -53,6 +53,8 @@ export function MemoryLibraryWorkspace({
   selectedCompanyId,
   activeTab,
   asOf,
+  loading = false,
+  partialWarning = null,
   profile,
   synthesis,
   events,
@@ -91,6 +93,8 @@ export function MemoryLibraryWorkspace({
   selectedCompanyId: string | null;
   activeTab: LibraryTab;
   asOf: string | null;
+  loading?: boolean;
+  partialWarning?: string | null;
   profile: CompanyProfileView | null;
   synthesis: CompanySynthesisView | null;
   events: MemoryEventView[];
@@ -164,12 +168,76 @@ export function MemoryLibraryWorkspace({
       )
       .then((res) => {
         if (!cancelled) setSearchResult(res);
+      })
+      .catch((err) => {
+        if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
+          setSearchResult({
+            company_id: selectedCompanyId,
+            query_text: memSearch,
+            as_of: asOf,
+            status: 'ERROR',
+            retrieval_status: 'ERROR',
+            error: {
+              code: 'INTERNAL_ERROR',
+              message: err instanceof Error ? err.message : '检索请求异常',
+              retryable: true,
+            },
+            hits: [],
+            citations: [],
+            diagnostics: ['检索请求异常'],
+          });
+        }
       });
     return () => {
       cancelled = true;
       controller.abort();
     };
   }, [queryService, selectedCompanyId, memSearch, asOf, verificationFilter, lifecycleFilter, hasCustomFilters, profile?.generated_at, profile?.total_snapshots]);
+
+  // Blocker-01: While loading a newly selected company or as_of cutoff, never render stale data from a prior cutoff
+  if (selectedCompanyId && loading) {
+    const targetComp = companies.find((c) => c.company_id === selectedCompanyId);
+    return (
+      <main className="library-main" aria-label="企业记忆库工作台" aria-busy="true">
+        <header className="chat-topbar">
+          <div className="chat-topbar-left">
+            <button
+              type="button"
+              className="mobile-menu-btn"
+              aria-label="打开导航菜单"
+              onClick={onOpenMobileNav}
+            >
+              <MenuIcon size={16} />
+            </button>
+            <button type="button" className="back-link-btn" onClick={() => onSelectCompany(null)}>
+              <ArrowLeftIcon size={14} />
+              <span>全部企业</span>
+            </button>
+            <span className="topbar-sep">/</span>
+            <span className="chat-topbar-title">{targetComp?.name ?? '加载中'}</span>
+          </div>
+          <div className="chat-topbar-right">
+            <button type="button" className="panel-toggle-btn" onClick={onBackToChat}>
+              <span>返回对话</span>
+            </button>
+          </div>
+        </header>
+        <div className="library-scroll">
+          <div className="library-focused-container">
+            <section className="panel-empty-canvas" role="status" aria-live="polite">
+              <div className="panel-empty-head">
+                <span className="pipeline-pulse-dot" aria-hidden="true" />
+                <strong>{asOf ? `正在加载历史时点快照（截至 ${asOf.slice(0, 10)}）…` : '正在加载企业记忆…'}</strong>
+              </div>
+              <p className="panel-empty-copy">
+                正在同步当前视图数据…
+              </p>
+            </section>
+          </div>
+        </div>
+      </main>
+    );
+  }
 
   // ============================================================================
   // LEVEL 1: Multi-Company Card Wall (Swiss-minimalist directory)
@@ -226,7 +294,7 @@ export function MemoryLibraryWorkspace({
           <div className="library-wall-container">
             <div className="wall-intro">
               <h1>已归档企业记忆</h1>
-              <p>选择企业卡片，查看结构化记忆印象、版本演进与原始出处</p>
+              <p>查看各企业核心印象、版本演进与原始出处</p>
             </div>
 
             <div className="wall-toolbar">
@@ -291,8 +359,10 @@ export function MemoryLibraryWorkspace({
                   </div>
 
                   <div className="wall-card-synth-meta">
-                    <span className="wall-synth-badge">综合观察 · 派生分析（非正式记忆）</span>
-                    <span className="wall-synth-refs">引用 {s.source_memories.length} 条记忆</span>
+                    <span className="wall-synth-badge" title={s.disclaimer}>
+                      综合观察
+                    </span>
+                    <span className="wall-synth-refs">引用 {s.source_memories.length} 条</span>
                   </div>
                   <p className="wall-card-summary">{s.card_stance}</p>
 
@@ -415,7 +485,7 @@ export function MemoryLibraryWorkspace({
               <div className="company-summary-actions">
                 <select
                   className={`compact-asof-select ${asOf ? 'is-historical' : ''}`}
-                  aria-label="记忆库历史时间点 as_of"
+                  aria-label="记忆库历史时间点"
                   value={asOf ?? ''}
                   onChange={(e) => onChangeAsOf(e.target.value || null)}
                 >
@@ -452,6 +522,12 @@ export function MemoryLibraryWorkspace({
               <button type="button" className="link-button" onClick={() => onChangeAsOf(null)}>
                 返回最新
               </button>
+            </div>
+          )}
+
+          {partialWarning && (
+            <div className="edit-warning" role="status">
+              {partialWarning}
             </div>
           )}
 
@@ -746,7 +822,7 @@ export function MemoryLibraryWorkspace({
                   onClick={() => fileRef.current?.click()}
                 >
                   <UploadIcon size={14} />
-                  <span>{pdfUploading ? '解析中…' : '上传 PDF / 预览文本'}</span>
+                  <span>{pdfUploading ? '解析中…' : '上传文档'}</span>
                 </button>
                 {pdfUploading && (
                   <button type="button" className="link-button" onClick={onCancelPdfUpload}>
@@ -773,13 +849,11 @@ export function MemoryLibraryWorkspace({
                 <section className="local-preview">
                   <div className="drawer-section-head">
                     <b>
-                      {preview.origin === 'reused'
-                        ? '命中数据集（直接复用）'
-                        : preview.origin === 'needs_review'
-                          ? '已解析（待人工复核）'
-                          : preview.origin === 'converted'
-                            ? '已自动解析并保存'
-                            : '本地预览'}{' '}
+                      {preview.origin === 'needs_review'
+                        ? '已解析（待复核）'
+                        : preview.origin === 'local'
+                          ? '本地预览'
+                          : '已解析完成'}{' '}
                       · {preview.name}
                     </b>
                     <div className="badge-row">

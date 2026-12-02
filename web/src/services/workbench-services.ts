@@ -141,16 +141,18 @@ export function createDemoWorkbenchServices(
     agent: {
       createPresetSessions: (signal) => wrapSync(() => client.createPresetSessions(), signal),
       runAgentTurn: (request, signal) =>
-        wrapSync(
-          () =>
-            client.runAgentTurn({
-              text: request.text,
-              sessionCompanyIds: request.sessionCompanyIds,
-              asOf: request.asOf,
-              attachment: request.attachment,
-            }),
-          signal,
-        ),
+        wrapSync(() => {
+          request.onStage?.('recalling');
+          const result = client.runAgentTurn({
+            text: request.text,
+            sessionCompanyIds: request.sessionCompanyIds,
+            asOf: request.asOf,
+            attachment: request.attachment,
+          });
+          request.onStage?.('updating', result);
+          request.onStage?.('done', result);
+          return result;
+        }, signal),
     },
   };
 }

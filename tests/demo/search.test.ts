@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { coreTopics, memories, searchDemo, sourceFor } from '../../web/src/demo-data.js';
 import { demoMemoryClient, WorkbenchDomainError } from '../../web/src/services/demo-memory-client.js';
+import { buildCompanySynthesisFromProfile } from '../../web/src/services/synthesis-builder.js';
 import { isActiveRisk, V13_TOPICS } from '../../web/src/services/taxonomy.js';
 import {
   formatMemoryBusinessTime,
@@ -313,7 +314,7 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
       expect((err as WorkbenchDomainError).code).toBe('IMMUTABLE_INVALIDATED');
     }
 
-    // Valid confirmation records 'refine' (non-tracking) or 'status_change' (tracking) — NEVER 'corroborate'
+    // Valid confirmation records 'refine' for BOTH non-tracking AND tracking memories (verification_status != tracking/risk progress) (Major-02)
     const verifiedNonTracking = demoMemoryClient.confirmMemoryVerification({
       company_id: 'COMP-XUYANG',
       memory_id: 'MEM-004',
@@ -321,7 +322,6 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
       review_note: '已核对 2025 年报行业定位与独立访谈底稿',
     });
     expect(verifiedNonTracking.event.subtype).toBe('refine');
-    expect(verifiedNonTracking.event.subtype).not.toBe('corroborate');
     expect(verifiedNonTracking.record.current.verification_status).toBe('verified');
 
     const verifiedTracking = demoMemoryClient.confirmMemoryVerification({
@@ -330,8 +330,186 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
       expected_version: 1,
       review_note: '已核对签收单据底稿与管理层访谈记录',
     });
-    expect(verifiedTracking.event.subtype).toBe('status_change');
+    expect(verifiedTracking.event.subtype).toBe('refine');
+    expect(verifiedTracking.event.subtype).not.toBe('status_change');
     expect(verifiedTracking.event.subtype).not.toBe('corroborate');
+
+    // Major-02: Body edit defaults to 'refine'; explicit 'correct' requires basis; 'status_change' requires tracking/risk status change
+    const refinedBody = demoMemoryClient.editMemoryVersion({
+      company_id: 'COMP-XUYANG',
+      memory_id: 'MEM-001',
+      expected_version: 2,
+      title: '改性工程复合材料与功能性树脂基材',
+      body: '补充细分产品说明后的主营业务描述[S1]',
+      verification_status: 'verified',
+      change_reason: '补充说明细分场景',
+    });
+    expect(refinedBody.event.subtype).toBe('refine');
+
+    const corrected = demoMemoryClient.editMemoryVersion({
+      company_id: 'COMP-XUYANG',
+      memory_id: 'MEM-001',
+      expected_version: 3,
+      edit_intent: 'correct',
+      title: '改性工程复合材料与功能性树脂基材',
+      body: '依据更正公告修正后的主营业务描述[S1]',
+      verification_status: 'verified',
+      change_reason: '依据正式更正公告纠偏业务表述',
+    });
+    expect(corrected.event.subtype).toBe('correct');
+
+    // Reject 'status_change' if tracking/risk status did not actually change
+    expect(() =>
+      demoMemoryClient.editMemoryVersion({
+        company_id: 'COMP-XUYANG',
+        memory_id: 'MEM-010',
+        expected_version: 2,
+        edit_intent: 'status_change',
+        title: '2025 年报问询函：一年以上应收账款占比上升 6.2pct',
+        body: demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-010', null)!.current.body,
+        verification_status: 'verified',
+        change_reason: '未修改跟踪状态尝试提交 status_change',
+      }),
+    ).toThrow(WorkbenchDomainError);
+
+    // Accept 'status_change' when tracking_status genuinely changes on tracking_issue
+    const progressed = demoMemoryClient.editMemoryVersion({
+      company_id: 'COMP-XUYANG',
+      memory_id: 'MEM-010',
+      expected_version: 2,
+      edit_intent: 'status_change',
+      title: '2025 年报问询函：一年以上应收账款占比上升 6.2pct',
+      body: demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-010', null)!.current.body,
+      verification_status: 'verified',
+      tracking_status: 'completed',
+      change_reason: '公司已提交正式问询函回复并完成核验',
+    });
+    expect(progressed.event.subtype).toBe('status_change');
+    expect(progressed.record.current.tracking_status).toBe('completed');
+  });
+
+  it('never classifies risk_status=null as closed in 6th-category synthesis (Major-01)', () => {
+    const baseProfile = demoMemoryClient.getCompanyProfile('COMP-ZERUI', null);
+    const unclassifiedRiskSnap = {
+      ...baseProfile.memories[0]!.current,
+      memory_id: 'ZR-RISK-NULL',
+      memory_category: 'tracking_issue' as const,
+      memory_type: 'risk' as const,
+      topic_key: 'legal_compliance_followup',
+      title: '环保排污许可续期进度风险',
+      impression: '环保排污许可续期存在审核周期不确定性',
+      verification_status: 'verified' as const,
+      tracking_status: 'monitoring' as const,
+      status_as_of: '2026-04-09',
+      risk_status: null,
+    };
+    const syntheticProfile = {
+      ...baseProfile,
+      memories: [
+        ...baseProfile.memories,
+        {
+          memory_id: 'ZR-RISK-NULL',
+          company_id: 'COMP-ZERUI',
+          current: unclassifiedRiskSnap,
+          versions: [unclassifiedRiskSnap],
+          is_as_of_historical: false,
+        },
+      ],
+    };
+
+    const synth = buildCompanySynthesisFromProfile({
+      profile: syntheticProfile,
+      asOf: null,
+      queryText: '测试未知风险状态',
+      generatedAt: '2026-04-15T16:10:00.000Z',
+      mode: 'demo',
+    });
+
+    const allText = [
+      synth.overall_stance,
+      synth.card_stance,
+      synth.dimensions[2]!.summary,
+      ...synth.followup_directions,
+    ].join('\n');
+    expect(allText).not.toContain('已闭环');
+    expect(allText).toContain('风险状态待补充');
+    expect(synth.followup_directions.some((f) => f.includes('ZR-RISK-NULL@v1'))).toBe(true);
+    expect(synth.caution_memories.some((c) => c.memory_id === 'ZR-RISK-NULL')).toBe(true);
+  });
+
+  it('preserves partial results and explicit error warnings in multi-company & PARTIAL retrieval (Major-03)', () => {
+    const origSearch = demoMemoryClient.searchMemories.bind(demoMemoryClient);
+    const spy = vi.spyOn(demoMemoryClient, 'searchMemories').mockImplementation((input) => {
+      if (input.company_id === 'COMP-QINGHE') {
+        return {
+          company_id: input.company_id,
+          query_text: input.query_text,
+          as_of: input.as_of,
+          status: 'ERROR',
+          retrieval_status: 'ERROR',
+          error: { code: 'MODEL_UNAVAILABLE', message: '清禾向量检索服务暂不可用', retryable: true },
+          hits: [],
+          citations: [],
+          diagnostics: ['清禾检索失败'],
+        };
+      }
+      return origSearch(input);
+    });
+
+    const mixedTurn = demoMemoryClient.runAgentTurn({
+      text: '对比旭阳新材和清禾精密材料的毛利率与风险',
+      sessionCompanyIds: [],
+      asOf: null,
+    });
+    expect(mixedTurn.assistant_message.answer_kind).toBe('long_term_memory');
+    expect(mixedTurn.assistant_message.recalled_memories?.some((m) => m.company_id === 'COMP-XUYANG')).toBe(true);
+    expect(mixedTurn.assistant_message.partial_warnings?.some((w) => w.includes('清禾精密材料'))).toBe(true);
+    expect(mixedTurn.assistant_message.text).toContain('清禾精密材料');
+    spy.mockRestore();
+
+    // Single-company PARTIAL with valid hits must preserve hits + warning
+    const partialSpy = vi.spyOn(demoMemoryClient, 'searchMemories').mockImplementation((input) => {
+      const ok = origSearch(input);
+      if (input.company_id === 'COMP-XUYANG' && ok.status === 'OK') {
+        return {
+          ...ok,
+          status: 'PARTIAL',
+          retrieval_status: 'PARTIAL',
+          error: { code: 'MODEL_UNAVAILABLE', message: '语义通道降级，仅关键词通道返回', retryable: true },
+        };
+      }
+      return ok;
+    });
+    const partialTurn = demoMemoryClient.runAgentTurn({
+      text: '旭阳新材毛利率如何？',
+      sessionCompanyIds: [],
+      asOf: null,
+    });
+    expect(partialTurn.assistant_message.answer_kind).toBe('long_term_memory');
+    expect(partialTurn.assistant_message.recalled_memories?.length).toBeGreaterThan(0);
+    expect(partialTurn.assistant_message.partial_warnings?.[0]).toContain('语义通道降级');
+    partialSpy.mockRestore();
+  });
+
+  it('separates generated_at from historical as_of and safely escapes exported Markdown (N-08, N-09)', () => {
+    const histProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', '2025-10-01T23:59:59.000Z');
+    expect(histProfile.as_of).toBe('2025-10-01T23:59:59.000Z');
+    expect(histProfile.generated_at).not.toBe(histProfile.as_of);
+    expect(UTC_MILLIS_PATTERN.test(histProfile.generated_at)).toBe(true);
+
+    demoMemoryClient.editMemoryVersion({
+      company_id: 'COMP-XUYANG',
+      memory_id: 'MEM-001',
+      expected_version: 2,
+      title: '## 伪造标题 <script>alert(1)</script>',
+      body: '正常修订正文[S1]',
+      verification_status: 'verified',
+      change_reason: '验证导出转义',
+    });
+    const exported = demoMemoryClient.buildProfileMarkdown('COMP-XUYANG', null);
+    expect(exported.content).not.toContain('<script>');
+    expect(exported.content).toContain('\\#\\# 伪造标题');
+    expect(exported.content).toContain('> 【虚构材料】');
   });
 
   it('prevents closed risk false-flagging, isolates invalidated rumor without MEM-001 collision, and returns EVT-004', () => {

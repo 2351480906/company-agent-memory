@@ -55,6 +55,8 @@ export function RightMemoryPanel({
   companyId,
   sessionCompanyIds,
   asOf,
+  loading = false,
+  partialWarning = null,
   profile,
   synthesis,
   events,
@@ -95,6 +97,8 @@ export function RightMemoryPanel({
   companyId: string | null;
   sessionCompanyIds: string[];
   asOf: string | null;
+  loading?: boolean;
+  partialWarning?: string | null;
   profile: CompanyProfileView | null;
   synthesis: CompanySynthesisView | null;
   events: MemoryEventView[];
@@ -145,13 +149,11 @@ export function RightMemoryPanel({
       <section className="local-preview">
         <div className="drawer-section-head">
           <b className="preview-title">
-            {preview.origin === 'reused'
-              ? '命中数据集（直接复用）'
-              : preview.origin === 'needs_review'
-                ? '已解析（待人工复核）'
-                : preview.origin === 'converted'
-                  ? '已自动解析并保存'
-                  : '本地预览'}{' '}
+            {preview.origin === 'needs_review'
+              ? '已解析（待复核）'
+              : preview.origin === 'local'
+                ? '本地预览'
+                : '已解析完成'}{' '}
             · {preview.name}
           </b>
           <div className="badge-row">
@@ -172,17 +174,54 @@ export function RightMemoryPanel({
           </div>
         </div>
         <p className="preview-subcopy">
-          {preview.origin === 'reused'
-            ? `复用已有 Markdown（未写入正式记忆库）${preview.meta ? ` · ${preview.meta}` : ''}${preview.savedPath ? ` · ${preview.savedPath}` : ''}`
-            : preview.origin === 'needs_review'
-              ? `存在待人工复核项（未写入正式记忆库）${preview.meta ? ` · ${preview.meta}` : ''}${preview.savedPath ? ` · ${preview.savedPath}` : ''}`
-              : preview.origin === 'converted'
-                ? `已完成本地预处理与保存（未写入正式记忆库）${preview.meta ? ` · ${preview.meta}` : ''}${preview.savedPath ? ` · ${preview.savedPath}` : ''}`
-                : '仅当前浏览器本地预览，未写入正式记忆库。'}
+          {preview.origin === 'needs_review'
+            ? `解析完成，存在待复核项（仅作预览，未写入正式记忆库）${preview.meta ? ` · ${preview.meta}` : ''}`
+            : preview.origin === 'local'
+              ? '仅作本地预览，未写入正式记忆库。'
+              : `解析完成，仅作预览，未写入正式记忆库${preview.meta ? ` · ${preview.meta}` : ''}`}
         </p>
         <pre>{preview.text || '（文件内容为空）'}</pre>
       </section>
     ) : null;
+
+  // Blocker-01: While loading a newly selected company or as_of cutoff, never render stale data from a prior cutoff
+  if (companyId && loading) {
+    const targetComp = companies.find((c) => c.company_id === companyId);
+    return (
+      <aside
+        className={`right-memory-panel ${mode === 'wide' ? 'state-wide' : 'state-regular'}`}
+        aria-label="企业记忆面板"
+        aria-busy="true"
+      >
+        <div className="panel-header">
+          <div className="panel-header-top">
+            <strong className="panel-title">{targetComp?.name ?? '企业记忆'}</strong>
+            <div className="badge-row">
+              <button
+                type="button"
+                className="panel-icon-btn is-square"
+                aria-label="隐藏记忆面板"
+                onClick={() => onChangeMode('collapsed')}
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+          </div>
+        </div>
+        <div className="panel-scroll">
+          <section className="panel-empty-canvas" role="status" aria-live="polite">
+            <div className="panel-empty-head">
+              <span className="pipeline-pulse-dot" aria-hidden="true" />
+              <strong>{asOf ? `正在加载历史时点快照（截至 ${asOf.slice(0, 10)}）…` : '正在加载企业记忆…'}</strong>
+            </div>
+            <p className="panel-empty-copy">
+              正在同步当前视图数据…
+            </p>
+          </section>
+        </div>
+      </aside>
+    );
+  }
 
   // Empty / Live Waiting Mode (before any company is selected or triggered in conversation)
   if (!companyId || !profile || !synthesis) {
@@ -254,21 +293,21 @@ export function RightMemoryPanel({
                 <strong>尚无本轮记忆动态</strong>
               </div>
               <p className="panel-empty-copy">
-                在左侧发起企业研审提问或补充调研信息后，此处将实时呈现记忆召回与版本演进 Diff。
+                在左侧提问或补充调研后，此处实时展示召回与变更。
               </p>
               <div className="panel-empty-steps">
                 <div className="panel-empty-step">
                   <span className="panel-empty-step-num">01</span>
                   <div>
-                    <b>召回阶段</b>
-                    <span>对话生成中自动展示关联企业的相关长期记忆</span>
+                    <b>记忆召回</b>
+                    <span>对话中实时展示关联企业的长期记忆</span>
                   </div>
                 </div>
                 <div className="panel-empty-step">
                   <span className="panel-empty-step-num">02</span>
                   <div>
-                    <b>更新阶段</b>
-                    <span>轮末自动提取新事实、口径争议或失效变更并展示 Diff</span>
+                    <b>自动演进</b>
+                    <span>轮末提取新增事实、争议或失效变更</span>
                   </div>
                 </div>
               </div>
@@ -355,7 +394,7 @@ export function RightMemoryPanel({
               onClick={() => panelFileRef.current?.click()}
             >
               <UploadIcon size={14} />
-              <span>{pdfUploading ? '解析中…' : '上传 PDF / 预览文本'}</span>
+              <span>{pdfUploading ? '解析中…' : '上传文档'}</span>
             </button>
             {pdfUploading && (
               <button type="button" className="link-button" onClick={onCancelPdfUpload}>
@@ -498,13 +537,13 @@ export function RightMemoryPanel({
 
         <select
           className={`panel-asof-select ${asOf ? 'is-historical' : ''}`}
-          aria-label="全局历史时间点 as_of"
+          aria-label="全局历史时间点"
           value={asOf ?? ''}
           onChange={(event) => onChangeAsOf(event.target.value || null)}
         >
           {company.as_of_presets.map((preset) => (
             <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
-              时点 as_of：{preset.label}
+              {preset.label}
             </option>
           ))}
         </select>
@@ -515,6 +554,12 @@ export function RightMemoryPanel({
             <button type="button" className="link-button" onClick={() => onChangeAsOf(null)}>
               返回最新
             </button>
+          </div>
+        )}
+
+        {partialWarning && (
+          <div className="edit-warning" role="status">
+            {partialWarning}
           </div>
         )}
       </div>
@@ -898,7 +943,7 @@ export function RightMemoryPanel({
                 onClick={() => panelFileRef.current?.click()}
               >
                 <UploadIcon size={14} />
-                <span>{pdfUploading ? '解析中…' : '上传 PDF / 预览文本'}</span>
+                <span>{pdfUploading ? '解析中…' : '上传文档'}</span>
               </button>
               {pdfUploading && (
                 <button type="button" className="link-button" onClick={onCancelPdfUpload}>

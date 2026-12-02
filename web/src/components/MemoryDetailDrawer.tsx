@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { MemoryRecordView, ResolvedAnchor } from '../services/memory-client.js';
-import type { ManualMemoryEditInput } from '../services/chat-types.js';
+import type { ManualEditIntent, ManualMemoryEditInput } from '../services/chat-types.js';
 import {
   CATEGORY_MAP,
   LIFECYCLE_LABELS,
@@ -9,6 +9,8 @@ import {
   TOPIC_MAP,
   TRACKING_LABELS,
   VERIFICATION_LABELS,
+  type RiskStatus,
+  type TrackingStatus,
   type VerificationStatus,
 } from '../services/taxonomy.js';
 import { formatMemoryBusinessTime, validateMemoryEditContent } from '../services/validation.js';
@@ -43,20 +45,26 @@ export function MemoryDetailDrawer({
   const viewed = record.versions[versionIndex] ?? record.current;
 
   const [editing, setEditing] = useState(false);
+  const [editIntent, setEditIntent] = useState<ManualEditIntent>('refine');
   const [editTitle, setEditTitle] = useState(viewed.title);
   const [editImpression, setEditImpression] = useState(viewed.impression ?? viewed.title);
   const [editBody, setEditBody] = useState(viewed.body);
   const [editStatus, setEditStatus] = useState<VerificationStatus>(viewed.verification_status);
+  const [editTrackingStatus, setEditTrackingStatus] = useState<TrackingStatus | null>(viewed.tracking_status);
+  const [editRiskStatus, setEditRiskStatus] = useState<RiskStatus | null>(viewed.risk_status);
   const [editReason, setEditReason] = useState('');
   const [editWarning, setEditWarning] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setEditing(false);
+    setEditIntent('refine');
     setEditTitle(viewed.title);
     setEditImpression(viewed.impression ?? viewed.title);
     setEditBody(viewed.body);
     setEditStatus(viewed.verification_status);
+    setEditTrackingStatus(viewed.tracking_status);
+    setEditRiskStatus(viewed.risk_status);
     setEditReason('');
     setEditWarning('');
     setSaving(false);
@@ -167,7 +175,7 @@ export function MemoryDetailDrawer({
 
           {viewed.lifecycle_status === 'invalidated' && (
             <div className="historical-banner" role="note">
-              <span>该记忆已标记失效（INVALIDATE），仅保留历史版本供审计回溯，不可直接修订。</span>
+              <span>该记忆已标记失效，仅保留历史版本供审计回溯，不可直接修订。</span>
             </div>
           )}
 
@@ -188,29 +196,60 @@ export function MemoryDetailDrawer({
                   setEditWarning('将核验状态提升为「已核实」必须填写至少 4 字的人工核验依据说明。');
                   return;
                 }
+                if (editIntent === 'correct' && trimmedReason.length < 4) {
+                  setEditWarning('执行「口径纠错」必须填写至少 4 字的可靠更正依据说明。');
+                  return;
+                }
                 setEditWarning('');
                 setSaving(true);
-                const errMsg = await onSaveEdit({
-                  company_id: companyId,
-                  memory_id: record.memory_id,
-                  expected_version: viewed.version,
-                  title: editTitle,
-                  impression: editImpression,
-                  body: editBody,
-                  verification_status: editStatus,
-                  change_reason: trimmedReason || '人工审阅修订并生成不可变新版本',
-                });
-                setSaving(false);
-                if (errMsg) {
-                  setEditWarning(errMsg);
-                } else {
-                  setEditing(false);
+                try {
+                  const errMsg = await onSaveEdit({
+                    company_id: companyId,
+                    memory_id: record.memory_id,
+                    expected_version: viewed.version,
+                    edit_intent: editIntent,
+                    title: editTitle,
+                    impression: editImpression,
+                    body: editBody,
+                    verification_status: editStatus,
+                    tracking_status: viewed.memory_category === 'tracking_issue' ? editTrackingStatus : viewed.tracking_status,
+                    risk_status: viewed.memory_type === 'risk' ? editRiskStatus : viewed.risk_status,
+                    change_reason: trimmedReason || '人工审阅补充与完善并生成不可变新版本',
+                  });
+                  if (errMsg) {
+                    setEditWarning(errMsg);
+                  } else {
+                    setEditing(false);
+                  }
+                } catch (err) {
+                  setEditWarning(
+                    err instanceof Error ? `保存修订异常：${err.message}` : '保存修订异常，请稍后重试。',
+                  );
+                } finally {
+                  setSaving(false);
                 }
               }}
             >
               <div className="section-kicker">
-                人工审阅修订 · 生成不可变新版本 v{viewed.version + 1}（不覆盖旧快照，带版本并发校验）
+                人工修订 · 保存为新版本 v{viewed.version + 1}（保留旧快照）
               </div>
+              <label>
+                修订类型（审计口径）
+                <select
+                  aria-label="编辑修订类型"
+                  value={editIntent}
+                  onChange={(e) => {
+                    setEditIntent(e.target.value as ManualEditIntent);
+                    setEditWarning('');
+                  }}
+                >
+                  <option value="refine">补充与完善（默认）</option>
+                  <option value="correct">依据新材料纠错（须填写更正依据）</option>
+                  {viewed.memory_category === 'tracking_issue' && (
+                    <option value="status_change">跟踪或风险状态推进</option>
+                  )}
+                </select>
+              </label>
               <label>
                 记忆标题
                 <input
@@ -228,7 +267,7 @@ export function MemoryDetailDrawer({
                 />
               </label>
               <label>
-                记忆正文（有效规范标记：[S1]–[S{viewed.source_refs.length}]，禁用 YAML Frontmatter）
+                记忆正文（有效规范标记：[S1]–[S{viewed.source_refs.length}]，不可以 --- 开头）
                 <textarea
                   aria-label="编辑记忆正文"
                   rows={4}
@@ -244,8 +283,47 @@ export function MemoryDetailDrawer({
                   {editWarning}
                 </div>
               )}
+              {viewed.memory_category === 'tracking_issue' && editIntent === 'status_change' && (
+                <>
+                  <label>
+                    跟踪状态
+                    <select
+                      aria-label="编辑跟踪状态"
+                      value={editTrackingStatus ?? ''}
+                      onChange={(e) =>
+                        setEditTrackingStatus((e.target.value || null) as TrackingStatus | null)
+                      }
+                    >
+                      {Object.entries(TRACKING_LABELS).map(([k, label]) => (
+                        <option key={k} value={k}>
+                          {label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {viewed.memory_type === 'risk' && (
+                    <label>
+                      风险状态
+                      <select
+                        aria-label="编辑风险状态"
+                        value={editRiskStatus ?? ''}
+                        onChange={(e) =>
+                          setEditRiskStatus((e.target.value || null) as RiskStatus | null)
+                        }
+                      >
+                        <option value="">待补充</option>
+                        {Object.entries(RISK_LABELS).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </>
+              )}
               <label>
-                核验状态（人工确认 · 正式环境须经后端宿主审批）
+                核验状态
                 <select
                   aria-label="编辑核验状态"
                   value={editStatus}
@@ -333,7 +411,7 @@ export function MemoryDetailDrawer({
           {viewed.competing_hypotheses && viewed.competing_hypotheses.length > 0 && (
             <div className="hypothesis-panel">
               <div className="drawer-section-head">
-                <b className="hypothesis-title">竞争性风险假设（保留提出主体，未升级为事实）</b>
+                <b className="hypothesis-title">待验证风险假设（保留提出主体）</b>
               </div>
               {viewed.competing_hypotheses.map((hyp) => (
                 <div key={hyp.id} className="hypothesis-card">
@@ -360,7 +438,7 @@ export function MemoryDetailDrawer({
                     <span className="citation-code">{binding.marker}</span>
                     <div className="evidence-row-copy">
                       <b>来源锚点 {binding.anchor}（当前历史时点下不可见）</b>
-                      <small>受 as_of 截止时间保护，不回溯晚于截止时点的来源片段。</small>
+                      <small>受历史截止时点保护，不回溯晚于截止时点的来源片段。</small>
                     </div>
                   </div>
                 );

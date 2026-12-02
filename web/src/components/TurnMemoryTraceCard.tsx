@@ -29,15 +29,15 @@ function decisionPillText(trace: LiveMemoryTraceView): string {
   if (trace.stage === 'error') return '执行异常';
   switch (trace.decision) {
     case 'SKIP':
-      return '无更新 · SKIP';
+      return '本轮无更新';
     case 'ADD':
-      return '已新增 · ADD';
+      return '已新增';
     case 'UPDATE':
-      return '已更新 · UPDATE';
+      return '已更新';
     case 'FLAG_DISPUTE':
-      return '标记争议 · FLAG_DISPUTE';
+      return '标记争议';
     case 'INVALIDATE':
-      return '标记失效 · INVALIDATE';
+      return '标记失效';
     default:
       return '待判定';
   }
@@ -214,7 +214,12 @@ export function TurnMemoryTraceCard({
             {trace.error_message ?? '检索或执行返回异常，未将其归类为信息缺口。'}
           </div>
         ) : (
-          <div className="trace-gap-note">当前记忆库未命中匹配主题（保持信息缺口边界）</div>
+          <div className="trace-gap-note">暂无匹配记忆（信息缺口）</div>
+        )}
+        {trace.partial_warnings && trace.partial_warnings.length > 0 && (
+          <div className="edit-warning" role="status">
+            {trace.partial_warnings.join('；')}
+          </div>
         )}
       </div>
 
@@ -289,7 +294,7 @@ export function TurnMemoryTraceCard({
                   {isDispute ? (
                     <div className="inline-dispute-box">
                       <div className="inline-dispute-note">
-                        检测到多源事实分歧，已保留双方口径与来源并置为「存在争议（disputed）」：
+                        检测到多源事实分歧，已保留双方口径与来源并置为「存在争议」：
                       </div>
                       {cap.dispute_sides && cap.dispute_sides.length > 0 ? (
                         <div className="inline-dispute-sides">
@@ -326,7 +331,7 @@ export function TurnMemoryTraceCard({
                         <span>{cap.invalidation_reason ?? cap.extracted_delta}</span>
                       </div>
                       <div className="inline-invalidate-meta">
-                        已标记为「已失效（invalidated）」，不再进入当前有效画像；
+                        已标记为「已失效」，不再进入当前有效画像；
                         {cap.from_version ? `历史版本 v${cap.from_version} 已完整保留可回溯。` : '历史快照完整保留。'}
                       </div>
                     </div>
@@ -372,18 +377,25 @@ export function TurnMemoryTraceCard({
                         }
                         setVerifyError('');
                         setVerifyingBusy(true);
-                        const errMsg = await onQuickVerifyCapture(cap, trimmed);
-                        setVerifyingBusy(false);
-                        if (errMsg) {
-                          setVerifyError(errMsg);
-                        } else {
-                          setVerifyingEventId(null);
-                          setVerifyNote('');
+                        try {
+                          const errMsg = await onQuickVerifyCapture(cap, trimmed);
+                          if (errMsg) {
+                            setVerifyError(errMsg);
+                          } else {
+                            setVerifyingEventId(null);
+                            setVerifyNote('');
+                          }
+                        } catch (err) {
+                          setVerifyError(
+                            err instanceof Error ? `核实提交异常：${err.message}` : '核实提交异常，请稍后重试。',
+                          );
+                        } finally {
+                          setVerifyingBusy(false);
                         }
                       }}
                     >
                       <label className="inline-verify-label">
-                        人工核验依据（基于当前版本来源链，须留痕）：
+                        核验依据：
                         <input
                           aria-label="填写人工核验依据"
                           placeholder="例如：已核对原始访谈底稿与定点通知，事实准确"
@@ -475,7 +487,7 @@ export function TurnMemoryTraceCard({
 
         {trace.stage === 'done' && trace.captures.length === 0 && (
           <div className="trace-skip-row">
-            <span>本轮无新增记忆变更（SKIP）</span>
+            <span>本轮无新增记忆变更</span>
             {trace.event_id && (
               <button
                 type="button"

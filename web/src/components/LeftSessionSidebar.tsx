@@ -96,9 +96,29 @@ export function LeftSessionSidebar({
         aria-label="对话会话侧栏"
         aria-hidden={isHiddenMobile ? true : undefined}
         onKeyDown={(event) => {
-          if (mobileOpen && event.key === 'Escape') {
+          if (!mobileOpen) return;
+          if (event.key === 'Escape') {
             event.stopPropagation();
             onCloseMobile();
+            return;
+          }
+          // N-10: Trap keyboard Tab focus inside open mobile navigation drawer
+          if (event.key === 'Tab') {
+            const focusables = Array.from(
+              asideRef.current?.querySelectorAll<HTMLElement>(
+                'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]',
+              ) ?? [],
+            );
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (!first || !last) return;
+            if (event.shiftKey && document.activeElement === first) {
+              event.preventDefault();
+              last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+              event.preventDefault();
+              first.focus();
+            }
           }
         }}
       >

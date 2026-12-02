@@ -49,6 +49,8 @@ import {
   VERIFICATION_LABELS,
 } from './taxonomy.js';
 import {
+  escapeMarkdownInline,
+  formatMarkdownBlockquote,
   isTimestampAtOrBefore,
   isValidReportPeriod,
   validateMemoryEditContent,
@@ -297,7 +299,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     return {
       company: dataset.company,
       as_of: asOf,
-      generated_at: asOf ?? `${dataset.company.latest_cutoff_label}T16:00:00.000Z`,
+      generated_at: new Date().toISOString(),
       stale: false,
       memories: activeMemories,
       all_memories_count: allRecords.length,
@@ -325,7 +327,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       profile,
       asOf,
       queryText,
-      generatedAt: asOf ?? `${profile.company.latest_cutoff_label}T16:10:00.000Z`,
+      generatedAt: new Date().toISOString(),
       mode: this.mode,
     });
   }
@@ -398,8 +400,8 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         return `${i + 1}. **${TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key}**（${snap.memory_id}@v${snap.version} · ${verLabel}${riskSuffix}${lifeSuffix}）：${snap.body}`;
       });
 
-      diagnostics.push(`演示关键词匹配命中 ${hits.length} 条长期记忆（未调用真实 Embedding / FTS5 / LLM）`);
-      if (input.as_of) diagnostics.push(`已应用系统截止时间 as_of=${input.as_of}`);
+      diagnostics.push(`关键词匹配命中 ${hits.length} 条长期记忆（前端预联调检索）`);
+      if (input.as_of) diagnostics.push(`已应用历史截止时点 ${input.as_of.slice(0, 10)}`);
 
       return {
         company_id: input.company_id,
@@ -446,7 +448,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   autoCaptureFromInput(
     companyId: string,
     rawText: string,
-    sourceLabel = '对话人工调研记录（user）',
+    sourceLabel = '对话人工调研记录',
   ): { capture: AutoMemoryCaptureView; record: MemoryRecordView; event: MemoryEventView; anchor: string } {
     const dataset = this.getDataset(companyId);
     const seq = this.dynamicSeq++;
@@ -529,10 +531,10 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         from_version: prev.version,
         to_version: nextVersion,
         changed_at: nowIso,
-        actor: { type: 'agent', id: 'demo-auto-memory', label: 'Agent 自动沉淀（前端演示）' },
+        actor: { type: 'agent', id: 'demo-auto-memory', label: '自动沉淀服务' },
         change_reason: nextSnap.change_reason,
         diff_summary: `自动追加对话新信息并生成 v${nextVersion}（默认待复核），原 v${prev.version} 快照完整保留。`,
-        diff_highlights: [`自动更新 v${prev.version}→v${nextVersion}`, '默认状态：待复核 (pending)', `来源锚点 ${anchor}`],
+        diff_highlights: [`自动更新 v${prev.version}→v${nextVersion}`, '默认状态：待复核', `来源锚点 ${anchor}`],
         evidence_anchors: nextSnap.source_refs.map((r) => r.anchor),
       };
       dataset.events.unshift(evtBase);
@@ -614,7 +616,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       actor: { type: 'agent', id: 'demo-auto-memory', label: 'Agent 自动沉淀（前端演示）' },
       change_reason: newSnap.change_reason,
       diff_summary: `从对话中自动新建人工反馈记忆 ${newMemId}（v1 · 待复核）。`,
-      diff_highlights: ['自动新建 ADD/new', '默认状态：待复核 (pending)', `来源锚点 ${anchor}`],
+      diff_highlights: ['自动新建记忆', '默认状态：待复核', `来源锚点 ${anchor}`],
       evidence_anchors: [anchor],
     };
     dataset.events.unshift(evtBase);
@@ -657,7 +659,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     if (prev.lifecycle_status === 'invalidated') {
       throw new WorkbenchDomainError(
         'IMMUTABLE_INVALIDATED',
-        `记忆 ${input.memory_id} 已标记失效（INVALIDATE），不可通过常规入口修订。`,
+        `记忆 ${input.memory_id} 已标记失效，不可通过常规入口修订。`,
       );
     }
     if (prev.version !== input.expected_version) {
@@ -686,6 +688,31 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       throw new WorkbenchDomainError('SOURCE_UNAVAILABLE', '当前记忆缺少有效来源引用，无法提交修订。');
     }
 
+    const nextTrackingStatus =
+      input.tracking_status !== undefined ? input.tracking_status : prev.tracking_status;
+    const nextRiskStatus =
+      input.risk_status !== undefined ? input.risk_status : prev.risk_status;
+    const trackingOrRiskChanged =
+      nextTrackingStatus !== prev.tracking_status || nextRiskStatus !== prev.risk_status;
+
+    // Major-02: Explicit audit intent — never guess 'correct' solely from body edit or 'status_change' from verification edit
+    const intent = input.edit_intent ?? 'refine';
+    if (intent === 'correct' && reason.length < 4) {
+      throw new WorkbenchDomainError(
+        'VALIDATION_FAILED',
+        '执行「口径纠错」必须填写至少 4 字的可靠更正依据说明。',
+      );
+    }
+    if (intent === 'status_change') {
+      if (prev.memory_category !== 'tracking_issue' || !trackingOrRiskChanged) {
+        throw new WorkbenchDomainError(
+          'VALIDATION_FAILED',
+          '「状态推进」仅适用于持续跟踪/风险事项且跟踪状态或风险状态实际发生变更的场景。',
+        );
+      }
+    }
+    const subtype = intent;
+
     const seq = this.dynamicSeq++;
     const nowIso = `2026-04-15T17:${String(10 + (seq % 49)).padStart(2, '0')}:00.000Z`;
     const nextVersion = prev.version + 1;
@@ -709,20 +736,11 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       impression: nextImpression,
       body: nextBody,
       verification_status: input.verification_status,
-      change_reason: reason || '人工审阅修订（生成不可变新版本）。',
+      tracking_status: nextTrackingStatus,
+      risk_status: nextRiskStatus,
+      change_reason: reason || '人工审阅补充与完善（生成不可变新版本）。',
     };
     history.unshift(nextSnap);
-
-    // Strictly aligned with V1.3 src/domain/memory.ts:
-    // - Body correction -> 'correct'
-    // - Tracking/risk status update -> 'status_change'
-    // - Metadata/verification review without new independent evidence -> 'refine' (NEVER 'corroborate')
-    const subtype = bodyChanged
-      ? 'correct'
-      : prev.memory_category === 'tracking_issue' &&
-          input.verification_status !== prev.verification_status
-        ? 'status_change'
-        : 'refine';
 
     const eventId = `EVT-EDIT-${seq}`;
     const reviewerId = input.reviewer_id?.trim() || 'reviewer-local';
@@ -746,7 +764,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       diff_highlights: [
         `v${prev.version}→v${nextVersion}`,
         `核验状态：${VERIFICATION_LABELS[nextSnap.verification_status]}`,
-        elevatingToVerified ? '人工复核依据已留痕（正式环境须经宿主审批器）' : '不可变快照留痕',
+        elevatingToVerified ? '人工复核依据已留痕（正式环境须经宿主审批）' : '不可变快照留痕',
       ],
       evidence_anchors: nextSnap.source_refs.map((r) => r.anchor),
     };
@@ -759,7 +777,8 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   }
 
   /**
-   * Dedicated human verification confirmation boundary (distinct from corroborating with new external evidence).
+   * Dedicated human verification confirmation boundary (distinct from corroborating with new external evidence
+   * and distinct from tracking/risk progress status_change).
    * Enforces expected_version, non-invalidated lifecycle, existing source evidence, and explicit review basis.
    * In production, this maps to a backend trusted StateApprover authorization endpoint.
    */
@@ -773,7 +792,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     if (prev.lifecycle_status === 'invalidated') {
       throw new WorkbenchDomainError(
         'IMMUTABLE_INVALIDATED',
-        `记忆 ${input.memory_id} 已标记失效（INVALIDATE），不可执行人工核实确认。`,
+        `记忆 ${input.memory_id} 已标记失效，不可执行人工核实确认。`,
       );
     }
     if (prev.version !== input.expected_version) {
@@ -817,9 +836,9 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     };
     history.unshift(nextSnap);
 
-    // Per V1.3 src/domain/memory.ts L109: status_change applies only to tracking_issue;
-    // non-tracking verification confirmation records 'refine' (explicitly NOT 'corroborate').
-    const subtype = prev.memory_category === 'tracking_issue' ? 'status_change' : 'refine';
+    // Major-02: Verification confirmation updates verification_status only (not tracking/risk progress and no new independent source),
+    // so the accurate V1.3 audit subtype is always 'refine'.
+    const subtype = 'refine' as const;
     const reviewerId = input.reviewer_id?.trim() || 'reviewer-local';
     const reviewerLabel = input.reviewer_label?.trim() || '研审员（人工复核确认）';
     const eventId = `EVT-VERIFY-${seq}`;
@@ -838,7 +857,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       changed_at: nowIso,
       actor: { type: 'human', id: reviewerId, label: reviewerLabel },
       change_reason: nextSnap.change_reason,
-      diff_summary: `人工复核确认核实 v${prev.version}→v${nextVersion}（未新增独立外部佐证，非 corroborate；核验依据：${anchorSummary}）。`,
+      diff_summary: `人工复核确认核实 v${prev.version}→v${nextVersion}（核验依据：${anchorSummary}）。`,
       diff_highlights: [
         `v${prev.version}→v${nextVersion}`,
         `${VERIFICATION_LABELS[prev.verification_status]} → 已核实`,
@@ -964,12 +983,15 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     // Standard Pure Long-Term Memory Read Retrieval (no stateless RAG chunk fallback)
     const asksHistoryOrInvalidated = /(传闻|收购|并购|澄清|失效|之前|历史|过去)/.test(params.text);
     const perCompanyHits: Array<{ companyId: string; companyName: string; res: ResearchQueryView }> = [];
+    const partialWarnings: string[] = [];
     const retrievalErrors: Array<{
       companyId: string;
+      companyName: string;
       status: ResearchQueryView['status'];
       error?: WorkbenchError | undefined;
     }> = [];
     for (const cid of searchScopeIds) {
+      const companyName = this.getCompany(cid).name;
       const res = this.searchMemories({
         company_id: cid,
         query_text: params.text,
@@ -984,9 +1006,19 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         report_period: 'all',
       });
       if (res.status === 'OK') {
-        perCompanyHits.push({ companyId: cid, companyName: this.getCompany(cid).name, res });
+        perCompanyHits.push({ companyId: cid, companyName, res });
+      } else if (res.status === 'PARTIAL') {
+        if (res.hits.length > 0) {
+          perCompanyHits.push({ companyId: cid, companyName, res });
+        }
+        partialWarnings.push(
+          `「${companyName}」仅返回部分检索结果：${res.error?.message ?? '部分通道或索引未就绪，结果可能不完整'}`,
+        );
       } else if (res.status !== 'NO_MATCH') {
-        retrievalErrors.push({ companyId: cid, status: res.status, error: res.error });
+        retrievalErrors.push({ companyId: cid, companyName, status: res.status, error: res.error });
+        partialWarnings.push(
+          `「${companyName}」检索失败（${res.status}）：${res.error?.message ?? '请稍后重试或核查权限'}`,
+        );
       }
     }
 
@@ -998,12 +1030,13 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         timestamp: nowTime,
         detected_companies: detectedRefs.length > 0 ? detectedRefs : undefined,
         answer_kind: 'retrieval_error',
+        partial_warnings: partialWarnings,
         error: firstErr.error ?? {
           code: 'INTERNAL_ERROR',
           message: `检索返回异常状态（${firstErr.status}），未将其误判为长期记忆缺口。`,
           retryable: firstErr.status === 'ERROR' || firstErr.status === 'PARTIAL',
         },
-        text: `检索服务返回异常状态（${firstErr.status}）：${firstErr.error?.message ?? '请稍后重试或检查权限与检索参数'}。\n为避免误判，系统未将本次失败归类为「长期记忆缺口」。`,
+        text: `检索服务返回异常：${firstErr.error?.message ?? '请稍后重试或检查权限与检索参数'}。\n为避免误判，系统未将本次失败归类为「长期记忆缺口」。`,
       };
       return {
         user_message: userMessage,
@@ -1015,7 +1048,9 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       };
     }
 
-    const memoryHits = perCompanyHits.filter((item) => item.res.answer_kind === 'long_term_memory');
+    const memoryHits = perCompanyHits.filter(
+      (item) => item.res.answer_kind === 'long_term_memory' || item.res.hits.length > 0,
+    );
     if (memoryHits.length > 0) {
       // When asking about historical/invalidated rumors, prioritize invalidated hits and avoid unrelated bleed-through
       const prioritizedHits = memoryHits.map((item) => {
@@ -1056,7 +1091,9 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
           return `• ${TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key}${flag}：${summary}`;
         });
         answerSections.push(
-          prioritizedHits.length > 1 ? `【${item.companyName}】\n${lines.join('\n')}` : lines.join('\n'),
+          prioritizedHits.length > 1 || partialWarnings.length > 0
+            ? `【${item.companyName}】\n${lines.join('\n')}`
+            : lines.join('\n'),
         );
         for (const c of item.res.citations.slice(0, 2)) {
           combinedCitations.push({ ...c, citation_id: `C${citSeq++}`, company_id: item.companyId });
@@ -1064,8 +1101,12 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       }
 
       const invalidatedNote = hasInvalidated
-        ? '\n\n注：该传闻已标记为失效（INVALIDATE），不进入当前有效画像，仅保留在历史版本中。'
+        ? '\n\n注：该传闻已标记为失效，不进入当前有效画像，仅保留在历史版本中。'
         : '';
+      const partialNote =
+        partialWarnings.length > 0
+          ? `\n\n注：本次跨企业或部分通道检索存在异常提示——${partialWarnings.join('；')}。`
+          : '';
 
       // Locate matching INVALIDATE event so the Right Memory Panel jumps directly to the falsification diff
       let latestEventId: string | undefined;
@@ -1086,18 +1127,39 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         timestamp: nowTime,
         detected_companies: matchedCompanyRefs,
         answer_kind: 'long_term_memory',
-        text: `${answerSections.join('\n\n')}${invalidatedNote}`,
+        text: `${answerSections.join('\n\n')}${invalidatedNote}${partialNote}`,
         recalled_memories: combinedMemories,
         citations: combinedCitations,
+        partial_warnings: partialWarnings.length > 0 ? partialWarnings : undefined,
       };
       return {
         user_message: userMessage,
         assistant_message: assistantMessage,
-        detected_company_ids: matchedCompanyRefs.map((c) => c.company_id),
+        detected_company_ids: Array.from(new Set([...matchedCompanyRefs.map((c) => c.company_id), ...targetIds])),
         focus_company_id: matchedCompanyRefs[0]!.company_id,
         suggested_panel_tab: hasInvalidated ? 'evolution' : 'activity',
         highlighted_memory_ids: combinedMemories.map((m) => m.memory_id),
         latest_event_id: latestEventId,
+      };
+    }
+
+    if (partialWarnings.length > 0) {
+      const assistantMessage: ChatMessageView = {
+        id: `msg-a-${msgSeq}`,
+        role: 'assistant',
+        timestamp: nowTime,
+        detected_companies: detectedRefs.length > 0 ? detectedRefs : undefined,
+        answer_kind: 'retrieval_error',
+        partial_warnings: partialWarnings,
+        text: `本次检索仅返回部分异常状态：${partialWarnings.join('；')}。\n为避免误判，未将其归类为「长期记忆缺口」。`,
+      };
+      return {
+        user_message: userMessage,
+        assistant_message: assistantMessage,
+        detected_company_ids: targetIds,
+        focus_company_id: targetIds[0] ?? null,
+        suggested_panel_tab: 'activity',
+        highlighted_memory_ids: [],
       };
     }
 
@@ -1233,13 +1295,13 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     const cutoffLabel = asOf ? `历史截止时点 ${asOf}` : `当前最新（截至 ${profile.company.latest_cutoff_label}）`;
 
     const lines: string[] = [
-      `# ${profile.company.name} · 演示企业画像（profile.md）`,
-      `> 虚构案例（${profile.company.code}）。基于前端演示数据生成，未连接正式记忆库，不代表真实企业信息。`,
-      `> 视图口径：${cutoffLabel} · 仅汇总前五类当前有效正式记忆（不含第六类综合观察与已失效记忆）。`,
+      `# ${escapeMarkdownInline(profile.company.name)} · 演示企业画像`,
+      `> 虚构案例（${escapeMarkdownInline(profile.company.code)}）。基于前端演示数据生成，未连接正式记忆库，不代表真实企业信息。`,
+      `> 视图口径：${cutoffLabel} · 生成时间：${profile.generated_at} · 仅汇总前五类当前有效正式记忆（不含第六类综合观察与已失效记忆）。`,
     ];
 
     for (const cat of MEMORY_CATEGORIES) {
-      lines.push(`## ${cat.label}（${cat.key}）`);
+      lines.push(`## ${cat.label}`);
       const catTopics = V13_TOPICS.filter((t) => t.category === cat.key);
       for (const topic of catTopics) {
         const matched = profile.memories.filter((m) => m.current.topic_key === topic.key);
@@ -1258,8 +1320,9 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
             snap.risk_status ? `风险:${RISK_LABELS[snap.risk_status]}` : null,
           ].filter(Boolean);
           const anchors = snap.source_refs.map((ref) => ref.anchor).join('、');
+          const safeBody = snap.body.replace(/</g, '&lt;').replace(/>/g, '&gt;');
           lines.push(
-            `### ${topic.label} · ${snap.title}\n${snap.body}\n\n${snap.memory_id} / v${snap.version} · ${statusParts.join(' · ')}\n来源锚点：${anchors}`,
+            `### ${topic.label} · ${escapeMarkdownInline(snap.title)}\n${safeBody}\n\n${snap.memory_id} / v${snap.version} · ${statusParts.join(' · ')}\n来源锚点：${anchors}`,
           );
         }
       }
@@ -1279,8 +1342,11 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       '## 演示来源清单',
       ...sources.map(
         (source) =>
-          `### ${source.id} · ${source.title}（${source.kind_label}）\n${source.segments
-            .map((seg) => `${seg.anchor} · ${seg.title}\n${seg.text}`)
+          `### ${escapeMarkdownInline(source.id)} · ${escapeMarkdownInline(source.title)}（${escapeMarkdownInline(source.kind_label)}）\n${source.segments
+            .map(
+              (seg) =>
+                `**${escapeMarkdownInline(seg.anchor)} · ${escapeMarkdownInline(seg.title)}**\n${formatMarkdownBlockquote(seg.text)}`,
+            )
             .join('\n\n')}`,
       ),
     );

@@ -106,8 +106,8 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const library = screen.getByLabelText('企业记忆库工作台');
     const wall = within(library).getByLabelText('企业卡片墙');
     expect(within(wall).getAllByRole('button')).toHaveLength(6);
-    // M-07: Company card wall clearly marks 6th-category derived synthesis (non-memory)
-    expect(within(wall).getAllByText('综合观察 · 派生分析（非正式记忆）').length).toBe(6);
+    // M-07: Company card wall clearly marks 6th-category synthesis with citation count (streamlined label + disclaimer tooltip)
+    expect(within(wall).getAllByText('综合观察').length).toBe(6);
 
     // Filter alerts only
     await user.click(within(library).getByRole('button', { name: /仅看异常/ }));
@@ -122,12 +122,12 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     // 6th-category synthesis is inline under company name, NOT a standalone tab
     expect(within(library).queryByRole('tab', { name: '综合观察' })).toBeNull();
     const inlineSynth = within(library).getByLabelText('第六类综合观察');
-    expect(within(inlineSynth).getByText(/综合观察 · 派生分析/)).toBeTruthy();
+    expect(within(inlineSynth).getByText('综合观察')).toBeTruthy();
     expect(within(inlineSynth).getByText(/2025 年研发费用 5,420 万（占营收 11\.8%），专项审计印证/)).toBeTruthy();
 
     // Expand inline synthesis provenance disclosure
     await user.click(within(inlineSynth).getByRole('button', { name: /引用依据/ }));
-    expect(within(inlineSynth).getByText(/非正式长期记忆/)).toBeTruthy();
+    expect(within(inlineSynth).getByText(/不直接写入正式记忆库/)).toBeTruthy();
 
     expect(within(library).getAllByText(/新签 1\.15 亿元半导体封测视觉检测设备框架订单/).length).toBeGreaterThanOrEqual(1);
 
@@ -177,7 +177,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(liveCard).getByText(/主营改性复合新材与树脂基材/)).toBeTruthy();
 
     // Stage 3: Post-turn inline diff reveals exact removed (-) and added (+) content
-    expect(await within(liveCard).findByText('已更新 · UPDATE')).toBeTruthy();
+    expect(await within(liveCard).findByText('已更新')).toBeTruthy();
     expect(within(liveCard).getByLabelText('原印象')).toBeTruthy();
     expect(within(liveCard).getByLabelText('本轮新增提取')).toBeTruthy();
     expect(within(liveCard).getByText(/2026Q1 新增两家华东新能源主机厂复合结构件定点/)).toBeTruthy();
@@ -206,7 +206,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(await within(thread).findByText(/已自动更新「旭阳新材」的长期记忆/)).toBeTruthy();
 
     const rightPanel = screen.getByLabelText('企业记忆面板');
-    expect(within(rightPanel).getByText(/更新演进 \(UPDATE\).*事实演进/)).toBeTruthy();
+    expect(within(rightPanel).getByText(/更新演进 · 事实演进/)).toBeTruthy();
     expect(within(rightPanel).getByText(/MEM-001 v2→v3/)).toBeTruthy();
   });
 
@@ -216,14 +216,14 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await sendChat(user, '请生成星澜光电装备的综合观察研判');
 
     const thread = screen.getByLabelText('对话消息记录');
-    expect(within(thread).getByText(/综合观察 · 派生分析（非正式记忆）/)).toBeTruthy();
+    expect(within(thread).getByText('综合观察')).toBeTruthy();
 
     const rightPanel = screen.getByLabelText('企业记忆面板');
     expect(
       ((await within(rightPanel).findByLabelText('记忆面板切换企业')) as HTMLSelectElement).value,
     ).toBe('COMP-XINGLAN');
     expect(within(rightPanel).queryByRole('tab', { name: '综合' })).toBeNull();
-    expect(within(rightPanel).getByText(/综合观察 · 派生分析/)).toBeTruthy();
+    expect(within(rightPanel).getByText('综合观察')).toBeTruthy();
   });
 
   it('supports manual immutable editing in MemoryDetailDrawer and preserves v1 historical evidence', async () => {
@@ -262,7 +262,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(await within(library).findByRole('heading', { name: '旭阳新材', level: 1 })).toBeTruthy();
     expect(within(library).queryByText(/传闻拟.*收购华南特种树脂厂/)).toBeNull();
 
-    await user.selectOptions(within(library).getByLabelText('记忆库历史时间点 as_of'), '2026-03-20T23:59:59.000Z');
+    await user.selectOptions(within(library).getByLabelText('记忆库历史时间点'), '2026-03-20T23:59:59.000Z');
     expect(await within(library).findByText(/历史快照回放中/)).toBeTruthy();
     expect((await within(library).findAllByText(/市场传闻拟.*收购华南特种树脂厂/)).length).toBeGreaterThanOrEqual(2);
   });
@@ -325,9 +325,9 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const pdf = new File(['%PDF-1.4 sample'], 'C003_doc_003_二元酸项目投产公告.pdf', { type: 'application/pdf' });
     await user.upload(input, pdf);
     expect(fetchMock).toHaveBeenCalledWith('/api/pdf/upload', expect.objectContaining({ method: 'POST' }));
-    expect(await screen.findByText(/命中数据集（直接复用）/)).toBeTruthy();
+    expect(await screen.findByText(/已解析完成/)).toBeTruthy();
     expect(screen.getByText(/项目已进入试生产阶段/)).toBeTruthy();
-    expect(screen.getByRole('status').textContent).toContain('无需重复解析');
+    expect(screen.getByRole('status').textContent).toContain('文档解析完成');
   });
 
   it('polls a 202 background job through processing to completed and fetches decoupled Markdown via /api/pdf/markdown', async () => {
@@ -366,7 +366,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await openRightPanel(user);
     const input = screen.getByLabelText('上传 PDF 或本地文本') as HTMLInputElement;
     await user.upload(input, new File(['%PDF-1.4 novel'], 'newdoc.pdf', { type: 'application/pdf' }));
-    expect(await screen.findByText(/已自动解析并保存/)).toBeTruthy();
+    expect(await screen.findByText(/已解析完成/)).toBeTruthy();
     expect(screen.getByText(/后台解析正文内容/)).toBeTruthy();
     expect(fetchMock).toHaveBeenCalledTimes(4);
     expect(fetchMock.mock.calls[3]?.[0]).toContain('/api/pdf/markdown?path=');
@@ -640,7 +640,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
 
     const thread = screen.getByLabelText('对话消息记录');
     expect(await within(thread).findByText(/\[已失效\]/)).toBeTruthy();
-    expect(within(thread).getByText(/INVALIDATE/)).toBeTruthy();
+    expect(within(thread).getByText(/该传闻已标记为失效/)).toBeTruthy();
   });
 
   it('completes Turn 1 inline diff cleanly even when Turn 2 is sent while Turn 1 is still in updating stage (M-01)', async () => {
@@ -671,13 +671,13 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const turn1Row = within(rightPanel).getByRole('button', { name: /第 1 轮.*更新 主营业务/ });
     await user.click(turn1Row);
     const turn1Card = within(rightPanel).getByLabelText('第 1 轮记忆动态');
-    expect(within(turn1Card).getByText('已更新 · UPDATE')).toBeTruthy();
+    expect(within(turn1Card).getByText('已更新')).toBeTruthy();
     expect(within(turn1Card).getByText(/MEM-001 v2→v3/)).toBeTruthy();
 
     // Turn 2 is latest expanded card with distinct monotonic turn number
     const turn2Card = within(rightPanel).getByLabelText('实时记忆动态');
     expect(within(turn2Card).getByText('第 2 轮')).toBeTruthy();
-    expect(within(turn2Card).getByText('无更新 · SKIP')).toBeTruthy();
+    expect(within(turn2Card).getByText('本轮无更新')).toBeTruthy();
 
     // Both user+assistant message pairs exist in chat thread (4 messages total)
     const thread = screen.getByLabelText('对话消息记录');
@@ -802,7 +802,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await sendChat(user, '补充客户穿透核查冲突');
     const rightPanel = screen.getByLabelText('企业记忆面板');
     const liveCard1 = await within(rightPanel).findByLabelText('实时记忆动态');
-    expect(within(liveCard1).getByText('标记争议 · FLAG_DISPUTE')).toBeTruthy();
+    expect(within(liveCard1).getByText('标记争议')).toBeTruthy();
     expect(within(liveCard1).getByText('公司年报口径')).toBeTruthy();
     expect(within(liveCard1).getByText('人工穿透记录')).toBeTruthy();
     expect(within(liveCard1).queryByRole('button', { name: '确认核实' })).toBeNull();
@@ -810,7 +810,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     // 2. INVALIDATE turn
     await sendChat(user, '澄清公告否认并购传闻');
     const liveCard2 = await within(rightPanel).findByLabelText('实时记忆动态');
-    expect(within(liveCard2).getByText('标记失效 · INVALIDATE')).toBeTruthy();
+    expect(within(liveCard2).getByText('标记失效')).toBeTruthy();
     expect(within(liveCard2).getByText(/历史版本 v1 已完整保留可回溯/)).toBeTruthy();
     expect(within(liveCard2).queryByRole('button', { name: '修订' })).toBeNull();
     // Collapsed Turn 1 summary shows 标记争议 instead of 更新
@@ -848,7 +848,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await user.clear(bodyInput);
     await user.type(bodyInput, '---\ntitle: bad\n---\n正文[[S1]');
     await user.click(within(dialog).getByRole('button', { name: /保存为 v3/ }));
-    expect(within(dialog).getByRole('alert').textContent).toContain('Frontmatter');
+    expect(within(dialog).getByRole('alert').textContent).toContain('不能以“---”开头');
     await user.click(within(dialog).getByRole('button', { name: '关闭记忆详情' }));
 
     // M-04: Invalidated memory (MEM-013) hides edit button and displays read-only archive note
@@ -856,7 +856,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const thread = screen.getByLabelText('对话消息记录');
     await user.click(within(thread).getByRole('button', { name: /重大资产重组 · MEM-013/ }));
     const invDialog = await screen.findByRole('dialog');
-    expect(within(invDialog).getByText(/已标记失效（INVALIDATE）.*不可直接修订/)).toBeTruthy();
+    expect(within(invDialog).getByText(/已标记失效.*不可直接修订/)).toBeTruthy();
     expect(within(invDialog).queryByRole('button', { name: '修订 / 核验' })).toBeNull();
   });
 
@@ -934,5 +934,184 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(sidebar.getAttribute('aria-hidden')).toBe('true');
     expect(sidebar.hasAttribute('inert')).toBe(true);
     expect(document.activeElement).toBe(openMenuBtn);
+  });
+
+  // ============================================================================
+  // PR #17 Round-2 Rectification Regression Tests (Blocker-01, Major-03..05)
+  // ============================================================================
+
+  it('immediately clears stale latest-cutoff data while async historical as_of bundle is loading (Blocker-01)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const historicalResolvers: Array<() => void> = [];
+    const delayedServices: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getCompanyProfile: async (companyId, asOf, signal) => {
+          if (companyId === 'COMP-XUYANG' && asOf === '2025-10-01T23:59:59.000Z') {
+            await new Promise<void>((resolve) => {
+              historicalResolvers.push(resolve);
+            });
+          }
+          return base.query.getCompanyProfile(companyId, asOf, signal);
+        },
+      },
+    };
+
+    render(createElement(App, { services: delayedServices }));
+    const rightPanel = await openRightPanel(user);
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+    expect((await within(rightPanel).findAllByText(/年报问询应收账龄上升/)).length).toBeGreaterThanOrEqual(1);
+
+    // Switch to historical 2025-10-01 while request is still in-flight
+    await user.selectOptions(within(rightPanel).getByLabelText('全局历史时间点'), '2025-10-01T23:59:59.000Z');
+
+    // Stale 2026 inquiry data MUST disappear immediately and loading state MUST render
+    expect(within(rightPanel).queryByText(/年报问询应收账龄上升/)).toBeNull();
+    expect(within(rightPanel).getByText(/正在加载历史时点快照（截至 2025-10-01）/)).toBeTruthy();
+
+    // Release historical promise -> 2025-10-01 snapshot appears without 2026 facts
+    expect(historicalResolvers).toHaveLength(1);
+    for (const resolve of historicalResolvers) resolve();
+    expect(await within(rightPanel).findByText(/历史快照回放（截至 2025-10-01）/)).toBeTruthy();
+    expect(within(rightPanel).queryByText(/年报问询应收账龄上升/)).toBeNull();
+  });
+
+  it('guards async memory detail lookups against out-of-order responses and prevents rejected runAgentTurn from locking input (Major-04, Major-05)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let resolveSlowA: (() => void) | null = null;
+    let shouldRejectTurn = false;
+
+    const resilientServices: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getMemoryRecord: async (companyId, memoryId, asOf, signal) => {
+          if (memoryId === 'MEM-008') {
+            await new Promise<void>((resolve) => {
+              resolveSlowA = resolve;
+            });
+          }
+          return base.query.getMemoryRecord(companyId, memoryId, asOf, signal);
+        },
+      },
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req, signal) => {
+          if (shouldRejectTurn) {
+            throw new Error('Network Error');
+          }
+          return base.agent.runAgentTurn(req, signal);
+        },
+      },
+    };
+
+    render(createElement(App, { services: resilientServices }));
+
+    // 1. Out-of-order memory detail open: click slow MEM-008 then fast MEM-007
+    await sendChat(user, '对比旭阳新材的营收与客户集中度');
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    const liveCard = await within(rightPanel).findByLabelText('实时记忆动态');
+
+    await user.click(within(liveCard).getByRole('button', { name: /集中度与依赖/ }));
+    await user.click(within(liveCard).getByRole('button', { name: /营收表现/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: /2025 年度营收 6\.42 亿元/ })).toBeTruthy();
+
+    // Now slow MEM-008 finishes AFTER MEM-007 -> MUST NOT overwrite active dialog!
+    resolveSlowA!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(within(screen.getByRole('dialog')).getByRole('heading', { name: /2025 年度营收 6\.42 亿元/ })).toBeTruthy();
+    await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: '关闭记忆详情' }));
+
+    // 2. Rejected Promise in runAgentTurn (even with animations enabled) MUST unlock composer cleanly
+    TURN_ANIMATION_CONFIG.recallDelayMs = 120;
+    TURN_ANIMATION_CONFIG.updateDelayMs = 120;
+    shouldRejectTurn = true;
+    await sendChat(user, '测试网络断开异常');
+
+    expect((await screen.findAllByText(/服务调用异常：Network Error/)).length).toBeGreaterThanOrEqual(1);
+    // Composer must accept new text and enable send button immediately (not permanently stuck!)
+    const input = screen.getByLabelText('向企业研审 Agent 提问或输入新调研信息');
+    await user.type(input, '恢复后继续提问');
+    expect((screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('preserves PARTIAL profile data alongside warning banner instead of collapsing to empty state (Major-03)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const partialServices: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getCompanyProfile: async (companyId, asOf, signal) => {
+          const ok = await base.query.getCompanyProfile(companyId, asOf, signal);
+          if (companyId === 'COMP-XUYANG' && ok.data) {
+            return {
+              status: 'PARTIAL',
+              data: ok.data,
+              error: { code: 'MODEL_UNAVAILABLE', message: '部分索引重建中，仅返回已同步记忆', retryable: true },
+            };
+          }
+          return ok;
+        },
+      },
+    };
+
+    render(createElement(App, { services: partialServices }));
+    const rightPanel = await openRightPanel(user);
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+
+    // Valid PARTIAL profile memories are rendered AND warning banner is visible
+    expect((await within(rightPanel).findAllByText(/主营改性复合新材与树脂基材/)).length).toBeGreaterThanOrEqual(1);
+    expect(within(rightPanel).getByText(/部分索引重建中，仅返回已同步记忆/)).toBeTruthy();
+  });
+
+  it('prevents out-of-order handleStartChatForCompany from stealing panel focus from the newer session (Major-04)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let resolveFirstCompanyChat: (() => void) | null = null;
+    const servicesWithSlowFirstChat: WorkbenchServices = {
+      ...base,
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req, signal) => {
+          if (req.text.includes('旭阳新材')) {
+            await new Promise<void>((resolve) => {
+              resolveFirstCompanyChat = resolve;
+            });
+          }
+          return base.agent.runAgentTurn(req, signal);
+        },
+      },
+    };
+
+    render(createElement(App, { services: servicesWithSlowFirstChat }));
+    // Start chat for 旭阳新材 (slow) from Memory Library
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    await user.click(await within(library).findByRole('button', { name: '发起对话' }));
+
+    // Before 旭阳新材 finishes, immediately open library and start chat for 星澜光电装备 (fast)
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library2 = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library2).getByRole('button', { name: /星澜光电装备/ }));
+    await user.click(await within(library2).findByRole('button', { name: '发起对话' }));
+
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    expect(
+      ((await within(rightPanel).findByLabelText('记忆面板切换企业')) as HTMLSelectElement).value,
+    ).toBe('COMP-XINGLAN');
+
+    // Now the earlier 旭阳新材 request resolves late -> MUST NOT steal panel focus away from 星澜光电装备!
+    resolveFirstCompanyChat!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(
+      ((within(rightPanel).getByLabelText('记忆面板切换企业')) as HTMLSelectElement).value,
+    ).toBe('COMP-XINGLAN');
   });
 });

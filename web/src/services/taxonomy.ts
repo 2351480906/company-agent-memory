@@ -213,10 +213,10 @@ export const RISK_LABELS: Record<RiskStatus, string> = {
 };
 
 export const EVENT_ACTION_LABELS: Record<EventAction, string> = {
-  ADD: '新增记忆 (ADD)',
-  UPDATE: '更新演进 (UPDATE)',
-  FLAG_DISPUTE: '标记争议 (FLAG_DISPUTE)',
-  INVALIDATE: '标记失效 (INVALIDATE)',
+  ADD: '新增记忆',
+  UPDATE: '更新演进',
+  FLAG_DISPUTE: '标记争议',
+  INVALIDATE: '标记失效',
 };
 
 export const EVENT_SUBTYPE_LABELS: Record<EventSubtype, string> = {

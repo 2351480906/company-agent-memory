@@ -11,7 +11,14 @@ import type {
   SynthesisCitationRef,
   WorkbenchError,
 } from './memory-client.js';
-import type { EventAction, EventSubtype, LifecycleStatus, VerificationStatus } from './taxonomy.js';
+import type {
+  EventAction,
+  EventSubtype,
+  LifecycleStatus,
+  RiskStatus,
+  TrackingStatus,
+  VerificationStatus,
+} from './taxonomy.js';
 
 export interface DetectedCompanyRef {
   company_id: string;
@@ -68,6 +75,7 @@ export interface ChatMessageView {
   auto_captures?: AutoMemoryCaptureView[] | undefined;
   attachment?: ChatAttachmentView | undefined;
   diagnostics?: string[] | undefined;
+  partial_warnings?: string[] | undefined;
   error?: WorkbenchError | undefined;
 }
 
@@ -80,14 +88,20 @@ export interface ChatSessionView {
   messages: ChatMessageView[];
 }
 
+export type ManualEditIntent = 'refine' | 'correct' | 'status_change';
+
 export interface ManualMemoryEditInput {
   company_id: string;
   memory_id: string;
   expected_version: number;
+  /** Explicit audit intent aligned with V1.3 UPDATE subtypes (defaults to 'refine'). */
+  edit_intent?: ManualEditIntent | undefined;
   title: string;
   impression?: string | undefined;
   body: string;
   verification_status: VerificationStatus;
+  tracking_status?: TrackingStatus | null | undefined;
+  risk_status?: RiskStatus | null | undefined;
   change_reason: string;
   reviewer_id?: string | undefined;
   reviewer_label?: string | undefined;
@@ -135,6 +149,7 @@ export interface LiveMemoryTraceView {
   recalled_items: LiveRecalledItemView[];
   captures: AutoMemoryCaptureView[];
   event_id?: string | undefined;
+  partial_warnings?: string[] | undefined;
   error_message?: string | undefined;
 }
 

@@ -15,11 +15,11 @@ export const PDF_POLL_CONFIG = {
 };
 
 export const UPLOAD_COMPANY_OPTIONS = [
-  { value: '', label: '本地解析目录 · 默认未归属' },
-  { value: 'C001', label: '本地解析目录 · C001' },
-  { value: 'C002', label: '本地解析目录 · C002' },
-  { value: 'C003', label: '本地解析目录 · C003' },
-  { value: 'C004', label: '本地解析目录 · C004' },
+  { value: '', label: '自动识别归属企业' },
+  { value: 'C001', label: '归属企业 · C001' },
+  { value: 'C002', label: '归属企业 · C002' },
+  { value: 'C003', label: '归属企业 · C003' },
+  { value: 'C004', label: '归属企业 · C004' },
 ] as const;
 
 export interface LocalPreviewState {

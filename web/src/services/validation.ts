@@ -12,6 +12,10 @@ export function isValidReportPeriod(value: string): value is ReportPeriod {
   return REPORT_PERIOD_PATTERN.test(value);
 }
 
+export function isValidUtcMillis(value: string): boolean {
+  return UTC_MILLIS_PATTERN.test(value) && Number.isFinite(Date.parse(value));
+}
+
 /**
  * Compares two ISO timestamps by parsed epoch milliseconds (never raw string lexicographical order).
  * Returns false if either timestamp cannot be parsed.
@@ -22,6 +26,26 @@ export function isTimestampAtOrBefore(timestamp: string, asOf: string | null): b
   const asOfMs = Date.parse(asOf);
   if (!Number.isFinite(tsMs) || !Number.isFinite(asOfMs)) return false;
   return tsMs <= asOfMs;
+}
+
+/**
+ * Escapes inline Markdown / HTML control characters in dynamic titles and metadata for safe profile export.
+ */
+export function escapeMarkdownInline(text: string): string {
+  return text
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/([\\`*_{}[\]()#+\-!|<>])/g, '\\$1');
+}
+
+/**
+ * Wraps multi-line source excerpts in safe Markdown blockquotes so embedded headings/HTML cannot break document structure.
+ */
+export function formatMarkdownBlockquote(text: string): string {
+  const safe = text.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return safe
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join('\n');
 }
 
 export interface MemoryEditValidationResult {
@@ -43,7 +67,7 @@ export function validateMemoryEditContent(
     return { ok: false, error: '记忆正文不能为空，请填写有来源依据的内容。' };
   }
   if (body.trimStart().startsWith('---')) {
-    return { ok: false, error: '记忆正文不得包含 YAML Frontmatter（不可以 --- 开头）。' };
+    return { ok: false, error: '记忆正文不能以“---”开头，请勿包含文档头元数据块。' };
   }
   for (const match of body.matchAll(/\[S(\d+)\]/g)) {
     const raw = match[1]!;

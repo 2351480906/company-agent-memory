@@ -70,18 +70,26 @@ export function buildCompanySynthesisFromProfile(params: {
     return refs;
   };
 
+  // Explicit 3-way risk partition: NEVER classify null risk_status as closed! (Major-01)
+  const activeRiskSnaps = activeSnaps.filter((s) => isActiveRisk(s.memory_type, s.risk_status));
+  const closedRiskSnaps = activeSnaps.filter(
+    (s) =>
+      s.memory_type === 'risk' &&
+      (s.risk_status === 'resolved' || s.risk_status === 'not_substantiated'),
+  );
+  const unclassifiedRiskSnaps = activeSnaps.filter(
+    (s) => s.memory_type === 'risk' && s.risk_status == null,
+  );
+
   const cautionSnaps = activeSnaps.filter(
     (snap) =>
       snap.verification_status === 'disputed' ||
       snap.verification_status === 'unverified' ||
-      snap.verification_status === 'pending',
+      snap.verification_status === 'pending' ||
+      (snap.memory_type === 'risk' && snap.risk_status == null),
   );
   const cautionMemories = cautionSnaps.map(toSynthesisRef);
 
-  const activeRiskSnaps = activeSnaps.filter((s) => isActiveRisk(s.memory_type, s.risk_status));
-  const closedRiskSnaps = activeSnaps.filter(
-    (s) => s.memory_type === 'risk' && !isActiveRisk(s.memory_type, s.risk_status),
-  );
   const disputedSnaps = activeSnaps.filter((s) => s.verification_status === 'disputed');
   const unverifiedOrPendingSnaps = activeSnaps.filter(
     (s) => s.verification_status === 'unverified' || s.verification_status === 'pending',
@@ -134,34 +142,40 @@ export function buildCompanySynthesisFromProfile(params: {
       key: 'highlights_and_disputes',
       title: '争议分歧与风险边界',
       summary:
-        disputedSnaps.length > 0 || activeRiskSnaps.length > 0
+        disputedSnaps.length > 0 || activeRiskSnaps.length > 0 || unclassifiedRiskSnaps.length > 0
           ? [
               ...disputedSnaps.map((s) => `口径争议：${snapSummary(s)}`),
               ...activeRiskSnaps.map((s) => `风险跟踪：${snapSummary(s)}`),
+              ...unclassifiedRiskSnaps.map((s) => `风险状态待补充：${snapSummary(s)}`),
             ].join('；') + '。'
           : cautionMemories.length > 0
             ? [
                 '当前无活跃争议或未闭环风险，但存在待复核或未核实项',
-                ...unverifiedOrPendingSnaps.slice(0, 2).map((s) => `${snapSummary(s)}（${VERIFICATION_LABELS[s.verification_status]}）`),
+                ...unverifiedOrPendingSnaps
+                  .slice(0, 2)
+                  .map((s) => `${snapSummary(s)}（${VERIFICATION_LABELS[s.verification_status]}）`),
               ].join('：') + '。'
             : closedRiskSnaps.length > 0
-              ? `当前引用记忆均已核实，历史合规风险线索已闭环（${closedRiskSnaps.map(snapSummary).join('；')}），暂未发现未决争议或活跃风险。`
+              ? `当前引用记忆均已核实，历史风险线索已闭环（${closedRiskSnaps.map(snapSummary).join('；')}），暂未发现未决争议或活跃风险。`
               : '当前引用记忆均已核实，暂未发现未决争议或活跃风险。',
       highlights:
         cautionMemories.length > 0
-          ? cautionMemories.map(
-              (ref) =>
-                `[${VERIFICATION_LABELS[ref.verification_status]}${ref.risk_status ? ` · ${RISK_LABELS[ref.risk_status]}` : ''}] ${ref.title}`,
-            )
+          ? cautionMemories.map((ref) => {
+              const riskTag = ref.risk_status
+                ? ` · ${RISK_LABELS[ref.risk_status]}`
+                : activeSnaps.find((s) => s.memory_id === ref.memory_id)?.memory_type === 'risk'
+                  ? ' · 风险状态待补充'
+                  : '';
+              return `[${VERIFICATION_LABELS[ref.verification_status]}${riskTag}] ${ref.title}`;
+            })
           : ['当前截止时点无争议或未核实项。'],
       citations: collectRefs(
         activeSnaps.filter(
           (s) =>
             s.verification_status === 'disputed' ||
-            isActiveRisk(s.memory_type, s.risk_status) ||
+            s.memory_type === 'risk' ||
             s.verification_status === 'pending' ||
-            s.verification_status === 'unverified' ||
-            (s.memory_type === 'risk' && s.risk_status !== null),
+            s.verification_status === 'unverified',
         ),
       ),
     },
@@ -214,8 +228,11 @@ export function buildCompanySynthesisFromProfile(params: {
   for (const s of activeRiskSnaps.slice(0, 2)) {
     alertClauses.push(`风险跟踪：${snapSummary(s)}`);
   }
+  for (const s of unclassifiedRiskSnaps.slice(0, 2)) {
+    alertClauses.push(`风险状态待补充：${snapSummary(s)}`);
+  }
   for (const s of unverifiedOrPendingSnaps
-    .filter((item) => !isActiveRisk(item.memory_type, item.risk_status))
+    .filter((item) => item.memory_type !== 'risk')
     .slice(0, 2)) {
     const summaryText = snapSummary(s);
     const verLabel = VERIFICATION_LABELS[s.verification_status];
@@ -251,6 +268,8 @@ export function buildCompanySynthesisFromProfile(params: {
     cardParts.push(`${TOPIC_MAP[disputedSnaps[0].topic_key]?.label ?? '关键口径'}存疑`);
   } else if (activeRiskSnaps[0]) {
     cardParts.push(snapSummary(activeRiskSnaps[0]));
+  } else if (unclassifiedRiskSnaps[0]) {
+    cardParts.push(`${snapSummary(unclassifiedRiskSnaps[0])}（风险状态待补充）`);
   } else if (unverifiedOrPendingSnaps[0]) {
     cardParts.push(`${snapSummary(unverifiedOrPendingSnaps[0])}（待核实）`);
   } else if (closedRiskSnaps[0]) {
@@ -279,8 +298,11 @@ export function buildCompanySynthesisFromProfile(params: {
   for (const s of activeRiskSnaps.slice(0, 2)) {
     pushTraceableFollowup(s, `持续跟踪风险假设（${RISK_LABELS[s.risk_status ?? 'identified']}）`);
   }
+  for (const s of unclassifiedRiskSnaps.slice(0, 2)) {
+    pushTraceableFollowup(s, '补充确认风险状态');
+  }
   for (const s of unverifiedOrPendingSnaps
-    .filter((item) => !isActiveRisk(item.memory_type, item.risk_status))
+    .filter((item) => item.memory_type !== 'risk')
     .slice(0, 2)) {
     if (followups.length >= 3) break;
     pushTraceableFollowup(s, `补充核验${VERIFICATION_LABELS[s.verification_status]}线索`);
@@ -318,8 +340,8 @@ export function buildCompanySynthesisFromProfile(params: {
     is_derived_non_memory: true,
     disclaimer:
       mode === 'demo'
-        ? '按需生成的第六类派生综合分析（company_synthesis），非正式长期记忆；不写入 memories / memory_events，不自动新增风险或修改任何核验/风险状态。当前为前端预联调实现，未调用真实 LLM。'
-        : '按需生成的第六类派生综合分析（company_synthesis），非正式长期记忆；不写入 memories / memory_events，不自动新增风险或修改任何核验/风险状态。',
+        ? '按需生成的第六类派生综合分析，非正式长期记忆；不写入正式记忆库与演进记录，不自动新增风险或修改任何核验/风险状态。当前为前端预联调版本，未接入真实大模型。'
+        : '按需生成的第六类派生综合分析，非正式长期记忆；不写入正式记忆库与演进记录，不自动新增风险或修改任何核验/风险状态。',
     card_stance: cardStance,
     overall_stance: overallStance,
     dimensions,

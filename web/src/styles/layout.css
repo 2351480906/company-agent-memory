@@ -10,9 +10,9 @@
   position: relative;
 }
 
-/* 1. Left Navigation Rail (Warm Swiss Stone) */
+/* 1. Left Navigation Rail (Golden-ratio minor column ~16%) */
 .left-sidebar {
-  width: 256px;
+  width: clamp(220px, 16vw, 248px);
   flex: none;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border-light);
@@ -627,7 +627,7 @@
   cursor: not-allowed;
 }
 
-/* 3. Right Collapsible Memory Panel */
+/* 3. Right Collapsible Memory Panel (Golden-ratio companion column) */
 .right-memory-panel {
   flex: none;
   height: 100%;
@@ -640,11 +640,11 @@
 }
 
 .right-memory-panel.state-regular {
-  width: 440px;
+  width: clamp(360px, 28.5vw, 440px);
 }
 
 .right-memory-panel.state-wide {
-  width: min(72vw, 1040px);
+  width: clamp(460px, 38.2vw, 600px);
   box-shadow: var(--shadow-drawer);
 }
 
@@ -905,10 +905,13 @@
 /* Responsive Breakpoints */
 @media (max-width: 1120px) {
   .left-sidebar {
-    width: 232px;
+    width: 216px;
   }
   .right-memory-panel.state-regular {
-    width: 380px;
+    width: 356px;
+  }
+  .right-memory-panel.state-wide {
+    width: min(44vw, 480px);
   }
 }
 

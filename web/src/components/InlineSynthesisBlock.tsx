@@ -40,7 +40,7 @@ export function InlineSynthesisBlock({
       <div className="inline-synth-meta">
         <span className="inline-synth-tag" title={synthesis.disclaimer}>
           <SynthesisIcon size={12} />
-          <span>综合观察 · 派生分析</span>
+          <span>综合观察</span>
         </span>
         <button
           type="button"
@@ -48,7 +48,7 @@ export function InlineSynthesisBlock({
           aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
         >
-          <span>{expanded ? '收起依据' : `引用依据 (${synthesis.source_memories.length} 条记忆)`}</span>
+          <span>{expanded ? '收起依据' : `引用依据 (${synthesis.source_memories.length} 条)`}</span>
           {expanded ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
         </button>
       </div>
@@ -58,7 +58,7 @@ export function InlineSynthesisBlock({
       {expanded && (
         <div className="inline-synth-drawer">
           <div className="inline-synth-note">
-            第六类按需派生分析，非正式长期记忆，不写入 memories 或修改状态。
+            基于以下引用记忆按需生成，不直接写入正式记忆库。
           </div>
 
           {uniqueCautions.length > 0 && (

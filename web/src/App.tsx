@@ -30,7 +30,7 @@ import {
   RequestTimeoutError,
   type LocalPreviewState,
 } from './services/pdf-upload.js';
-import { isActiveRisk, TOPIC_MAP } from './services/taxonomy.js';
+import { EVENT_SUBTYPE_LABELS, isActiveRisk, TOPIC_MAP } from './services/taxonomy.js';
 import { LeftSessionSidebar } from './components/LeftSessionSidebar.js';
 import { ChatWorkspace } from './components/ChatWorkspace.js';
 import { RightMemoryPanel, type PanelMode, type PanelTab } from './components/RightMemoryPanel.js';
@@ -112,6 +112,7 @@ function buildLiveMemoryTrace(
     recalled_items: recalledItems,
     captures,
     event_id: turn.latest_event_id,
+    partial_warnings: turn.assistant_message.partial_warnings,
     error_message: errorMessage ?? turn.assistant_message.error?.message,
   };
 }
@@ -126,19 +127,37 @@ function createEmptySession(seq: number): ChatSessionView {
   };
 }
 
+function isAbortError(err: unknown): boolean {
+  return err instanceof DOMException && err.name === 'AbortError';
+}
+
 interface CompanyBundle {
+  companyId: string | null;
+  asOf: string | null;
+  loading: boolean;
+  partialWarning: string | null;
   profile: CompanyProfileView | null;
   synthesis: CompanySynthesisView | null;
   events: MemoryEventView[];
   sources: SourceDocumentView[];
 }
 
-const EMPTY_BUNDLE: CompanyBundle = {
-  profile: null,
-  synthesis: null,
-  events: [],
-  sources: [],
-};
+function createEmptyBundle(
+  companyId: string | null = null,
+  asOf: string | null = null,
+  loading = false,
+): CompanyBundle {
+  return {
+    companyId,
+    asOf,
+    loading,
+    partialWarning: null,
+    profile: null,
+    synthesis: null,
+    events: [],
+    sources: [],
+  };
+}
 
 export interface AppProps {
   services?: WorkbenchServices | undefined;
@@ -192,9 +211,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const [drawerCompanyId, setDrawerCompanyId] = useState<string | null>(null);
   const [versionIndex, setVersionIndex] = useState(0);
 
-  // Async query-loaded bundles
-  const [panelBundle, setPanelBundle] = useState<CompanyBundle>(EMPTY_BUNDLE);
-  const [libraryBundle, setLibraryBundle] = useState<CompanyBundle>(EMPTY_BUNDLE);
+  // Async query-loaded bundles strictly bound to (companyId, asOf) identity (Blocker-01)
+  const [panelBundle, setPanelBundle] = useState<CompanyBundle>(() => createEmptyBundle());
+  const [libraryBundle, setLibraryBundle] = useState<CompanyBundle>(() => createEmptyBundle());
   const [selectedRecord, setSelectedRecord] = useState<MemoryRecordView | null>(null);
   const [drawerSources, setDrawerSources] = useState<SourceDocumentView[]>([]);
 
@@ -207,6 +226,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const pollRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
+  // Independent sequence guard for async drawer memory lookups (Major-04)
+  const drawerRequestIdRef = useRef(0);
 
   // Per-turn independent timers & AbortControllers so sending Turn 2 never freezes Turn 1
   const turnTimersMapRef = useRef<Map<number, number[]>>(new Map());
@@ -247,22 +268,33 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     if (initialSnapshot) return;
     const controller = new AbortController();
     let cancelled = false;
-    void Promise.all([
-      services.query.listCompanies(controller.signal),
-      services.query.listCompanyCardSummaries(controller.signal),
-      services.agent.createPresetSessions(controller.signal),
-    ]).then(([compRes, cardsRes, sessRes]) => {
-      if (cancelled) return;
-      if (compRes.status === 'OK' && compRes.data) setCompanies(compRes.data);
-      if (cardsRes.status === 'OK' && cardsRes.data) setCompanyCards(cardsRes.data);
-      if (sessRes.status === 'OK' && sessRes.data) {
-        setSessions((prev) => {
-          const existingIds = new Set(prev.map((s) => s.id));
-          const added = sessRes.data!.filter((s) => !existingIds.has(s.id));
-          return [...prev, ...added];
-        });
+    void (async () => {
+      try {
+        const [compRes, cardsRes, sessRes] = await Promise.all([
+          services.query.listCompanies(controller.signal),
+          services.query.listCompanyCardSummaries(controller.signal),
+          services.agent.createPresetSessions(controller.signal),
+        ]);
+        if (cancelled) return;
+        if ((compRes.status === 'OK' || compRes.status === 'PARTIAL') && compRes.data) {
+          setCompanies(compRes.data);
+        }
+        if ((cardsRes.status === 'OK' || cardsRes.status === 'PARTIAL') && cardsRes.data) {
+          setCompanyCards(cardsRes.data);
+        }
+        if ((sessRes.status === 'OK' || sessRes.status === 'PARTIAL') && sessRes.data) {
+          setSessions((prev) => {
+            const existingIds = new Set(prev.map((s) => s.id));
+            const added = sessRes.data!.filter((s) => !existingIds.has(s.id));
+            return [...prev, ...added];
+          });
+        }
+      } catch (err) {
+        if (!cancelled && !isAbortError(err)) {
+          setNotice(err instanceof Error ? `初始化加载失败：${err.message}` : '初始化加载失败，请稍后重试。');
+        }
       }
-    });
+    })();
     return () => {
       cancelled = true;
       controller.abort();
@@ -274,11 +306,16 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     if (dataRevision === 0) return;
     const controller = new AbortController();
     let cancelled = false;
-    void services.query.listCompanyCardSummaries(controller.signal).then((res) => {
-      if (!cancelled && res.status === 'OK' && res.data) {
-        setCompanyCards(res.data);
-      }
-    });
+    void services.query
+      .listCompanyCardSummaries(controller.signal)
+      .then((res) => {
+        if (!cancelled && (res.status === 'OK' || res.status === 'PARTIAL') && res.data) {
+          setCompanyCards(res.data);
+        }
+      })
+      .catch(() => {
+        // Swallow non-fatal background refresh failure so active interaction stays responsive
+      });
     return () => {
       cancelled = true;
       controller.abort();
@@ -297,51 +334,101 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         services.query.listMemoryEvents(companyId, cutoff, signal),
         services.query.listSources(companyId, cutoff, signal),
       ]);
+
+      // Major-03: Preserve valid data on BOTH OK and PARTIAL, and collect explicit warnings
+      const warnings: string[] = [];
+      for (const [label, res] of [
+        ['企业画像', profileRes],
+        ['综合观察', synthesisRes],
+        ['版本演进', eventsRes],
+        ['原始出处', sourcesRes],
+      ] as const) {
+        if (res.status === 'PARTIAL') {
+          warnings.push(`${label}仅部分返回（${res.error?.message ?? '部分通道降级'}）`);
+        } else if (res.status !== 'OK' && res.status !== 'NO_MATCH') {
+          warnings.push(`${label}加载异常（${res.error?.message ?? res.status}）`);
+        }
+      }
+
+      const usable = (status: string) => status === 'OK' || status === 'PARTIAL';
       return {
-        profile: profileRes.status === 'OK' ? (profileRes.data ?? null) : null,
-        synthesis: synthesisRes.status === 'OK' ? (synthesisRes.data ?? null) : null,
-        events: eventsRes.status === 'OK' ? (eventsRes.data ?? []) : [],
-        sources: sourcesRes.status === 'OK' ? (sourcesRes.data ?? []) : [],
+        companyId,
+        asOf: cutoff,
+        loading: false,
+        partialWarning: warnings.length > 0 ? warnings.join('；') : null,
+        profile: usable(profileRes.status) ? (profileRes.data ?? null) : null,
+        synthesis: usable(synthesisRes.status) ? (synthesisRes.data ?? null) : null,
+        events: usable(eventsRes.status) ? (eventsRes.data ?? []) : [],
+        sources: usable(sourcesRes.status) ? (sourcesRes.data ?? []) : [],
       };
     },
     [services],
   );
 
-  // Load Right Panel company bundle asynchronously
+  // Load Right Panel company bundle asynchronously with strict (companyId, asOf) isolation (Blocker-01)
   useEffect(() => {
-    if (!panelCompanyId) {
-      setPanelBundle(EMPTY_BUNDLE);
+    if (workspaceMode !== 'chat' || !panelCompanyId) {
+      if (!panelCompanyId) setPanelBundle(createEmptyBundle());
       return;
     }
     const controller = new AbortController();
     let cancelled = false;
-    void loadCompanyBundle(panelCompanyId, asOf, controller.signal).then((bundle) => {
-      if (!cancelled) setPanelBundle(bundle);
-    });
+    // Immediately clear stale data from previous companyId or previous asOf before async fetch resolves
+    setPanelBundle((prev) =>
+      prev.companyId === panelCompanyId && prev.asOf === asOf && !prev.loading
+        ? prev
+        : createEmptyBundle(panelCompanyId, asOf, true),
+    );
+    void loadCompanyBundle(panelCompanyId, asOf, controller.signal)
+      .then((bundle) => {
+        if (!cancelled) setPanelBundle(bundle);
+      })
+      .catch((err) => {
+        if (!cancelled && !isAbortError(err)) {
+          setPanelBundle({
+            ...createEmptyBundle(panelCompanyId, asOf, false),
+            partialWarning: err instanceof Error ? `记忆面板加载异常：${err.message}` : '记忆面板加载异常。',
+          });
+        }
+      });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [panelCompanyId, asOf, dataRevision, loadCompanyBundle]);
+  }, [workspaceMode, panelCompanyId, asOf, dataRevision, loadCompanyBundle]);
 
-  // Load Library company bundle asynchronously
+  // Load Library company bundle asynchronously with strict (companyId, asOf) isolation (Blocker-01)
   useEffect(() => {
-    if (!libraryCompanyId) {
-      setLibraryBundle(EMPTY_BUNDLE);
+    if (workspaceMode !== 'library' || !libraryCompanyId) {
+      if (!libraryCompanyId) setLibraryBundle(createEmptyBundle());
       return;
     }
     const controller = new AbortController();
     let cancelled = false;
-    void loadCompanyBundle(libraryCompanyId, asOf, controller.signal).then((bundle) => {
-      if (!cancelled) setLibraryBundle(bundle);
-    });
+    setLibraryBundle((prev) =>
+      prev.companyId === libraryCompanyId && prev.asOf === asOf && !prev.loading
+        ? prev
+        : createEmptyBundle(libraryCompanyId, asOf, true),
+    );
+    void loadCompanyBundle(libraryCompanyId, asOf, controller.signal)
+      .then((bundle) => {
+        if (!cancelled) setLibraryBundle(bundle);
+      })
+      .catch((err) => {
+        if (!cancelled && !isAbortError(err)) {
+          setLibraryBundle({
+            ...createEmptyBundle(libraryCompanyId, asOf, false),
+            partialWarning: err instanceof Error ? `企业记忆库加载异常：${err.message}` : '企业记忆库加载异常。',
+          });
+        }
+      });
     return () => {
       cancelled = true;
       controller.abort();
     };
-  }, [libraryCompanyId, asOf, dataRevision, loadCompanyBundle]);
+  }, [workspaceMode, libraryCompanyId, asOf, dataRevision, loadCompanyBundle]);
 
-  // Load MemoryDetailDrawer record + as_of-filtered sources asynchronously
+  // Load MemoryDetailDrawer record + as_of-filtered sources asynchronously with sequence guard (Major-04)
   useEffect(() => {
     if (!drawerCompanyId || !selectedMemoryId) {
       setSelectedRecord(null);
@@ -349,15 +436,26 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       return;
     }
     const controller = new AbortController();
+    const reqId = drawerRequestIdRef.current;
     let cancelled = false;
     void Promise.all([
       services.query.getMemoryRecord(drawerCompanyId, selectedMemoryId, asOf, controller.signal),
       services.query.listSources(drawerCompanyId, asOf, controller.signal),
-    ]).then(([recRes, srcRes]) => {
-      if (cancelled) return;
-      setSelectedRecord(recRes.status === 'OK' ? (recRes.data ?? null) : null);
-      setDrawerSources(srcRes.status === 'OK' ? (srcRes.data ?? []) : []);
-    });
+    ])
+      .then(([recRes, srcRes]) => {
+        if (cancelled || reqId !== drawerRequestIdRef.current) return;
+        setSelectedRecord(
+          recRes.status === 'OK' || recRes.status === 'PARTIAL' ? (recRes.data ?? null) : null,
+        );
+        setDrawerSources(
+          srcRes.status === 'OK' || srcRes.status === 'PARTIAL' ? (srcRes.data ?? []) : [],
+        );
+      })
+      .catch((err) => {
+        if (!cancelled && !isAbortError(err) && reqId === drawerRequestIdRef.current) {
+          setNotice(err instanceof Error ? `记忆详情加载失败：${err.message}` : '记忆详情加载失败。');
+        }
+      });
     return () => {
       cancelled = true;
       controller.abort();
@@ -370,6 +468,23 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   );
   const activeTurnTraces = turnTracesBySession[activeSession.id] ?? [];
   const isGeneratingTurn = (generatingSessions[activeSession.id] ?? 0) > 0;
+
+  // Strict identity guards before rendering bundles (Blocker-01)
+  const panelMatches = panelBundle.companyId === panelCompanyId && panelBundle.asOf === asOf;
+  const panelLoading = Boolean(panelCompanyId) && (!panelMatches || panelBundle.loading);
+  const safePanelProfile = panelMatches && !panelBundle.loading ? panelBundle.profile : null;
+  const safePanelSynthesis = panelMatches && !panelBundle.loading ? panelBundle.synthesis : null;
+  const safePanelEvents = panelMatches && !panelBundle.loading ? panelBundle.events : [];
+  const safePanelSources = panelMatches && !panelBundle.loading ? panelBundle.sources : [];
+  const safePanelWarning = panelMatches ? panelBundle.partialWarning : null;
+
+  const libraryMatches = libraryBundle.companyId === libraryCompanyId && libraryBundle.asOf === asOf;
+  const libraryLoading = Boolean(libraryCompanyId) && (!libraryMatches || libraryBundle.loading);
+  const safeLibraryProfile = libraryMatches && !libraryBundle.loading ? libraryBundle.profile : null;
+  const safeLibrarySynthesis = libraryMatches && !libraryBundle.loading ? libraryBundle.synthesis : null;
+  const safeLibraryEvents = libraryMatches && !libraryBundle.loading ? libraryBundle.events : [];
+  const safeLibrarySources = libraryMatches && !libraryBundle.loading ? libraryBundle.sources : [];
+  const safeLibraryWarning = libraryMatches ? libraryBundle.partialWarning : null;
 
   const upsertSessionTrace = (sessionId: string, nextTrace: LiveMemoryTraceView) => {
     setTurnTracesBySession((prev) => {
@@ -387,6 +502,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     return () => {
       mountedRef.current = false;
       requestIdRef.current += 1;
+      drawerRequestIdRef.current += 1;
       clearAllTurnWork();
       if (pollRef.current !== null) {
         window.clearTimeout(pollRef.current);
@@ -470,95 +586,181 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     const isSyncMode = recallDelayMs <= 0 && updateDelayMs <= 0;
     const shouldAutoOpenDesktop = typeof window === 'undefined' || window.innerWidth > 860;
 
+    // Guarantee generating counter decrements at most once regardless of throw/abort/success (Major-05)
+    let generatingReleased = isSyncMode;
+    const releaseGeneratingOnce = () => {
+      if (generatingReleased) return;
+      generatingReleased = true;
+      if (mountedRef.current) bumpSessionGenerating(targetSessionId, -1);
+    };
+
     if (!isSyncMode) {
       bumpSessionGenerating(targetSessionId, 1);
     }
 
-    const res = await services.agent.runAgentTurn(
-      {
-        text,
-        sessionCompanyIds: activeSession.mentioned_company_ids,
-        asOf,
-      },
-      controller.signal,
-    );
-    turnAbortMapRef.current.delete(myTurnId);
-
-    if (!mountedRef.current || controller.signal.aborted) {
-      if (!isSyncMode && mountedRef.current) bumpSessionGenerating(targetSessionId, -1);
-      return;
-    }
-
-    if (res.status !== 'OK' || !res.data) {
-      if (!isSyncMode) bumpSessionGenerating(targetSessionId, -1);
-      const errMsg = res.error?.message ?? '对话执行失败，请稍后重试。';
-      const nowTime = new Date().toTimeString().slice(0, 5);
-      const fallbackTurn: TurnExecutionResult = {
-        user_message: { id: `msg-u-err-${myTurnId}`, role: 'user', timestamp: nowTime, text },
-        assistant_message: {
-          id: `msg-a-err-${myTurnId}`,
-          role: 'assistant',
-          timestamp: nowTime,
-          answer_kind: 'retrieval_error',
-          error: res.error,
-          text: `检索或执行服务返回异常：${errMsg}`,
+    let handedOffToTimer = false;
+    try {
+      const res = await services.agent.runAgentTurn(
+        {
+          text,
+          sessionCompanyIds: activeSession.mentioned_company_ids,
+          asOf,
+          // N-07: Wire stage callback so real streaming/multi-step Agent adapters drive UI stages directly
+          onStage:
+            services.mode === 'production'
+              ? (stage, partial) => {
+                  if (!mountedRef.current || controller.signal.aborted) return;
+                  if (partial?.user_message && partial?.assistant_message) {
+                    upsertSessionTrace(
+                      targetSessionId,
+                      buildLiveMemoryTrace(
+                        myTurnId,
+                        turnNumber,
+                        text,
+                        stage,
+                        partial as TurnExecutionResult,
+                        companies,
+                      ),
+                    );
+                  }
+                }
+              : undefined,
         },
-        detected_company_ids: [],
-        focus_company_id: null,
-        suggested_panel_tab: 'activity',
-        highlighted_memory_ids: [],
-      };
-      upsertSessionTrace(
-        targetSessionId,
-        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'error', fallbackTurn, companies, errMsg),
+        controller.signal,
       );
-      setSessions((prev) =>
-        prev.map((sess) =>
-          sess.id === targetSessionId
-            ? {
-                ...sess,
-                updated_at: '刚刚',
-                messages: [...sess.messages, fallbackTurn.user_message, fallbackTurn.assistant_message],
-              }
-            : sess,
-        ),
-      );
-      setNotice(errMsg);
-      return;
-    }
 
-    const turn = res.data;
-    const nextCaptures = turn.assistant_message.auto_captures ?? [];
-    const isErrorTurn = turn.assistant_message.answer_kind === 'retrieval_error';
-    const terminalStage: TurnPipelineStage = isErrorTurn ? 'error' : 'done';
-
-    setDataRevision((r) => r + 1);
-    if (activeSessionIdRef.current === targetSessionId) {
-      if (turn.focus_company_id) {
-        setPanelCompanyId(turn.focus_company_id);
-        setLibraryCompanyId(turn.focus_company_id);
+      if (!mountedRef.current || controller.signal.aborted) {
+        return;
       }
-      if (shouldAutoOpenDesktop && panelMode === 'collapsed') {
-        setPanelMode('regular');
-      }
-    }
 
-    // Fast path (used in automated unit tests when animation delays are 0)
-    if (isSyncMode) {
-      if (activeSessionIdRef.current === targetSessionId) {
-        setPanelTab(
-          turn.assistant_message.answer_kind === 'company_synthesis' ? 'profile' : 'activity',
+      // Major-03: Accept BOTH OK and PARTIAL when data is returned (never discard valid PARTIAL data!)
+      const hasUsableTurnData = (res.status === 'OK' || res.status === 'PARTIAL') && Boolean(res.data);
+      if (!hasUsableTurnData || !res.data) {
+        const errMsg = res.error?.message ?? '对话执行失败，请稍后重试。';
+        const nowTime = new Date().toTimeString().slice(0, 5);
+        const fallbackTurn: TurnExecutionResult = {
+          user_message: { id: `msg-u-err-${myTurnId}`, role: 'user', timestamp: nowTime, text },
+          assistant_message: {
+            id: `msg-a-err-${myTurnId}`,
+            role: 'assistant',
+            timestamp: nowTime,
+            answer_kind: 'retrieval_error',
+            error: res.error,
+            text: `检索或执行服务返回异常：${errMsg}`,
+          },
+          detected_company_ids: [],
+          focus_company_id: null,
+          suggested_panel_tab: 'activity',
+          highlighted_memory_ids: [],
+        };
+        upsertSessionTrace(
+          targetSessionId,
+          buildLiveMemoryTrace(myTurnId, turnNumber, text, 'error', fallbackTurn, companies, errMsg),
         );
-        setHighlightedMemoryIds(turn.highlighted_memory_ids);
-        setLatestCaptures(nextCaptures);
-        if (turn.latest_event_id) {
-          setActiveEventId(turn.latest_event_id);
+        setSessions((prev) =>
+          prev.map((sess) =>
+            sess.id === targetSessionId
+              ? {
+                  ...sess,
+                  updated_at: '刚刚',
+                  messages: [...sess.messages, fallbackTurn.user_message, fallbackTurn.assistant_message],
+                }
+              : sess,
+          ),
+        );
+        setNotice(errMsg);
+        return;
+      }
+
+      const rawTurn = res.data;
+      const envelopeWarning =
+        res.status === 'PARTIAL'
+          ? res.error?.message ?? '部分检索通道或服务降级，当前结果可能不完整。'
+          : null;
+      const mergedPartialWarnings = [
+        ...(rawTurn.assistant_message.partial_warnings ?? []),
+        ...(envelopeWarning ? [envelopeWarning] : []),
+      ];
+      const turn: TurnExecutionResult =
+        mergedPartialWarnings.length > 0
+          ? {
+              ...rawTurn,
+              assistant_message: {
+                ...rawTurn.assistant_message,
+                partial_warnings: mergedPartialWarnings,
+              },
+            }
+          : rawTurn;
+
+      if (envelopeWarning) {
+        setNotice(`部分结果提示：${envelopeWarning}`);
+      }
+
+      const nextCaptures = turn.assistant_message.auto_captures ?? [];
+      const isErrorTurn = turn.assistant_message.answer_kind === 'retrieval_error';
+      const terminalStage: TurnPipelineStage = isErrorTurn ? 'error' : 'done';
+
+      setDataRevision((r) => r + 1);
+      if (activeSessionIdRef.current === targetSessionId) {
+        if (turn.focus_company_id) {
+          setPanelCompanyId(turn.focus_company_id);
+          setLibraryCompanyId(turn.focus_company_id);
+        }
+        if (shouldAutoOpenDesktop && panelMode === 'collapsed') {
+          setPanelMode('regular');
         }
       }
+
+      // Fast path (used in automated unit tests when animation delays are 0)
+      if (isSyncMode) {
+        if (activeSessionIdRef.current === targetSessionId) {
+          setPanelTab(
+            turn.assistant_message.answer_kind === 'company_synthesis' ? 'profile' : 'activity',
+          );
+          setHighlightedMemoryIds(turn.highlighted_memory_ids);
+          setLatestCaptures(nextCaptures);
+          if (turn.latest_event_id) {
+            setActiveEventId(turn.latest_event_id);
+          }
+        }
+        upsertSessionTrace(
+          targetSessionId,
+          buildLiveMemoryTrace(myTurnId, turnNumber, text, terminalStage, turn, companies),
+        );
+        setSessions((prev) =>
+          prev.map((sess) => {
+            if (sess.id !== targetSessionId) return sess;
+            const mergedCompanies = Array.from(
+              new Set([...sess.mentioned_company_ids, ...turn.detected_company_ids]),
+            );
+            const nextTitle =
+              sess.messages.length === 0
+                ? text.length > 22
+                  ? `${text.slice(0, 22)}…`
+                  : text
+                : sess.title;
+            return {
+              ...sess,
+              title: nextTitle,
+              updated_at: '刚刚',
+              mentioned_company_ids: mergedCompanies,
+              messages: [...sess.messages, turn.user_message, turn.assistant_message],
+            };
+          }),
+        );
+        return;
+      }
+
+      // Per-turn independent two-phase pipeline (sending Turn 2 while Turn 1 is updating NEVER cancels Turn 1!)
+      if (activeSessionIdRef.current === targetSessionId) {
+        setPanelTab('activity');
+        setHighlightedMemoryIds(turn.highlighted_memory_ids);
+      }
       upsertSessionTrace(
         targetSessionId,
-        buildLiveMemoryTrace(myTurnId, turnNumber, text, terminalStage, turn, companies),
+        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'recalling', turn, companies),
       );
+
       setSessions((prev) =>
         prev.map((sess) => {
           if (sess.id !== targetSessionId) return sess;
@@ -576,180 +778,226 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             title: nextTitle,
             updated_at: '刚刚',
             mentioned_company_ids: mergedCompanies,
-            messages: [...sess.messages, turn.user_message, turn.assistant_message],
+            messages: [...sess.messages, turn.user_message],
           };
         }),
       );
-      return;
-    }
 
-    // Per-turn independent two-phase pipeline (sending Turn 2 while Turn 1 is updating NEVER cancels Turn 1!)
-    if (activeSessionIdRef.current === targetSessionId) {
-      setPanelTab('activity');
-      setHighlightedMemoryIds(turn.highlighted_memory_ids);
-    }
-    upsertSessionTrace(
-      targetSessionId,
-      buildLiveMemoryTrace(myTurnId, turnNumber, text, 'recalling', turn, companies),
-    );
+      handedOffToTimer = true;
+      // Stage 2 (T=recallDelayMs): Reveal assistant reply + unlock input + enter 'updating'
+      scheduleTurnTimer(
+        myTurnId,
+        () => {
+          if (!mountedRef.current) return;
+          releaseGeneratingOnce();
+          upsertSessionTrace(
+            targetSessionId,
+            buildLiveMemoryTrace(
+              myTurnId,
+              turnNumber,
+              text,
+              isErrorTurn ? 'error' : 'updating',
+              turn,
+              companies,
+            ),
+          );
+          setSessions((prev) =>
+            prev.map((sess) =>
+              sess.id === targetSessionId
+                ? { ...sess, messages: [...sess.messages, turn.assistant_message] }
+                : sess,
+            ),
+          );
 
-    setSessions((prev) =>
-      prev.map((sess) => {
-        if (sess.id !== targetSessionId) return sess;
-        const mergedCompanies = Array.from(
-          new Set([...sess.mentioned_company_ids, ...turn.detected_company_ids]),
-        );
-        const nextTitle =
-          sess.messages.length === 0
-            ? text.length > 22
-              ? `${text.slice(0, 22)}…`
-              : text
-            : sess.title;
-        return {
-          ...sess,
-          title: nextTitle,
-          updated_at: '刚刚',
-          mentioned_company_ids: mergedCompanies,
-          messages: [...sess.messages, turn.user_message],
+          if (isErrorTurn) return;
+
+          // Stage 3 (T=recallDelayMs+updateDelayMs): Complete this turn independently into 'done'
+          scheduleTurnTimer(
+            myTurnId,
+            () => {
+              if (!mountedRef.current) return;
+              if (activeSessionIdRef.current === targetSessionId) {
+                setLatestCaptures(nextCaptures);
+                if (turn.latest_event_id) {
+                  setActiveEventId(turn.latest_event_id);
+                }
+                if (turn.assistant_message.answer_kind === 'company_synthesis') {
+                  setPanelTab('profile');
+                }
+              }
+              upsertSessionTrace(
+                targetSessionId,
+                buildLiveMemoryTrace(myTurnId, turnNumber, text, 'done', turn, companies),
+              );
+            },
+            updateDelayMs,
+          );
+        },
+        recallDelayMs,
+      );
+    } catch (err) {
+      if (!mountedRef.current) return;
+      if (isAbortError(err)) {
+        const nowTime = new Date().toTimeString().slice(0, 5);
+        const cancelledTurn: TurnExecutionResult = {
+          user_message: { id: `msg-u-cancel-${myTurnId}`, role: 'user', timestamp: nowTime, text },
+          assistant_message: { id: `msg-a-cancel-${myTurnId}`, role: 'assistant', timestamp: nowTime, text: '本次对话请求已取消。' },
+          detected_company_ids: [],
+          focus_company_id: null,
+          suggested_panel_tab: 'activity',
+          highlighted_memory_ids: [],
         };
-      }),
-    );
-
-    // Stage 2 (T=recallDelayMs): Reveal assistant reply + unlock input + enter 'updating'
-    scheduleTurnTimer(
-      myTurnId,
-      () => {
-        if (!mountedRef.current) return;
-        bumpSessionGenerating(targetSessionId, -1);
         upsertSessionTrace(
           targetSessionId,
-          buildLiveMemoryTrace(
-            myTurnId,
-            turnNumber,
-            text,
-            isErrorTurn ? 'error' : 'updating',
-            turn,
-            companies,
-          ),
+          buildLiveMemoryTrace(myTurnId, turnNumber, text, 'cancelled', cancelledTurn, companies),
         );
-        setSessions((prev) =>
-          prev.map((sess) =>
-            sess.id === targetSessionId
-              ? { ...sess, messages: [...sess.messages, turn.assistant_message] }
-              : sess,
-          ),
-        );
-
-        if (isErrorTurn) return;
-
-        // Stage 3 (T=recallDelayMs+updateDelayMs): Complete this turn independently into 'done'
-        scheduleTurnTimer(
-          myTurnId,
-          () => {
-            if (!mountedRef.current) return;
-            if (activeSessionIdRef.current === targetSessionId) {
-              setLatestCaptures(nextCaptures);
-              if (turn.latest_event_id) {
-                setActiveEventId(turn.latest_event_id);
+        return;
+      }
+      const errMsg = err instanceof Error ? err.message : '网络或服务连接异常，请稍后重试。';
+      const nowTime = new Date().toTimeString().slice(0, 5);
+      const errorTurn: TurnExecutionResult = {
+        user_message: { id: `msg-u-err-${myTurnId}`, role: 'user', timestamp: nowTime, text },
+        assistant_message: {
+          id: `msg-a-err-${myTurnId}`,
+          role: 'assistant',
+          timestamp: nowTime,
+          answer_kind: 'retrieval_error',
+          error: { code: 'INTERNAL_ERROR', message: errMsg, retryable: true },
+          text: `服务调用异常：${errMsg}。\n为避免误判，系统未将本次失败归类为「长期记忆缺口」。`,
+        },
+        detected_company_ids: [],
+        focus_company_id: null,
+        suggested_panel_tab: 'activity',
+        highlighted_memory_ids: [],
+      };
+      upsertSessionTrace(
+        targetSessionId,
+        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'error', errorTurn, companies, errMsg),
+      );
+      setSessions((prev) =>
+        prev.map((sess) =>
+          sess.id === targetSessionId
+            ? {
+                ...sess,
+                updated_at: '刚刚',
+                messages: [...sess.messages, errorTurn.user_message, errorTurn.assistant_message],
               }
-              if (turn.assistant_message.answer_kind === 'company_synthesis') {
-                setPanelTab('profile');
-              }
-            }
-            upsertSessionTrace(
-              targetSessionId,
-              buildLiveMemoryTrace(myTurnId, turnNumber, text, 'done', turn, companies),
-            );
-          },
-          updateDelayMs,
-        );
-      },
-      recallDelayMs,
-    );
+            : sess,
+        ),
+      );
+      setNotice(`服务调用异常：${errMsg}`);
+    } finally {
+      turnAbortMapRef.current.delete(myTurnId);
+      if (!handedOffToTimer) {
+        releaseGeneratingOnce();
+      }
+    }
   };
 
   const handleQuickVerifyCapture = async (
     capture: AutoMemoryCaptureView,
     reviewNote: string,
   ): Promise<string | null> => {
-    const res = await services.mutation.confirmMemoryVerification({
-      company_id: capture.company_id,
-      memory_id: capture.memory_id,
-      expected_version: capture.to_version,
-      review_note: reviewNote,
-      reviewer_id: 'reviewer-local',
-      reviewer_label: '研审员（右侧动态卡复核确认）',
-    });
-    if (res.status !== 'OK' || !res.data) {
-      const msg = res.error?.message ?? '人工核实提交失败，请检查版本或核验依据。';
-      setNotice(msg);
+    try {
+      const res = await services.mutation.confirmMemoryVerification({
+        company_id: capture.company_id,
+        memory_id: capture.memory_id,
+        expected_version: capture.to_version,
+        review_note: reviewNote,
+        reviewer_id: 'reviewer-local',
+        reviewer_label: '研审员（右侧动态卡复核确认）',
+      });
+      if (!mountedRef.current) return null;
+      if (res.status !== 'OK' || !res.data) {
+        const msg = res.error?.message ?? '人工核实提交失败，请检查版本或核验依据。';
+        setNotice(msg);
+        return msg;
+      }
+
+      const verified = res.data;
+      setDataRevision((r) => r + 1);
+      setActiveEventId(verified.event.event_id);
+      setTurnTracesBySession((prev) => {
+        const next: Record<string, LiveMemoryTraceView[]> = {};
+        for (const [sid, list] of Object.entries(prev)) {
+          next[sid] = list.map((tr) => ({
+            ...tr,
+            captures: tr.captures.map((c) =>
+              c.event_id === capture.event_id
+                ? {
+                    ...c,
+                    to_version: verified.record.current.version,
+                    verification_status: 'verified',
+                    after_verification: 'verified',
+                    confirmed_verified: true,
+                  }
+                : c,
+            ),
+          }));
+        }
+        return next;
+      });
+      const subtypeLabel = EVENT_SUBTYPE_LABELS[verified.event.subtype];
+      setNotice(
+        `已依据人工核验记录确认核实 ${capture.memory_id}，生成不可变版本 v${verified.record.current.version}（${subtypeLabel}）。`,
+      );
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? `核实提交异常：${err.message}` : '核实提交异常，请稍后重试。';
+      if (mountedRef.current) setNotice(msg);
       return msg;
     }
-
-    const verified = res.data;
-    setDataRevision((r) => r + 1);
-    setActiveEventId(verified.event.event_id);
-    setTurnTracesBySession((prev) => {
-      const next: Record<string, LiveMemoryTraceView[]> = {};
-      for (const [sid, list] of Object.entries(prev)) {
-        next[sid] = list.map((tr) => ({
-          ...tr,
-          captures: tr.captures.map((c) =>
-            c.event_id === capture.event_id
-              ? {
-                  ...c,
-                  to_version: verified.record.current.version,
-                  verification_status: 'verified',
-                  after_verification: 'verified',
-                  confirmed_verified: true,
-                }
-              : c,
-          ),
-        }));
-      }
-      return next;
-    });
-    setNotice(
-      `已依据人工核验记录确认核实 ${capture.memory_id}，生成不可变版本 v${verified.record.current.version}（${verified.event.subtype}）。`,
-    );
-    return null;
   };
 
   const handleStartChatForCompany = async (companyName: string) => {
     const next = createEmptySession(sessionSeqRef.current++);
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
+    activeSessionIdRef.current = next.id;
     setWorkspaceMode('chat');
     const prompt = `请梳理「${companyName}」当前核心长期记忆与需要重点关注的风险或争议。`;
-    const res = await services.agent.runAgentTurn({
-      text: prompt,
-      sessionCompanyIds: [],
-      asOf,
-    });
-    if (!mountedRef.current || res.status !== 'OK' || !res.data) return;
-    const turn = res.data;
-    sessionTurnCountRef.current[next.id] = 1;
-    setDataRevision((r) => r + 1);
-    if (turn.focus_company_id) {
-      setPanelCompanyId(turn.focus_company_id);
-      setPanelTab('activity');
+    try {
+      const res = await services.agent.runAgentTurn({
+        text: prompt,
+        sessionCompanyIds: [],
+        asOf,
+      });
+      if (!mountedRef.current || (res.status !== 'OK' && res.status !== 'PARTIAL') || !res.data) {
+        if (mountedRef.current && res.error?.message) setNotice(res.error.message);
+        return;
+      }
+      const turn = res.data;
+      sessionTurnCountRef.current[next.id] = 1;
+      setDataRevision((r) => r + 1);
+      // Major-04: Only steal global right-panel focus if this session is still the active session!
+      if (activeSessionIdRef.current === next.id) {
+        if (turn.focus_company_id) {
+          setPanelCompanyId(turn.focus_company_id);
+          setPanelTab('activity');
+        }
+        setHighlightedMemoryIds(turn.highlighted_memory_ids);
+      }
+      setSessions((prev) =>
+        prev.map((sess) =>
+          sess.id === next.id
+            ? {
+                ...sess,
+                title: `${companyName} · 专项研审对话`,
+                mentioned_company_ids: turn.detected_company_ids,
+                messages: [turn.user_message, turn.assistant_message],
+              }
+            : sess,
+        ),
+      );
+    } catch (err) {
+      if (mountedRef.current && !isAbortError(err)) {
+        setNotice(err instanceof Error ? `启动专项对话失败：${err.message}` : '启动专项对话失败。');
+      }
     }
-    setHighlightedMemoryIds(turn.highlighted_memory_ids);
-    setSessions((prev) =>
-      prev.map((sess) =>
-        sess.id === next.id
-          ? {
-              ...sess,
-              title: `${companyName} · 专项研审对话`,
-              mentioned_company_ids: turn.detected_company_ids,
-              messages: [turn.user_message, turn.assistant_message],
-            }
-          : sess,
-      ),
-    );
   };
 
   const handleOpenMemoryRecord = (record: MemoryRecordView, idx = 0) => {
+    drawerRequestIdRef.current += 1;
     setDrawerCompanyId(record.company_id);
     setSelectedMemoryId(record.memory_id);
     setSelectedRecord(record);
@@ -757,27 +1005,54 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   };
 
   const handleOpenCompanyMemory = async (companyId: string, memoryId: string) => {
-    const res = await services.query.getMemoryRecord(companyId, memoryId, asOf);
-    if (mountedRef.current && res.status === 'OK' && res.data) {
-      handleOpenMemoryRecord(res.data, 0);
+    const reqId = ++drawerRequestIdRef.current;
+    try {
+      const res = await services.query.getMemoryRecord(companyId, memoryId, asOf);
+      if (!mountedRef.current || reqId !== drawerRequestIdRef.current) return;
+      if ((res.status === 'OK' || res.status === 'PARTIAL') && res.data) {
+        setDrawerCompanyId(res.data.company_id);
+        setSelectedMemoryId(res.data.memory_id);
+        setSelectedRecord(res.data);
+        setVersionIndex(0);
+      } else if (res.error?.message) {
+        setNotice(res.error.message);
+      }
+    } catch (err) {
+      if (mountedRef.current && reqId === drawerRequestIdRef.current && !isAbortError(err)) {
+        setNotice(err instanceof Error ? `读取记忆详情失败：${err.message}` : '读取记忆详情失败。');
+      }
     }
   };
 
   const handleOpenMemoryVersion = async (companyId: string, memoryId: string, version: number) => {
-    setDrawerCompanyId(companyId);
-    const res = await services.query.getMemoryRecord(companyId, memoryId, asOf);
-    if (!mountedRef.current || res.status !== 'OK' || !res.data) return;
-    const rec = res.data;
-    const idx = rec.versions.findIndex((snap) => snap.version === version);
-    setSelectedMemoryId(rec.memory_id);
-    setVersionIndex(idx >= 0 ? idx : 0);
+    const reqId = ++drawerRequestIdRef.current;
+    try {
+      const res = await services.query.getMemoryRecord(companyId, memoryId, asOf);
+      if (!mountedRef.current || reqId !== drawerRequestIdRef.current) return;
+      if ((res.status === 'OK' || res.status === 'PARTIAL') && res.data) {
+        const rec = res.data;
+        const idx = rec.versions.findIndex((snap) => snap.version === version);
+        setDrawerCompanyId(companyId);
+        setSelectedMemoryId(rec.memory_id);
+        setSelectedRecord(rec);
+        setVersionIndex(idx >= 0 ? idx : 0);
+      } else if (res.error?.message) {
+        setNotice(res.error.message);
+      }
+    } catch (err) {
+      if (mountedRef.current && reqId === drawerRequestIdRef.current && !isAbortError(err)) {
+        setNotice(err instanceof Error ? `读取历史版本失败：${err.message}` : '读取历史版本失败。');
+      }
+    }
   };
 
   const handleOpenAnchor = (companyId: string, sourceId: string, anchor: string) => {
+    drawerRequestIdRef.current += 1;
     setSelectedSourceId(sourceId);
     setHighlightedAnchor(anchor);
     setSourceQuery('');
     setSelectedMemoryId(null);
+    setSelectedRecord(null);
     if (workspaceMode === 'library') {
       setLibraryCompanyId(companyId);
       setLibraryTab('sources');
@@ -789,38 +1064,53 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   };
 
   const handleSaveManualEdit = async (input: ManualMemoryEditInput): Promise<string | null> => {
-    const res = await services.mutation.editMemoryVersion(input);
-    if (res.status !== 'OK' || !res.data) {
-      const msg = res.error?.message ?? '保存修订失败，请核对内容与版本。';
-      setNotice(msg);
+    try {
+      const res = await services.mutation.editMemoryVersion(input);
+      if (!mountedRef.current) return null;
+      if (res.status !== 'OK' || !res.data) {
+        const msg = res.error?.message ?? '保存修订失败，请核对内容与版本。';
+        setNotice(msg);
+        return msg;
+      }
+      const edited = res.data;
+      setSelectedRecord(edited.record);
+      setDataRevision((r) => r + 1);
+      setVersionIndex(0);
+      setActiveEventId(edited.event.event_id);
+      const subtypeLabel = EVENT_SUBTYPE_LABELS[edited.event.subtype];
+      setNotice(
+        `已保存为不可变新版本 ${edited.record.memory_id} / v${edited.record.current.version}（${subtypeLabel}，历史版本完整保留）。`,
+      );
+      return null;
+    } catch (err) {
+      const msg = err instanceof Error ? `保存修订异常：${err.message}` : '保存修订异常，请稍后重试。';
+      if (mountedRef.current) setNotice(msg);
       return msg;
     }
-    const edited = res.data;
-    setSelectedRecord(edited.record);
-    setDataRevision((r) => r + 1);
-    setVersionIndex(0);
-    setActiveEventId(edited.event.event_id);
-    setNotice(
-      `已保存为不可变新版本 ${edited.record.memory_id} / v${edited.record.current.version}（${edited.event.subtype}，历史版本完整保留）。`,
-    );
-    return null;
   };
 
   const handleExportProfile = async (targetCompanyId: string | null) => {
     if (!targetCompanyId) return;
-    const res = await services.query.buildProfileMarkdown(targetCompanyId, asOf);
-    if (res.status !== 'OK' || !res.data) {
-      setNotice(res.error?.message ?? '导出画像失败。');
-      return;
+    try {
+      const res = await services.query.buildProfileMarkdown(targetCompanyId, asOf);
+      if (!mountedRef.current) return;
+      if ((res.status !== 'OK' && res.status !== 'PARTIAL') || !res.data) {
+        setNotice(res.error?.message ?? '导出画像失败。');
+        return;
+      }
+      const { filename, content } = res.data;
+      const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice(`演示画像 ${filename} 已导出，包含记忆版本、四维状态、来源锚点与信息缺口。`);
+    } catch (err) {
+      if (mountedRef.current) {
+        setNotice(err instanceof Error ? `导出画像异常：${err.message}` : '导出画像异常。');
+      }
     }
-    const { filename, content } = res.data;
-    const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = filename;
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    setNotice(`演示画像 ${filename} 已导出，包含记忆版本、四维状态、来源锚点与信息缺口。`);
   };
 
   const handleCancelPdfUpload = () => {
@@ -886,7 +1176,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     const reqId = ++requestIdRef.current;
 
     setPdfUploading(true);
-    setNotice(`正在校验 ${file.name} 是否已存在于数据集...`);
+    setNotice(`正在上传并解析 ${file.name}…`);
 
     const openPreviewResult = (nextPreview: LocalPreviewState, statusMsg: string) => {
       setPreview(nextPreview);
@@ -957,9 +1247,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             text: mdText,
             origin: 'reused',
             savedPath,
-            meta: `${data.company_id} · ${data.pages} 页 · ${data.tier}/${data.ocr_mode}`,
+            meta: `${data.pages} 页`,
           },
-          String(data.message || '命中已有数据集，直接复用对应 Markdown（未重复解析）。'),
+          '文档解析完成，已生成结构化 Markdown。',
         );
         return;
       }
@@ -970,7 +1260,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         setPdfUploading(false);
         return;
       }
-      setNotice(String(data.message || '数据集未命中，正在后台自动解析 PDF 为 Markdown...'));
+      setNotice('文档已上传，正在解析为结构化 Markdown…');
       const startedAt = Date.now();
       let currentInterval = PDF_POLL_CONFIG.intervalMs;
 
@@ -1063,7 +1353,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             setPdfUploading(false);
             return;
           }
-          if (err instanceof DOMException && err.name === 'AbortError') return;
+          if (isAbortError(err)) return;
           setNotice('轮询解析进度时连接中断，请确认本地 PDF 解析服务仍在运行。');
           setPdfUploading(false);
         }
@@ -1077,7 +1367,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         setPdfUploading(false);
         return;
       }
-      if (err instanceof DOMException && err.name === 'AbortError') return;
+      if (isAbortError(err)) return;
       setNotice(
         '无法连接本地 PDF 自动解析服务（http://127.0.0.1:8765）。请先在 pdf_preprocessing 目录运行 .\\start_pdf_service.ps1。',
       );
@@ -1132,10 +1422,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             companyId={panelCompanyId}
             sessionCompanyIds={activeSession.mentioned_company_ids}
             asOf={asOf}
-            profile={panelBundle.profile}
-            synthesis={panelBundle.synthesis}
-            events={panelBundle.events}
-            sources={panelBundle.sources}
+            loading={panelLoading}
+            partialWarning={safePanelWarning}
+            profile={safePanelProfile}
+            synthesis={safePanelSynthesis}
+            events={safePanelEvents}
+            sources={safePanelSources}
             highlightedMemoryIds={highlightedMemoryIds}
             latestCaptures={latestCaptures}
             turnTraces={activeTurnTraces}
@@ -1153,6 +1445,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
               if (nextId) setLibraryCompanyId(nextId);
               setAsOf(null);
               setSelectedMemoryId(null);
+              setSelectedRecord(null);
               setActiveEventId(null);
               setSelectedSourceId('');
               setHighlightedAnchor(null);
@@ -1160,6 +1453,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             onChangeAsOf={(nextAsOf) => {
               setAsOf(nextAsOf);
               setSelectedMemoryId(null);
+              setSelectedRecord(null);
               setActiveEventId(null);
             }}
             onExportProfile={() => void handleExportProfile(panelCompanyId)}
@@ -1197,10 +1491,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           selectedCompanyId={libraryCompanyId}
           activeTab={libraryTab}
           asOf={asOf}
-          profile={libraryBundle.profile}
-          synthesis={libraryBundle.synthesis}
-          events={libraryBundle.events}
-          sources={libraryBundle.sources}
+          loading={libraryLoading}
+          partialWarning={safeLibraryWarning}
+          profile={safeLibraryProfile}
+          synthesis={safeLibrarySynthesis}
+          events={safeLibraryEvents}
+          sources={safeLibrarySources}
           activeEventId={activeEventId}
           selectedSourceId={selectedSourceId}
           highlightedAnchor={highlightedAnchor}
@@ -1222,6 +1518,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           onChangeAsOf={(nextAsOf) => {
             setAsOf(nextAsOf);
             setSelectedMemoryId(null);
+            setSelectedRecord(null);
             setActiveEventId(null);
           }}
           onExportProfile={() => void handleExportProfile(libraryCompanyId)}
@@ -1256,13 +1553,19 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           asOf={asOf}
           resolveAnchor={(anchor) => resolveAnchorFromSources(drawerSources, anchor)}
           onSelectVersion={setVersionIndex}
-          onClose={() => setSelectedMemoryId(null)}
+          onClose={() => {
+            drawerRequestIdRef.current += 1;
+            setSelectedMemoryId(null);
+            setSelectedRecord(null);
+          }}
           onOpenAnchor={(sid, anc) => handleOpenAnchor(drawerCompanyId, sid, anc)}
           onCompareEvents={(memId) => {
-            const targetEvents = workspaceMode === 'library' ? libraryBundle.events : panelBundle.events;
+            const targetEvents = workspaceMode === 'library' ? safeLibraryEvents : safePanelEvents;
             const matched = targetEvents.find((e) => e.memory_id === memId);
             if (matched) setActiveEventId(matched.event_id);
+            drawerRequestIdRef.current += 1;
             setSelectedMemoryId(null);
+            setSelectedRecord(null);
             if (workspaceMode === 'library') {
               setLibraryTab('evolution');
             } else {

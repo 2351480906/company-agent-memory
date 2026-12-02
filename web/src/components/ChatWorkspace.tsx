@@ -174,7 +174,7 @@ export function ChatWorkspace({
             onClick={() => chatFileRef.current?.click()}
           >
             <AttachIcon size={14} />
-            <span>{pdfUploading ? '解析中…' : '上传 PDF / 文本'}</span>
+            <span>{pdfUploading ? '解析中…' : '上传文档'}</span>
           </button>
           {pdfUploading && (
             <button type="button" className="link-button" onClick={onCancelPdfUpload}>
@@ -291,7 +291,9 @@ export function ChatWorkspace({
                     </div>
                     <div className="msg-content">
                       {msg.role === 'assistant' && msg.answer_kind === 'company_synthesis' && (
-                        <span className="trace-badge is-synthesis">综合观察 · 派生分析（非正式记忆）</span>
+                        <span className="trace-badge is-synthesis" title="基于引用记忆按需生成，不直接写入正式记忆库">
+                          综合观察
+                        </span>
                       )}
                       {msg.role === 'assistant' && msg.answer_kind === 'memory_gap' && (
                         <span className="trace-badge is-fallback">长期记忆缺口</span>
@@ -299,6 +301,14 @@ export function ChatWorkspace({
                       {msg.role === 'assistant' && msg.answer_kind === 'retrieval_error' && (
                         <span className="trace-badge is-error">检索服务异常（未归类为记忆缺口）</span>
                       )}
+                      {msg.role === 'assistant' &&
+                        msg.answer_kind !== 'retrieval_error' &&
+                        msg.partial_warnings &&
+                        msg.partial_warnings.length > 0 && (
+                          <span className="trace-badge is-fallback" role="status">
+                            部分结果 · 含异常提示
+                          </span>
+                        )}
 
                       <div className="msg-bubble">
                         {msg.role === 'assistant' ? renderFormattedAssistantText(msg.text) : msg.text}
