@@ -11,7 +11,6 @@ import type {
   SourceDocumentView,
 } from '../services/memory-client.js';
 import { resolveAnchorFromSources } from '../services/workbench-services.js';
-import { formatUtcDateLabel } from '../services/validation.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,
@@ -43,6 +42,16 @@ import {
   UploadIcon,
 } from './Icons.js';
 import { InlineSynthesisBlock } from './InlineSynthesisBlock.js';
+import {
+  filterSourcesByQueryAndKind,
+  formatSourceListDate,
+  InvalidSourceKindNotice,
+  SourceDetailCard,
+  SourceEmptyState,
+  SourceKindFilterBar,
+  SourceKindTag,
+  type SourceKindFilter,
+} from './SourceProvenanceView.js';
 import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadges.js';
 
 export type LibraryTab = 'profile' | 'evolution' | 'sources';
@@ -64,6 +73,7 @@ export function MemoryLibraryWorkspace({
   selectedSourceId,
   highlightedAnchor,
   sourceQuery,
+  sourceKindFilter,
   uploadCompanyId,
   pdfUploading,
   preview,
@@ -82,6 +92,7 @@ export function MemoryLibraryWorkspace({
   onSelectEvent,
   onSelectSource,
   onSourceQueryChange,
+  onSourceKindFilterChange,
   onUploadCompanyChange,
   onFileUpload,
   onCancelPdfUpload,
@@ -104,6 +115,7 @@ export function MemoryLibraryWorkspace({
   selectedSourceId: string;
   highlightedAnchor: string | null;
   sourceQuery: string;
+  sourceKindFilter: SourceKindFilter;
   uploadCompanyId: string;
   pdfUploading: boolean;
   preview: LocalPreviewState | null;
@@ -122,6 +134,7 @@ export function MemoryLibraryWorkspace({
   onSelectEvent: (eventId: string) => void;
   onSelectSource: (sourceId: string) => void;
   onSourceQueryChange: (val: string) => void;
+  onSourceKindFilterChange: (kind: SourceKindFilter) => void;
   onUploadCompanyChange: (val: string) => void;
   onFileUpload: (file: File) => Promise<void>;
   onCancelPdfUpload: () => void;
@@ -431,13 +444,13 @@ export function MemoryLibraryWorkspace({
   const currentEvent =
     visibleEvents.find((evt) => evt.event_id === activeEventId) ?? visibleEvents[0] ?? null;
 
-  const visibleSources = sources.filter((doc) => {
-    if (!sourceQuery.trim()) return true;
-    const hay = `${doc.id} ${doc.title} ${doc.kind_label}`.toLowerCase();
-    return hay.includes(sourceQuery.trim().toLowerCase());
-  });
+  const {
+    visibleSources,
+    counts: sourceCounts,
+    invalidSourceCount,
+  } = filterSourcesByQueryAndKind(sources, sourceQuery, sourceKindFilter);
   const activeSource =
-    visibleSources.find((s) => s.id === selectedSourceId) ?? visibleSources[0] ?? sources[0] ?? null;
+    visibleSources.find((s) => s.id === selectedSourceId) ?? visibleSources[0] ?? null;
 
   return (
     <main className="library-main" aria-label="企业记忆库工作台">
@@ -890,65 +903,61 @@ export function MemoryLibraryWorkspace({
                 </section>
               )}
 
-              <div className="library-split-pane">
-                <aside className="memory-row-list">
-                  {visibleSources.map((doc) => (
-                    <button
-                      type="button"
-                      key={doc.id}
-                      className={`history-button ${activeSource?.id === doc.id ? 'is-selected' : ''}`}
-                      title={doc.synthetic_note || undefined}
-                      onClick={() => onSelectSource(doc.id)}
-                    >
-                      <div className="drawer-section-head">
+              <SourceKindFilterBar
+                counts={sourceCounts}
+                activeKind={sourceKindFilter}
+                onChange={onSourceKindFilterChange}
+              />
+
+              <InvalidSourceKindNotice count={invalidSourceCount} />
+
+              {visibleSources.length === 0 ? (
+                <SourceEmptyState
+                  sourceKindFilter={sourceKindFilter}
+                  hasQuery={Boolean(sourceQuery.trim())}
+                  onResetFilter={() => {
+                    onSourceKindFilterChange('all');
+                    if (sourceQuery.trim()) onSourceQueryChange('');
+                  }}
+                />
+              ) : (
+                <div className="library-split-pane">
+                  <aside className="memory-row-list" aria-label="出处列表">
+                    {visibleSources.map((doc) => (
+                      <button
+                        type="button"
+                        key={doc.id}
+                        className={`history-button ${activeSource?.id === doc.id ? 'is-selected' : ''}`}
+                        title={doc.synthetic_note || undefined}
+                        onClick={() => onSelectSource(doc.id)}
+                      >
+                        <div className="drawer-section-head">
+                          <div className="badge-row">
+                            <SourceKindTag kind={doc.source_kind} compact />
+                            <small>{doc.kind_label}</small>
+                          </div>
+                          <small className="muted-copy" title={doc.available_at}>
+                            {formatSourceListDate(doc, asOf)}
+                          </small>
+                        </div>
                         <b>
                           {doc.synthetic_note ? '【虚构材料】' : ''}
                           {doc.title}
                         </b>
-                        <small>{doc.kind_label}</small>
-                      </div>
-                      <small className="muted-copy" title={doc.published_at ?? undefined}>
-                        {formatUtcDateLabel(doc.published_at)} · {doc.segments.length} 段
-                      </small>
-                    </button>
-                  ))}
-                </aside>
-
-                {activeSource && (
-                  <section className="panel-card detail-stack">
-                    <div>
-                      <h2 className="source-doc-title">
-                        {activeSource.synthetic_note ? '【虚构材料】' : ''}
-                        {activeSource.title}
-                      </h2>
-                      {activeSource.synthetic_note && (
-                        <small className="muted-copy">{activeSource.synthetic_note}</small>
-                      )}
-                    </div>
-                    {activeSource.segments.map((seg) => (
-                      <article
-                        key={seg.anchor}
-                        className={`evidence-section ${highlightedAnchor === seg.anchor ? 'highlighted' : ''} ${
-                          seg.role === 'assistant' ? 'is-assistant' : ''
-                        }`}
-                      >
-                        <div className="badge-row">
-                          <span className="citation-code">{seg.anchor}</span>
-                          <b className="segment-title">{seg.title}</b>
-                          {seg.speaker_label && (
-                            <span
-                              className={`status-badge ${seg.role === 'assistant' ? 'tone-unverified' : 'tone-verified'}`}
-                            >
-                              {seg.speaker_label}
-                            </span>
-                          )}
-                        </div>
-                        <blockquote>{seg.text}</blockquote>
-                      </article>
+                        <small className="muted-copy">共 {doc.segments.length} 条片段</small>
+                      </button>
                     ))}
-                  </section>
-                )}
-              </div>
+                  </aside>
+
+                  {activeSource && (
+                    <SourceDetailCard
+                      source={activeSource}
+                      highlightedAnchor={highlightedAnchor}
+                      asOf={asOf}
+                    />
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
