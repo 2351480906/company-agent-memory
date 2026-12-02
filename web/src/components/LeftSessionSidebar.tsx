@@ -16,6 +16,7 @@ export function LeftSessionSidebar({
   sessions,
   activeSessionId,
   companies,
+  librarySupported = true,
   mobileOpen,
   onCloseMobile,
   onNewChat,
@@ -26,6 +27,7 @@ export function LeftSessionSidebar({
   sessions: ChatSessionView[];
   activeSessionId: string;
   companies: CompanyOverview[];
+  librarySupported?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onNewChat: () => void;
@@ -150,6 +152,8 @@ export function LeftSessionSidebar({
             type="button"
             className={`library-nav-btn ${workspaceMode === 'library' ? 'is-active' : ''}`}
             aria-current={workspaceMode === 'library' ? 'page' : undefined}
+            disabled={!librarySupported}
+            title={librarySupported ? undefined : '本机后端尚未提供完整记忆库视图'}
             onClick={onOpenLibrary}
           >
             <SynthesisIcon size={14} />

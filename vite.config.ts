@@ -47,6 +47,10 @@ export default defineConfig({
         target: resolveSafePdfApiTarget(process.env.VITE_PDF_API_TARGET),
         changeOrigin: true,
       },
+      '/api': {
+        target: 'http://127.0.0.1:4318',
+        changeOrigin: true,
+      },
     },
   },
   build: { outDir: '../dist', emptyOutDir: true },

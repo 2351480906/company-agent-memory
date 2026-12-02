@@ -1672,6 +1672,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         sessions={sessions}
         activeSessionId={activeSession.id}
         companies={companies}
+        librarySupported={services.librarySupported ?? true}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
         onNewChat={handleNewChat}

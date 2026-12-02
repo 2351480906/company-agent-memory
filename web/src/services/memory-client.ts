@@ -397,6 +397,7 @@ export interface AgentConversationService {
 /** Top-level injectable service bundle consumed by App. */
 export interface WorkbenchServices {
   readonly mode: 'demo' | 'production';
+  readonly librarySupported?: boolean;
   readonly query: MemoryQueryService;
   readonly mutation: MemoryMutationService;
   readonly agent: AgentConversationService;
