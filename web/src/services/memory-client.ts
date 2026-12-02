@@ -287,6 +287,7 @@ export interface ResearchCitationView {
   source_kind: 'long_term_memory' | 'source_evidence';
   memory_id?: string | undefined;
   version?: number | undefined;
+  source_ref?: SourceRefView | undefined;
   anchor: string;
   source_id: string;
   source_title: string;
@@ -300,7 +301,7 @@ export interface ResearchQueryView {
   query_text: string;
   as_of: string | null;
   status: WorkbenchResultStatus;
-  retrieval_status: WorkbenchResultStatus;
+  retrieval_status: WorkbenchResultStatus | null;
   error?: WorkbenchError | undefined;
   answer_kind?: 'long_term_memory' | 'source_evidence';
   answer?: string;
@@ -397,6 +398,9 @@ export interface AgentConversationService {
 /** Top-level injectable service bundle consumed by App. */
 export interface WorkbenchServices {
   readonly mode: 'demo' | 'production';
+  readonly librarySupported?: boolean;
+  readonly attachmentsSupported?: boolean;
+  readonly readOnlyResearch?: boolean;
   readonly query: MemoryQueryService;
   readonly mutation: MemoryMutationService;
   readonly agent: AgentConversationService;

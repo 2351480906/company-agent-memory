@@ -49,6 +49,31 @@ node .\node_modules\vite\bin\vite.js --host 127.0.0.1 --port 5173 --strictPort
 
 Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访问。此时应在本机 PowerShell 启动，或由 Codex 在经批准的主机环境中启动服务。端口占用时先检查对应进程，不关闭未知进程。
 
+### 本机 Agent 联调
+
+仅在本机联调模式下，Vite 将 `/api` 代理到 loopback Agent HTTP 服务。准备一个仓库外的可信 JSON 配置，并设置 `COMPANY_AGENT_HOST_CONFIG` 为其绝对路径：
+
+```json
+{
+  "root": "C:/CompanyAgentMemoryData",
+  "auth": {
+    "principal_id": "local-operator",
+    "actor_type": "human",
+    "authorized_company_ids": ["cmp_example"],
+    "capabilities": ["read"]
+  },
+  "managed_companies": [
+    { "company_id": "cmp_example", "company_name": "本机测试企业", "aliases": [] }
+  ]
+}
+```
+
+配置中的公司必须同时出现在可信 `AuthContext` 授权列表中。`allow_model_outbound` 默认 `false`；需要聊天模型或云端 Embedding 时，可信操作员必须在配置中显式开启，并按现有 Provider 要求配置凭据。关闭时请求不会建立聊天/Embedding Provider。
+
+在 PowerShell 运行 `pnpm workbench:dev`，服务只绑定 `127.0.0.1`，Vite 固定使用 `127.0.0.1:5173`，Agent API 使用 `127.0.0.1:4318`。本机页面会话令牌在进程内生成、只存于浏览器内存，重启后失效。不要把真实企业资料放入未获许可的云端模型请求。
+
+当前本机联调入口仅支持授权企业目录与只读研究问答。对话是页面内临时状态，不写入研究记录或正式 Memory；不会自动沉淀记忆。完整企业记忆库、来源档案、人工修订/核验和附件处理尚未接入。本机模式会隐藏并拒绝附件上传，且不配置 `/api/pdf` 代理；演示模式仍保留演示上传入口。PDF 预览能力不属于当前本机后端联调范围。
+
 ## 目录
 
 参阅 [`AGENTS.md`](./AGENTS.md) 中的模块归属和工程规则，以及 [`docs/architecture/public-contracts.md`](./docs/architecture/public-contracts.md) 中的公共契约。

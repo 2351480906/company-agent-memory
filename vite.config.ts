@@ -35,6 +35,14 @@ function resolveSafePdfApiTarget(rawTarget: string | undefined): string {
   return parsed.origin;
 }
 
+function resolveWorkbenchApiTarget(rawPort: string | undefined): string {
+  const port = rawPort === undefined || rawPort.trim() === '' ? 4318 : Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('WORKBENCH_API_PORT must be an integer between 1 and 65535');
+  return `http://127.0.0.1:${port}`;
+}
+
+const localWorkbenchMode = process.env.VITE_WORKBENCH_MODE === 'local';
+
 export default defineConfig({
   plugins: [react()],
   root: 'web',
@@ -43,8 +51,14 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
-      '/api/pdf': {
-        target: resolveSafePdfApiTarget(process.env.VITE_PDF_API_TARGET),
+      ...(!localWorkbenchMode ? {
+        '/api/pdf': {
+          target: resolveSafePdfApiTarget(process.env.VITE_PDF_API_TARGET),
+          changeOrigin: true,
+        },
+      } : {}),
+      '/api': {
+        target: resolveWorkbenchApiTarget(process.env.WORKBENCH_API_PORT),
         changeOrigin: true,
       },
     },

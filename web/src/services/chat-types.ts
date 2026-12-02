@@ -10,6 +10,7 @@ import type {
   ResearchCitationView,
   SynthesisCitationRef,
   WorkbenchError,
+  WorkbenchResultStatus,
 } from './memory-client.js';
 import type {
   EventAction,
@@ -64,6 +65,7 @@ export interface ChatMessageView {
   detected_companies?: DetectedCompanyRef[] | undefined;
   answer_kind?:
     | 'long_term_memory'
+    | 'source_evidence'
     | 'company_synthesis'
     | 'memory_capture'
     | 'memory_gap'
@@ -71,6 +73,8 @@ export interface ChatMessageView {
     | undefined;
   recalled_memories?: MemoryRecordView[] | undefined;
   citations?: Array<ResearchCitationView & { company_id: string }> | undefined;
+  result_status?: WorkbenchResultStatus | undefined;
+  retrieval_status?: WorkbenchResultStatus | null | undefined;
   synthesis_refs?: Array<SynthesisCitationRef & { company_id: string }> | undefined;
   auto_captures?: AutoMemoryCaptureView[] | undefined;
   attachment?: ChatAttachmentView | undefined;

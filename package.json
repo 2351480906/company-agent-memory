@@ -8,6 +8,7 @@
     "build": "vite build",
     "agent:build": "tsc -p tsconfig.agent-cli.json",
     "agent": "pnpm agent:build && node dist-agent/agent/cli.js",
+    "workbench:dev": "pnpm agent:build && node scripts/workbench.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest"

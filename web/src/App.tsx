@@ -336,6 +336,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         if (cancelled) return;
         if ((compRes.status === 'OK' || compRes.status === 'PARTIAL') && compRes.data) {
           setCompanies(compRes.data);
+        } else if (compRes.error) {
+          setNotice(`企业目录加载失败：${compRes.error.message}`);
         }
         if ((cardsRes.status === 'OK' || cardsRes.status === 'PARTIAL') && cardsRes.data) {
           setCompanyCards(cardsRes.data);
@@ -883,7 +885,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       }
 
       // Major-03: Accept BOTH OK and PARTIAL when data is returned (never discard valid PARTIAL data!)
-      const hasUsableTurnData = (res.status === 'OK' || res.status === 'PARTIAL') && Boolean(res.data);
+      const hasUsableTurnData = (res.status === 'OK' || res.status === 'PARTIAL' || res.status === 'NO_MATCH') && Boolean(res.data);
       if (!hasUsableTurnData || !res.data) {
         const errMsg = res.error?.message ?? '对话执行失败，请稍后重试。';
         const nowTime = new Date().toTimeString().slice(0, 5);
@@ -1416,6 +1418,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   };
 
   const handleFileUpload = async (file: File, fromChat = false) => {
+    if (services.attachmentsSupported === false) {
+      setNotice('当前本机工作台仅支持只读研究，暂不支持上传或解析资料。');
+      return;
+    }
     if (pdfUploading) {
       setNotice('已有 PDF 正在解析中，请等待当前任务完成或先取消上传。');
       return;
@@ -1672,6 +1678,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         sessions={sessions}
         activeSessionId={activeSession.id}
         companies={companies}
+        librarySupported={services.librarySupported ?? true}
         mobileOpen={mobileNavOpen}
         onCloseMobile={() => setMobileNavOpen(false)}
         onNewChat={handleNewChat}
@@ -1687,6 +1694,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             panelOpen={panelMode !== 'collapsed'}
             isGenerating={isGeneratingTurn}
             pdfUploading={pdfUploading}
+            attachmentsSupported={services.attachmentsSupported ?? true}
+            readOnlyResearch={services.readOnlyResearch ?? false}
             notice={notice}
             onClearNotice={() => setNotice('')}
             onOpenMobileNav={() => setMobileNavOpen(true)}
