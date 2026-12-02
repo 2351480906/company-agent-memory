@@ -210,7 +210,7 @@ export function ChatWorkspace({
     </div>
   );
 
-  const isEmpty = session.messages.length === 0;
+  const isEmpty = session.messages.length === 0 && !isGenerating;
 
   return (
     <main className="chat-main">
@@ -262,7 +262,10 @@ export function ChatWorkspace({
                 type="button"
                 key={item.label}
                 className="welcome-suggestion-pill"
-                onClick={() => onSendMessage(item.prompt)}
+                disabled={isGenerating}
+                onClick={() => {
+                  if (!isGenerating) onSendMessage(item.prompt);
+                }}
               >
                 {item.label}
               </button>

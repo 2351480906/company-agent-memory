@@ -60,16 +60,18 @@ function buildLiveMemoryTrace(
   const companyNames = Array.isArray(turn?.detected_company_ids)
     ? turn.detected_company_ids.map(companyNameOf)
     : (previousTrace?.company_names ?? []);
-  const captures =
-    turn?.assistant_message?.auto_captures !== undefined
-      ? turn.assistant_message.auto_captures
-      : (previousTrace?.captures ?? []);
+  const captures = Array.isArray(turn?.assistant_message?.auto_captures)
+    ? turn.assistant_message.auto_captures
+    : (previousTrace?.captures ?? []);
   const capture = captures[0];
 
+  const hasRecalledField = Array.isArray(turn?.assistant_message?.recalled_memories);
+  const hasSynthesisRefsField = Array.isArray(turn?.assistant_message?.synthesis_refs);
+
   let recalledItems: LiveRecalledItemView[];
-  if (turn?.assistant_message?.recalled_memories?.length) {
+  if (hasRecalledField && turn!.assistant_message!.recalled_memories!.length > 0) {
     recalledItems = [];
-    for (const rec of turn.assistant_message.recalled_memories) {
+    for (const rec of turn!.assistant_message!.recalled_memories!) {
       // During a capture UPDATE turn, show the recalled pre-update version (v(N-1)) in the recall list
       const isCapturedTarget = capture && capture.memory_id === rec.memory_id && capture.from_version;
       const snap = isCapturedTarget ? (rec.versions[1] ?? rec.current) : rec.current;
@@ -85,9 +87,9 @@ function buildLiveMemoryTrace(
         is_active_risk: isActiveRisk(snap.memory_type, snap.risk_status),
       });
     }
-  } else if (turn?.assistant_message?.synthesis_refs?.length) {
+  } else if (hasSynthesisRefsField && turn!.assistant_message!.synthesis_refs!.length > 0) {
     recalledItems = [];
-    for (const ref of turn.assistant_message.synthesis_refs) {
+    for (const ref of turn!.assistant_message!.synthesis_refs!) {
       recalledItems.push({
         company_id: ref.company_id,
         company_name: companyNameOf(ref.company_id),
@@ -100,6 +102,15 @@ function buildLiveMemoryTrace(
         is_active_risk: ref.risk_status === 'identified' || ref.risk_status === 'under_review',
       });
     }
+  } else if (hasRecalledField || hasSynthesisRefsField) {
+    // R4-04: Explicit empty recall array(s) MUST clear stale recalled items from earlier partial stages
+    recalledItems = [];
+  } else if (
+    (stage === 'done' || stage === 'error') &&
+    (turn?.assistant_message?.answer_kind === 'memory_gap' ||
+      turn?.assistant_message?.answer_kind === 'retrieval_error')
+  ) {
+    recalledItems = [];
   } else {
     recalledItems = previousTrace?.recalled_items ?? [];
   }
@@ -242,7 +253,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const [highlightedMemoryIds, setHighlightedMemoryIds] = useState<string[]>([]);
   const [latestCaptures, setLatestCaptures] = useState<AutoMemoryCaptureView[]>([]);
   const [turnTracesBySession, setTurnTracesBySession] = useState<Record<string, LiveMemoryTraceView[]>>({});
-  const [generatingSessions, setGeneratingSessions] = useState<Record<string, number>>({});
+  // R4-02: Track active generating turn IDs per session so a stale turn can NEVER release a newer turn's busy lock
+  const [generatingTurnsBySession, setGeneratingTurnsBySession] = useState<Record<string, number[]>>({});
 
   const [activeEventId, setActiveEventId] = useState<string | null>(null);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
@@ -547,7 +559,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     [sessions, activeSessionId],
   );
   const activeTurnTraces = turnTracesBySession[activeSession.id] ?? [];
-  const isGeneratingTurn = (generatingSessions[activeSession.id] ?? 0) > 0;
+  const isGeneratingTurn = (generatingTurnsBySession[activeSession.id]?.length ?? 0) > 0;
 
   // Strict identity guards before rendering bundles (Blocker-01)
   const panelMatches = panelBundle.companyId === panelCompanyId && panelBundle.asOf === asOf;
@@ -583,16 +595,18 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     });
   };
 
-  // Blocker-01: Unified context invalidation on as_of or company switch
+  // Blocker-01 & R4-01: Unified context invalidation on as_of or company focus switch
   const invalidateDrawerRequests = () => {
     drawerRequestIdRef.current += 1;
     drawerAbortRef.current?.abort();
     drawerAbortRef.current = null;
   };
 
-  const cancelInFlightTurnsForContextSwitch = () => {
+  const cancelInFlightTurnsForContextSwitch = (
+    cancelMessage = '上下文已切换，原查询已取消。',
+  ) => {
     clearAllTurnWork();
-    setGeneratingSessions({});
+    setGeneratingTurnsBySession({});
     setTurnTracesBySession((prev) => {
       let changed = false;
       const next: Record<string, LiveMemoryTraceView[]> = {};
@@ -604,7 +618,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
               ...trace,
               stage: 'cancelled' as const,
               decision: 'PENDING' as const,
-              error_message: '历史时点已切换，原查询已取消。',
+              error_message: cancelMessage,
             };
           }
           return trace;
@@ -614,24 +628,29 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     });
   };
 
-  const applyAsOfChange = (
+  const applyContextSwitch = (
     nextAsOf: string | null,
-    opts?: { forceBumpEpoch?: boolean; keepDrawer?: boolean },
+    opts?: { forceBumpEpoch?: boolean; keepDrawer?: boolean; cancelMessage?: string },
   ) => {
     const asOfChanged = nextAsOf !== asOfRef.current;
+    const shouldInvalidateContext = asOfChanged || Boolean(opts?.forceBumpEpoch);
     if (!opts?.keepDrawer) {
       invalidateDrawerRequests();
       setSelectedMemoryId(null);
       setSelectedRecord(null);
       setActiveEventId(null);
     }
-    if (asOfChanged || opts?.forceBumpEpoch) {
-      queryContextEpochRef.current += 1;
-    }
     if (asOfChanged) {
       asOfRef.current = nextAsOf;
       setAsOf(nextAsOf);
-      cancelInFlightTurnsForContextSwitch();
+    }
+    // R4-01: Bind turn cancellation directly to epoch increment so company switches under asOf=null also cancel cleanly
+    if (shouldInvalidateContext) {
+      queryContextEpochRef.current += 1;
+      cancelInFlightTurnsForContextSwitch(
+        opts?.cancelMessage ??
+          (asOfChanged ? '历史时点已切换，原查询已取消。' : '企业上下文已切换，原查询已取消。'),
+      );
     }
   };
 
@@ -652,22 +671,38 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     };
   }, []);
 
-  const bumpSessionGenerating = (sessionId: string, delta: 1 | -1) => {
-    setGeneratingSessions((prev) => {
-      const nextCount = Math.max(0, (prev[sessionId] ?? 0) + delta);
-      if (nextCount === 0) {
+  // R4-02: Turn-scoped generating ownership (idempotent per turnId; stale turns cannot affect newer turns)
+  const addGeneratingTurn = (sessionId: string, turnId: number) => {
+    setGeneratingTurnsBySession((prev) => {
+      const list = prev[sessionId] ?? [];
+      if (list.includes(turnId)) return prev;
+      return { ...prev, [sessionId]: [...list, turnId] };
+    });
+  };
+
+  const removeGeneratingTurn = (sessionId: string, turnId: number) => {
+    setGeneratingTurnsBySession((prev) => {
+      const list = prev[sessionId];
+      if (!list || !list.includes(turnId)) return prev;
+      const remaining = list.filter((id) => id !== turnId);
+      if (remaining.length === 0) {
         const copy = { ...prev };
         delete copy[sessionId];
         return copy;
       }
-      return { ...prev, [sessionId]: nextCount };
+      return { ...prev, [sessionId]: remaining };
     });
   };
 
   const handleNewChat = () => {
+    invalidateDrawerRequests();
+    setSelectedMemoryId(null);
+    setSelectedRecord(null);
+    setActiveEventId(null);
     const next = createEmptySession(sessionSeqRef.current++);
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
+    activeSessionIdRef.current = next.id;
     setWorkspaceMode('chat');
     setPanelCompanyId(null);
     setHighlightedMemoryIds([]);
@@ -679,15 +714,23 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const handleOpenLibrary = (targetCompanyId: string | null = null, nextTab?: LibraryTab) => {
     setLibraryCompanyId(targetCompanyId);
     if (nextTab) setLibraryTab(nextTab);
-    applyAsOfChange(null, { forceBumpEpoch: true });
+    applyContextSwitch(null, {
+      forceBumpEpoch: true,
+      cancelMessage: '视图上下文已切换，原查询已取消。',
+    });
     setWorkspaceMode('library');
     setNotice('');
     setMobileNavOpen(false);
   };
 
   const handleSelectSession = (sessionId: string) => {
+    invalidateDrawerRequests();
+    setSelectedMemoryId(null);
+    setSelectedRecord(null);
+    setActiveEventId(null);
     setWorkspaceMode('chat');
     setActiveSessionId(sessionId);
+    activeSessionIdRef.current = sessionId;
     setMobileNavOpen(false);
     const target = sessions.find((s) => s.id === sessionId);
     if (target && target.mentioned_company_ids.length > 0) {
@@ -704,19 +747,31 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     setNotice('');
   };
 
-  const handleSendMessage = async (text: string) => {
-    const targetSessionId = activeSession.id;
+  // R4-02 & R4-03: Unified turn execution shared by handleSendMessage and handleStartChatForCompany
+  const executeAgentTurn = async (params: {
+    sessionId: string;
+    text: string;
+    sessionCompanyIds: string[];
+    existingUserMessageCount: number;
+    fixedSessionTitle?: string;
+    errorNoticePrefix?: string;
+  }) => {
+    const {
+      sessionId: targetSessionId,
+      text,
+      sessionCompanyIds,
+      existingUserMessageCount,
+      fixedSessionTitle,
+      errorNoticePrefix = '服务调用异常',
+    } = params;
     const myTurnId = ++turnSeqRef.current;
     const requestAsOf = asOfRef.current;
     const requestEpoch = queryContextEpochRef.current;
 
-    // Monotonic per-session turn number (immune to overlapping in-flight turns)
+    // Monotonic per-session turn number (allocated synchronously before await so overlapping turns never collide)
     const priorTurnCount =
       sessionTurnCountRef.current[targetSessionId] ??
-      Math.max(
-        (turnTracesBySession[targetSessionId] ?? []).length,
-        activeSession.messages.filter((m) => m.role === 'user').length,
-      );
+      Math.max((turnTracesBySession[targetSessionId] ?? []).length, existingUserMessageCount);
     const turnNumber = priorTurnCount + 1;
     sessionTurnCountRef.current[targetSessionId] = turnNumber;
 
@@ -734,20 +789,17 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     const useDemoAnimation = !isProductionMode && (recallDelayMs > 0 || updateDelayMs > 0);
     const shouldAutoOpenDesktop = typeof window === 'undefined' || window.innerWidth > 860;
 
-    // Guarantee generating counter decrements at most once regardless of throw/abort/success (Major-05)
-    const shouldTrackGenerating = isProductionMode || useDemoAnimation;
-    let generatingReleased = !shouldTrackGenerating;
+    // R4-02 & R4-03: Always lock session generating state by turnId while runAgentTurn is in flight
+    let generatingReleased = false;
     const releaseGeneratingOnce = () => {
       if (generatingReleased) return;
       generatingReleased = true;
-      if (mountedRef.current) bumpSessionGenerating(targetSessionId, -1);
+      if (mountedRef.current) removeGeneratingTurn(targetSessionId, myTurnId);
     };
 
-    if (shouldTrackGenerating) {
-      bumpSessionGenerating(targetSessionId, 1);
-    }
+    addGeneratingTurn(targetSessionId, myTurnId);
 
-    // Major-02: In production mode, onStage is the sole stage driver (never overwritten by demo timers)
+    // Major-02 & R4-03: In production mode, onStage is the sole stage driver for ALL chat entry points
     if (isProductionMode) {
       if (activeSessionIdRef.current === targetSessionId) {
         setPanelTab('activity');
@@ -760,14 +812,19 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       );
     }
 
+    const resolveSessionTitle = (sess: ChatSessionView) => {
+      if (fixedSessionTitle) return fixedSessionTitle;
+      return sess.messages.length === 0 ? (text.length > 22 ? `${text.slice(0, 22)}…` : text) : sess.title;
+    };
+
     let handedOffToTimer = false;
     try {
       const res = await services.agent.runAgentTurn(
         {
           text,
-          sessionCompanyIds: activeSession.mentioned_company_ids,
+          sessionCompanyIds,
           asOf: requestAsOf,
-          // Major-02: Wire stage callback so real streaming/multi-step Agent adapters drive UI stages directly
+          // Major-02 & R4-03: Wire stage callback so real streaming/multi-step Agent adapters drive UI stages directly
           onStage: isProductionMode
             ? (stage, partial) => {
                 if (isStaleContext()) return;
@@ -830,6 +887,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             sess.id === targetSessionId
               ? {
                   ...sess,
+                  title: resolveSessionTitle(sess),
                   updated_at: '刚刚',
                   messages: [...sess.messages, fallbackTurn.user_message, fallbackTurn.assistant_message],
                 }
@@ -881,17 +939,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             const mergedCompanies = Array.from(
               new Set([...sess.mentioned_company_ids, ...turn.detected_company_ids]),
             );
-            const nextTitle =
-              sess.messages.length === 0
-                ? text.length > 22
-                  ? `${text.slice(0, 22)}…`
-                  : text
-                : sess.title;
             return {
               ...sess,
-              title: nextTitle,
+              title: resolveSessionTitle(sess),
               updated_at: '刚刚',
               mentioned_company_ids: mergedCompanies,
+              // R4-03: Always append non-destructively so interleaved turns can never overwrite prior messages
               messages: [...sess.messages, turn.user_message, turn.assistant_message],
             };
           }),
@@ -914,15 +967,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           const mergedCompanies = Array.from(
             new Set([...sess.mentioned_company_ids, ...turn.detected_company_ids]),
           );
-          const nextTitle =
-            sess.messages.length === 0
-              ? text.length > 22
-                ? `${text.slice(0, 22)}…`
-                : text
-              : sess.title;
           return {
             ...sess,
-            title: nextTitle,
+            title: resolveSessionTitle(sess),
             updated_at: '刚刚',
             mentioned_company_ids: mergedCompanies,
             messages: [...sess.messages, turn.user_message],
@@ -992,20 +1039,30 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         queryContextEpochRef.current !== requestEpoch ||
         asOfRef.current !== requestAsOf
       ) {
-        if (isProductionMode) {
-          upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
-            buildLiveMemoryTrace(
+        upsertSessionTrace(targetSessionId, myTurnId, (prev) => {
+          if (!prev && !isProductionMode) {
+            return buildLiveMemoryTrace(
               myTurnId,
               turnNumber,
               text,
               'cancelled',
               undefined,
               companies,
-              '历史时点已切换或请求已取消。',
-              prev,
-            ),
+              '上下文已切换或请求已取消。',
+            );
+          }
+          if (prev?.stage === 'cancelled') return prev;
+          return buildLiveMemoryTrace(
+            myTurnId,
+            turnNumber,
+            text,
+            'cancelled',
+            undefined,
+            companies,
+            '上下文已切换或请求已取消。',
+            prev,
           );
-        }
+        });
         return;
       }
       const errMsg = err instanceof Error ? err.message : '网络或服务连接异常，请稍后重试。';
@@ -1018,7 +1075,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           timestamp: nowTime,
           answer_kind: 'retrieval_error',
           error: { code: 'INTERNAL_ERROR', message: errMsg, retryable: true },
-          text: `服务调用异常：${errMsg}。\n为避免误判，系统未将本次失败归类为「长期记忆缺口」。`,
+          text: `${errorNoticePrefix}：${errMsg}。\n为避免误判，系统未将本次失败归类为「长期记忆缺口」。`,
         },
         detected_company_ids: [],
         focus_company_id: null,
@@ -1033,19 +1090,29 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           sess.id === targetSessionId
             ? {
                 ...sess,
+                title: resolveSessionTitle(sess),
                 updated_at: '刚刚',
                 messages: [...sess.messages, errorTurn.user_message, errorTurn.assistant_message],
               }
             : sess,
         ),
       );
-      setNotice(`服务调用异常：${errMsg}`);
+      setNotice(`${errorNoticePrefix}：${errMsg}`);
     } finally {
       turnAbortMapRef.current.delete(myTurnId);
       if (!handedOffToTimer) {
         releaseGeneratingOnce();
       }
     }
+  };
+
+  const handleSendMessage = async (text: string) => {
+    await executeAgentTurn({
+      sessionId: activeSession.id,
+      text,
+      sessionCompanyIds: activeSession.mentioned_company_ids,
+      existingUserMessageCount: activeSession.messages.filter((m) => m.role === 'user').length,
+    });
   };
 
   const handleQuickVerifyCapture = async (
@@ -1109,85 +1176,23 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   };
 
   const handleStartChatForCompany = async (companyName: string) => {
-    const next = createEmptySession(sessionSeqRef.current++);
-    const myTurnId = ++turnSeqRef.current;
-    const requestAsOf = asOfRef.current;
-    const requestEpoch = queryContextEpochRef.current;
-    const controller = new AbortController();
-    turnAbortMapRef.current.set(myTurnId, controller);
-
+    const next: ChatSessionView = {
+      ...createEmptySession(sessionSeqRef.current++),
+      title: `${companyName} · 专项研审对话`,
+    };
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
     activeSessionIdRef.current = next.id;
     setWorkspaceMode('chat');
     const prompt = `请梳理「${companyName}」当前核心长期记忆与需要重点关注的风险或争议。`;
-    try {
-      const res = await services.agent.runAgentTurn(
-        {
-          text: prompt,
-          sessionCompanyIds: [],
-          asOf: requestAsOf,
-        },
-        controller.signal,
-      );
-      if (
-        !mountedRef.current ||
-        controller.signal.aborted ||
-        queryContextEpochRef.current !== requestEpoch ||
-        asOfRef.current !== requestAsOf
-      ) {
-        return;
-      }
-      if ((res.status !== 'OK' && res.status !== 'PARTIAL') || !res.data) {
-        if (res.error?.message) setNotice(res.error.message);
-        return;
-      }
-      // Major-03: Unify PARTIAL envelope warning merging with handleSendMessage
-      const { turn, envelopeWarning } = mergeTurnEnvelopeWarning(res);
-      if (envelopeWarning) {
-        setNotice(`部分结果提示：${envelopeWarning}`);
-      }
-      sessionTurnCountRef.current[next.id] = 1;
-      setDataRevision((r) => r + 1);
-      const terminalStage: TurnPipelineStage =
-        turn.assistant_message.answer_kind === 'retrieval_error' ? 'error' : 'done';
-      upsertSessionTrace(
-        next.id,
-        myTurnId,
-        buildLiveMemoryTrace(myTurnId, 1, prompt, terminalStage, turn, companies),
-      );
-      // Major-04: Only steal global right-panel focus if this session is still the active session!
-      if (activeSessionIdRef.current === next.id) {
-        if (turn.focus_company_id) {
-          setPanelCompanyId(turn.focus_company_id);
-          setPanelTab('activity');
-        }
-        setHighlightedMemoryIds(turn.highlighted_memory_ids);
-      }
-      setSessions((prev) =>
-        prev.map((sess) =>
-          sess.id === next.id
-            ? {
-                ...sess,
-                title: `${companyName} · 专项研审对话`,
-                mentioned_company_ids: turn.detected_company_ids,
-                messages: [turn.user_message, turn.assistant_message],
-              }
-            : sess,
-        ),
-      );
-    } catch (err) {
-      if (
-        mountedRef.current &&
-        !isAbortError(err) &&
-        queryContextEpochRef.current === requestEpoch &&
-        asOfRef.current === requestAsOf
-      ) {
-        setNotice(err instanceof Error ? `启动专项对话失败：${err.message}` : '启动专项对话失败。');
-      }
-    } finally {
-      turnAbortMapRef.current.delete(myTurnId);
-    }
+    await executeAgentTurn({
+      sessionId: next.id,
+      text: prompt,
+      sessionCompanyIds: [],
+      existingUserMessageCount: 0,
+      fixedSessionTitle: next.title,
+      errorNoticePrefix: '启动专项对话失败',
+    });
   };
 
   const handleOpenMemoryRecord = (record: MemoryRecordView, idx = 0) => {
@@ -1285,12 +1290,21 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   };
 
   const handleOpenAnchor = (companyId: string, sourceId: string, anchor: string) => {
-    invalidateDrawerRequests();
+    const companyChanged =
+      workspaceMode === 'library' ? companyId !== libraryCompanyId : companyId !== panelCompanyId;
+    if (companyChanged) {
+      applyContextSwitch(asOfRef.current, {
+        forceBumpEpoch: true,
+        cancelMessage: '企业上下文已切换，原查询已取消。',
+      });
+    } else {
+      invalidateDrawerRequests();
+      setSelectedMemoryId(null);
+      setSelectedRecord(null);
+    }
     setSelectedSourceId(sourceId);
     setHighlightedAnchor(anchor);
     setSourceQuery('');
-    setSelectedMemoryId(null);
-    setSelectedRecord(null);
     if (workspaceMode === 'library') {
       setLibraryCompanyId(companyId);
       setLibraryTab('sources');
@@ -1650,6 +1664,16 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             onOpenMemoryRecord={(rec) => handleOpenMemoryRecord(rec, 0)}
             onOpenMemoryVersion={(cid, memId, ver) => void handleOpenMemoryVersion(cid, memId, ver)}
             onFocusCaptureEvent={(cid, eventId) => {
+              if (cid !== panelCompanyId) {
+                applyContextSwitch(asOfRef.current, {
+                  forceBumpEpoch: true,
+                  cancelMessage: '企业上下文已切换，原查询已取消。',
+                });
+              } else {
+                invalidateDrawerRequests();
+                setSelectedMemoryId(null);
+                setSelectedRecord(null);
+              }
               setPanelCompanyId(cid);
               setActiveEventId(eventId);
               setPanelTab('evolution');
@@ -1686,12 +1710,18 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             onSelectCompany={(nextId) => {
               setPanelCompanyId(nextId);
               if (nextId) setLibraryCompanyId(nextId);
-              applyAsOfChange(null, { forceBumpEpoch: true });
+              applyContextSwitch(null, {
+                forceBumpEpoch: true,
+                cancelMessage: '企业上下文已切换，原查询已取消。',
+              });
               setSelectedSourceId('');
               setHighlightedAnchor(null);
             }}
             onChangeAsOf={(nextAsOf) => {
-              applyAsOfChange(nextAsOf, { forceBumpEpoch: true });
+              applyContextSwitch(nextAsOf, {
+                forceBumpEpoch: true,
+                cancelMessage: '历史时点已切换，原查询已取消。',
+              });
             }}
             onExportProfile={() => void handleExportProfile(panelCompanyId)}
             onQuickVerifyCapture={handleQuickVerifyCapture}
@@ -1746,13 +1776,19 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           onOpenMobileNav={() => setMobileNavOpen(true)}
           onSelectCompany={(cid) => {
             setLibraryCompanyId(cid);
-            applyAsOfChange(null, { forceBumpEpoch: true });
+            applyContextSwitch(null, {
+              forceBumpEpoch: true,
+              cancelMessage: '企业上下文已切换，原查询已取消。',
+            });
             setSelectedSourceId('');
             setHighlightedAnchor(null);
           }}
           onChangeTab={setLibraryTab}
           onChangeAsOf={(nextAsOf) => {
-            applyAsOfChange(nextAsOf, { forceBumpEpoch: true });
+            applyContextSwitch(nextAsOf, {
+              forceBumpEpoch: true,
+              cancelMessage: '历史时点已切换，原查询已取消。',
+            });
           }}
           onExportProfile={() => void handleExportProfile(libraryCompanyId)}
           onStartChatForCompany={(name) => void handleStartChatForCompany(name)}

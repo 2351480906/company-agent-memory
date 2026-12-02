@@ -1373,4 +1373,342 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const thread = await screen.findByLabelText('对话消息记录');
     expect(await within(thread).findByText(/部分检索通道降级，结果可能不完整/)).toBeTruthy();
   });
+
+  // ============================================================================
+  // PR #17 Round-4 Rectification Regression Tests (R4-01..R4-04)
+  // ============================================================================
+
+  it('cancels in-flight Demo updating trace AND pending Agent request when switching company under latest mode (R4-01)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let resolveDelayedTurn: (() => void) | null = null;
+    let delayedTurnAborted = false;
+
+    const servicesWithSlowTurn: WorkbenchServices = {
+      ...base,
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req, signal) => {
+          if (req.text.includes('延迟最新企业切换验证')) {
+            signal?.addEventListener('abort', () => {
+              delayedTurnAborted = true;
+            });
+            await new Promise<void>((resolve) => {
+              resolveDelayedTurn = resolve;
+            });
+          }
+          return base.agent.runAgentTurn(req, signal);
+        },
+      },
+    };
+
+    // Sub-case A: Latest mode (asOf = null) -> Demo turn enters 'updating' -> switch company in Right Panel -> trace becomes '已取消'
+    TURN_ANIMATION_CONFIG.recallDelayMs = 40;
+    TURN_ANIMATION_CONFIG.updateDelayMs = 240;
+    render(createElement(App, { services: servicesWithSlowTurn }));
+
+    await sendChat(user, '补充调研记录：旭阳新材 2026Q1 新增两家华东新能源主机厂复合结构件定点');
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    expect(await within(rightPanel).findByText('评估更新中')).toBeTruthy();
+
+    // Switch company while asOf is STILL null (latest mode)
+    await user.selectOptions(within(rightPanel).getByLabelText('记忆面板切换企业'), 'COMP-QINGHE');
+    expect(await within(rightPanel).findByText('已取消')).toBeTruthy();
+    expect(within(rightPanel).queryByText('评估更新中')).toBeNull();
+
+    // Wait longer than updateDelayMs (240ms) to prove the Stage 3 timer was cleared and never flips back to '已更新'
+    await new Promise((r) => setTimeout(r, 320));
+    expect(within(rightPanel).getByText('已取消')).toBeTruthy();
+    expect(within(rightPanel).queryByText('评估更新中')).toBeNull();
+    expect(within(rightPanel).queryByText('已更新')).toBeNull();
+
+    // Sub-case B: Latest mode (asOf = null) -> pending runAgentTurn -> switch company -> AbortSignal fires & stale result ignored
+    TURN_ANIMATION_CONFIG.recallDelayMs = 0;
+    TURN_ANIMATION_CONFIG.updateDelayMs = 0;
+    await sendChat(user, '延迟最新企业切换验证：清禾精密材料毛利率如何？');
+    await waitFor(() => expect(resolveDelayedTurn).not.toBeNull());
+
+    await user.selectOptions(within(rightPanel).getByLabelText('记忆面板切换企业'), 'COMP-XINGLAN');
+    expect(delayedTurnAborted).toBe(true);
+
+    resolveDelayedTurn!();
+    await new Promise((r) => setTimeout(r, 20));
+    const thread = screen.getByLabelText('对话消息记录');
+    expect(within(thread).queryByText(/延迟最新企业切换验证/)).toBeNull();
+  });
+
+  it('preserves new turn busy lock when an earlier stale turn ignoring AbortSignal resolves late (R4-02)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let resolveTurn1: (() => void) | null = null;
+    let resolveTurn2: (() => void) | null = null;
+
+    const servicesIgnoringAbort: WorkbenchServices = {
+      ...base,
+      mode: 'production',
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req) => {
+          // Intentionally ignore AbortSignal to simulate a non-cancellable upstream adapter
+          if (req.text.includes('旧轮次一')) {
+            await new Promise<void>((resolve) => {
+              resolveTurn1 = resolve;
+            });
+          } else if (req.text.includes('新轮次二')) {
+            await new Promise<void>((resolve) => {
+              resolveTurn2 = resolve;
+            });
+          }
+          return base.agent.runAgentTurn(req);
+        },
+      },
+    };
+
+    render(createElement(App, { services: servicesIgnoringAbort }));
+    // Seed a company context first so the Right Panel company selector is visible
+    const rightPanel = await openRightPanel(user);
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+    expect(await within(rightPanel).findByLabelText('记忆面板切换企业')).toBeTruthy();
+
+    // Start Turn 1 (hangs and ignores AbortSignal)
+    await sendChat(user, '旧轮次一：旭阳新材毛利率如何？');
+    await waitFor(() => expect(resolveTurn1).not.toBeNull());
+    expect(await screen.findByText(/正在检索企业长期记忆并组织回复/)).toBeTruthy();
+
+    // Context switch clears busy state for Turn 1 and lets user start Turn 2
+    await user.selectOptions(within(rightPanel).getByLabelText('记忆面板切换企业'), 'COMP-QINGHE');
+    await waitFor(() => expect(screen.queryByText(/正在检索企业长期记忆并组织回复/)).toBeNull());
+
+    // Start Turn 2
+    await sendChat(user, '新轮次二：清禾精密材料毛利率如何？');
+    await waitFor(() => expect(resolveTurn2).not.toBeNull());
+    expect(await screen.findByText(/正在检索企业长期记忆并组织回复/)).toBeTruthy();
+
+    // Type draft text so disabled state depends SOLELY on isGenerating
+    const input = screen.getByLabelText('向企业研审 Agent 提问或输入新调研信息');
+    await user.type(input, '等待中不能发送');
+    const sendBtn = screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(true);
+
+    // Now stale Turn 1 finishes LATE -> MUST NOT decrement/unlock Turn 2's busy state!
+    resolveTurn1!();
+    await new Promise((r) => setTimeout(r, 25));
+    expect(sendBtn.disabled).toBe(true);
+    expect(screen.getByText(/正在检索企业长期记忆并组织回复/)).toBeTruthy();
+
+    // Now Turn 2 finishes -> busy state unlocks cleanly and Turn 2 reply appears (without Turn 1)
+    resolveTurn2!();
+    await waitFor(() => expect(sendBtn.disabled).toBe(false));
+    const thread = screen.getByLabelText('对话消息记录');
+    expect(within(thread).getByText(/新轮次二/)).toBeTruthy();
+    expect(within(thread).queryByText(/旧轮次一/)).toBeNull();
+  });
+
+  it('locks composer during handleStartChatForCompany, drives production onStage, and appends interleaved turns without overwrite (R4-03)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let emitUpdating: (() => void) | null = null;
+    let finishCompanyChat: (() => void) | null = null;
+    let agentCalls = 0;
+
+    const prodServices: WorkbenchServices = {
+      ...base,
+      mode: 'production',
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req, signal) => {
+          agentCalls += 1;
+          if (agentCalls === 1) {
+            req.onStage?.('recalling', { focus_company_id: 'COMP-XUYANG' });
+            await new Promise<void>((resolve) => {
+              emitUpdating = resolve;
+            });
+            req.onStage?.('updating');
+            await new Promise<void>((resolve) => {
+              finishCompanyChat = resolve;
+            });
+          }
+          return base.agent.runAgentTurn(req, signal);
+        },
+      },
+    };
+
+    const view1 = render(createElement(App, { services: prodServices }));
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    await user.click(await within(library).findByRole('button', { name: '发起对话' }));
+
+    // 1. Production onStage drives initial 'recalling' stage AND composer is locked while in-flight
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    expect(await within(rightPanel).findByText('召回记忆中')).toBeTruthy();
+    expect(screen.getByText(/正在检索企业长期记忆并组织回复/)).toBeTruthy();
+
+    const input = screen.getByLabelText('向企业研审 Agent 提问或输入新调研信息');
+    await user.type(input, '在专项对话启动期间尝试抢发{Enter}');
+    const sendBtn = screen.getByRole('button', { name: '发送消息' }) as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(true);
+    expect(agentCalls).toBe(1);
+
+    // 2. Production onStage transitions to 'updating', then resolves to 'done' and unlocks composer
+    emitUpdating!();
+    expect(await within(rightPanel).findByText('评估更新中')).toBeTruthy();
+    finishCompanyChat!();
+    expect(await within(rightPanel).findByText('本轮无更新')).toBeTruthy();
+    await waitFor(() => expect(sendBtn.disabled).toBe(false));
+
+    // 3. Sending the follow-up message appends cleanly without losing the initial company chat messages
+    await user.click(sendBtn);
+    await waitFor(() => expect(agentCalls).toBe(2));
+    const thread = screen.getByLabelText('对话消息记录');
+    expect(within(thread).getByText(/请梳理「旭阳新材」当前核心长期记忆/)).toBeTruthy();
+    expect(within(thread).getByText('在专项对话启动期间尝试抢发')).toBeTruthy();
+    view1.unmount();
+
+    // 4. Demo animated interleaved turns after Stage 2 unlock on handleStartChatForCompany never overwrite messages
+    demoMemoryClient.resetDemoState();
+    TURN_ANIMATION_CONFIG.recallDelayMs = 40;
+    TURN_ANIMATION_CONFIG.updateDelayMs = 160;
+    render(createElement(App));
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const lib2 = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(lib2).getByRole('button', { name: /星澜光电装备/ }));
+    await user.click(await within(lib2).findByRole('button', { name: '发起对话' }));
+
+    const rightPanel2 = screen.getByLabelText('企业记忆面板');
+    expect(await within(rightPanel2).findByText('评估更新中')).toBeTruthy();
+    await sendChat(user, '追问星澜光电装备研发费用');
+
+    await waitFor(
+      () => {
+        expect(within(rightPanel2).queryByText('评估更新中')).toBeNull();
+        expect(within(rightPanel2).queryByText('召回记忆中')).toBeNull();
+      },
+      { timeout: 1500 },
+    );
+    const thread2 = screen.getByLabelText('对话消息记录');
+    expect(within(thread2).getByText(/请梳理「星澜光电装备」当前核心长期记忆/)).toBeTruthy();
+    expect(within(thread2).getByText(/追问星澜光电装备研发费用/)).toBeTruthy();
+  });
+
+  it('clears stale recalled memories when final result explicitly returns empty recall arrays (R4-04)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const sampleMemory = demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-001', null)!;
+    const sampleSynth = demoMemoryClient.getCompanySynthesis('COMP-XINGLAN', null);
+    const sampleSynthRef = {
+      ...sampleSynth.dimensions[0]!.citations[0]!,
+      company_id: 'COMP-XINGLAN',
+    };
+    let emitUpdating: (() => void) | null = null;
+    let finishTurn1: (() => void) | null = null;
+    let callIdx = 0;
+
+    const prodServices: WorkbenchServices = {
+      ...base,
+      mode: 'production',
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req) => {
+          callIdx += 1;
+          if (callIdx === 1) {
+            // Stage 1 provides a concrete recalled memory
+            req.onStage?.('recalling', {
+              focus_company_id: 'COMP-XUYANG',
+              detected_company_ids: ['COMP-XUYANG'],
+              assistant_message: {
+                id: 'a-r4-1',
+                role: 'assistant',
+                timestamp: '10:00',
+                text: '',
+                recalled_memories: [sampleMemory],
+              },
+            });
+            await new Promise<void>((resolve) => {
+              emitUpdating = resolve;
+            });
+            // Stage 2 omits recall fields -> must keep sampleMemory while updating
+            req.onStage?.('updating');
+            await new Promise<void>((resolve) => {
+              finishTurn1 = resolve;
+            });
+            // Final result EXPLICITLY returns empty recalled_memories & synthesis_refs -> must clear sampleMemory!
+            return {
+              status: 'OK',
+              data: {
+                user_message: { id: 'u-r4-1', role: 'user', timestamp: '10:00', text: req.text },
+                assistant_message: {
+                  id: 'a-r4-1',
+                  role: 'assistant',
+                  timestamp: '10:00',
+                  answer_kind: 'memory_gap',
+                  text: '经核验，当前无有效匹配记忆（信息缺口）。',
+                  recalled_memories: [],
+                  synthesis_refs: [],
+                },
+                detected_company_ids: ['COMP-XUYANG'],
+                focus_company_id: 'COMP-XUYANG',
+                suggested_panel_tab: 'activity',
+                highlighted_memory_ids: [],
+              },
+            };
+          }
+          // Call 2: recalled_memories: [] with non-empty synthesis_refs must display synthesis_refs instead of clearing them
+          req.onStage?.('recalling', {
+            focus_company_id: 'COMP-XUYANG',
+            assistant_message: {
+              id: 'a-r4-2',
+              role: 'assistant',
+              timestamp: '10:01',
+              text: '',
+              recalled_memories: [sampleMemory],
+            },
+          });
+          return {
+            status: 'OK',
+            data: {
+              user_message: { id: 'u-r4-2', role: 'user', timestamp: '10:01', text: req.text },
+              assistant_message: {
+                id: 'a-r4-2',
+                role: 'assistant',
+                timestamp: '10:01',
+                answer_kind: 'company_synthesis',
+                text: '已生成星澜光电装备综合观察。',
+                recalled_memories: [],
+                synthesis_refs: [sampleSynthRef],
+              },
+              detected_company_ids: ['COMP-XINGLAN'],
+              focus_company_id: 'COMP-XINGLAN',
+              suggested_panel_tab: 'activity',
+              highlighted_memory_ids: [sampleSynthRef.memory_id],
+            },
+          };
+        },
+      },
+    };
+
+    render(createElement(App, { services: prodServices }));
+    await sendChat(user, '验证空召回数组清除旧召回记录');
+
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    const liveCard = await within(rightPanel).findByLabelText('实时记忆动态');
+    expect(within(liveCard).getByText(/主营改性复合新材与树脂基材/)).toBeTruthy();
+
+    // Stage 2 omits recall fields -> previous recalled memory stays visible
+    emitUpdating!();
+    expect(await within(liveCard).findByText('评估更新中')).toBeTruthy();
+    expect(within(liveCard).getByText(/主营改性复合新材与树脂基材/)).toBeTruthy();
+
+    // Final result returns explicit empty arrays -> stale sampleMemory MUST be cleared!
+    finishTurn1!();
+    expect(await within(liveCard).findByText('本轮无更新')).toBeTruthy();
+    expect(within(liveCard).queryByText(/主营改性复合新材与树脂基材/)).toBeNull();
+
+    // Turn 2: explicit empty recalled_memories + non-empty synthesis_refs -> shows synthesis_refs cleanly
+    await sendChat(user, '验证综合观察引用不被空 recalled_memories 吞掉');
+    await user.click(await within(rightPanel).findByRole('tab', { name: /^动态/ }));
+    const liveCard2 = await within(rightPanel).findByLabelText('实时记忆动态');
+    expect(within(liveCard2).queryByText(/主营改性复合新材与树脂基材/)).toBeNull();
+    expect(within(liveCard2).getByText(sampleSynthRef.title)).toBeTruthy();
+  });
 });
