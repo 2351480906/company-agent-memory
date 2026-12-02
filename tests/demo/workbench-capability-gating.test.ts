@@ -25,9 +25,22 @@ describe('production workbench capability gating', () => {
       onUploadFileFromChat: vi.fn(async () => {}), onCancelPdfUpload: vi.fn(), onOpenMemoryRecord: vi.fn(),
       onOpenMemoryVersion: vi.fn(), onFocusCaptureEvent: vi.fn(),
     }));
-    expect(screen.getByRole('textbox', { name: '向企业研审 Agent 提问或输入新调研信息' }).getAttribute('placeholder')).toContain('只读研究');
+    expect(screen.getByRole('textbox', { name: '向企业研审 Agent 提问或输入新调研信息' }).getAttribute('placeholder')).toContain('首次提问');
     expect(screen.queryByRole('button', { name: '上传文档' })).toBeNull();
     expect(screen.queryByLabelText('在对话中上传 PDF 或本地文本')).toBeNull();
+    expect(screen.getByText(/尚未绑定企业/)).toBeTruthy();
+  });
+
+  it('shows the bound enterprise and how to switch contexts in a new session', () => {
+    render(createElement(ChatWorkspace, {
+      session: { id: 'session-bound', title: '研究', updated_at: '', mentioned_company_ids: ['cmp-1'], messages: [] },
+      companies: [{ company_id: 'cmp-1', code: 'cmp-1', name: '虚构企业', short_name: '虚构企业', sector: '', board_tag: '', summary: '', latest_cutoff_label: '', report_periods: [], as_of_presets: [] }],
+      panelOpen: false, pdfUploading: false, notice: '', attachmentsSupported: false, readOnlyResearch: true,
+      onClearNotice: vi.fn(), onOpenMobileNav: vi.fn(), onTogglePanel: vi.fn(), onSendMessage: vi.fn(),
+      onUploadFileFromChat: vi.fn(async () => {}), onCancelPdfUpload: vi.fn(), onOpenMemoryRecord: vi.fn(),
+      onOpenMemoryVersion: vi.fn(), onFocusCaptureEvent: vi.fn(),
+    }));
+    expect(screen.getByText(/当前对话企业：虚构企业。跨企业查询请点击“新建对话”/)).toBeTruthy();
   });
 
   it('shows source evidence distinctly from versioned long-term memory citations', () => {

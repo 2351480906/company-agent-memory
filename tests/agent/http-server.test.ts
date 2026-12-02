@@ -25,7 +25,15 @@ describe('local workbench HTTP server', () => {
     const { server, calls } = await openServer();
     const response = await fetch(`${server.origin}/api/test`, { headers: { Origin: 'http://evil.example', Authorization: `Bearer ${server.sessionToken}` } });
     expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ status: 'FORBIDDEN', error: { code: 'FORBIDDEN' } });
     expect(calls()).toBe(0);
+  });
+
+  it('reports missing bearer authorization as HTTP 403 and FORBIDDEN consistently', async () => {
+    const { server } = await openServer();
+    const response = await fetch(`${server.origin}/api/test`, { headers: { 'Sec-Fetch-Site': 'same-origin' } });
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ status: 'FORBIDDEN', error: { code: 'FORBIDDEN' } });
   });
 
   it('accepts browser same-origin GET metadata without an Origin header', async () => {

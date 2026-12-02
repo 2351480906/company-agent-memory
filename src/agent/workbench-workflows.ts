@@ -33,6 +33,7 @@ const requestId = () => `req_${randomUUID().replaceAll('-', '')}`;
 const companySubject = (companyId: string) => ({ type: 'company' as const, id: companyId });
 const invalid = (): WorkbenchHttpHandlerResponse => ({ status: 400, data: { status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: 'Invalid workbench request' } } });
 const invalidCompany = (): WorkbenchHttpHandlerResponse => ({ status: 400, data: { status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: '请在问题中明确写出一个已授权企业名称。' } } });
+const companyContextConflict = (companyName: string): WorkbenchHttpHandlerResponse => ({ status: 400, data: { status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: `当前对话已绑定${companyName}，问题提及了其他或多家企业。请新建对话后再查询。` } } });
 const forbidden = (): WorkbenchHttpHandlerResponse => ({ status: 403, data: { status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: 'Company access denied' } } });
 
 function decodePathSegment(value: string): string | null {
@@ -40,13 +41,10 @@ function decodePathSegment(value: string): string | null {
   catch { return null; }
 }
 
-function resolveCompanyFromTrustedDirectory(text: string, companies: WorkbenchHostConfig['managed_companies']): string | null {
+function findCompaniesInText(text: string, companies: WorkbenchHostConfig['managed_companies']) {
   const normalizedText = text.toLocaleLowerCase();
-  const matches = companies.filter((company) => [company.company_name, ...company.aliases]
+  return companies.filter((company) => [company.company_name, ...company.aliases]
     .some((label) => label.trim() && normalizedText.includes(label.trim().toLocaleLowerCase())));
-  if (matches.length === 1) return matches[0]!.company_id;
-  if (matches.length === 0 && companies.length === 1) return companies[0]!.company_id;
-  return null;
 }
 
 export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: WorkbenchHostConfig) {
@@ -62,8 +60,17 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
     if (request.method === 'POST' && request.pathname === '/api/agent/turn') {
       const parsed = turnSchema.safeParse(request.body);
       if (!parsed.success) return invalid();
-      const companyId = parsed.data.company_ids[0] ?? resolveCompanyFromTrustedDirectory(parsed.data.text, config.managed_companies);
-      if (!companyId) return invalidCompany();
+      const contextCompanyId = parsed.data.company_ids[0];
+      const matches = findCompaniesInText(parsed.data.text, config.managed_companies);
+      let companyId: string;
+      if (contextCompanyId) {
+        companyId = contextCompanyId;
+        if (!authorized.has(companyId) || !managed.has(companyId)) return forbidden();
+        if (matches.some((match) => match.company_id !== companyId)) return companyContextConflict(managed.get(companyId)!.company_name);
+      } else {
+        if (matches.length !== 1) return invalidCompany();
+        companyId = matches[0]!.company_id;
+      }
       if (!authorized.has(companyId) || !managed.has(companyId)) return forbidden();
       const results = [];
       if (!request.signal.aborted) results.push(await runtime.ask({

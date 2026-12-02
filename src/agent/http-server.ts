@@ -112,7 +112,9 @@ export async function createWorkbenchHttpServer(options: WorkbenchHttpServerOpti
         }
         const guarded = validateWorkbenchRequestHeaders(headers, { allowedHost, allowedOrigin: options.allowedOrigin, token: sessionToken });
         if (!guarded.ok) {
-          respond(response, guarded.status, { error: { code: guarded.status === 401 ? 'FORBIDDEN' : 'INVALID_INPUT', message: guarded.status === 401 ? 'Local session required' : 'Workbench request rejected' } });
+          const forbiddenRequest = guarded.status === 401 || guarded.status === 403;
+          const status = forbiddenRequest ? 'FORBIDDEN' : 'INVALID_INPUT';
+          respond(response, guarded.status, { status, error: { code: status, message: 'Workbench request rejected' } });
           return;
         }
         let body: unknown;

@@ -7,6 +7,11 @@ const config = {
   allow_model_outbound: false,
   managed_companies: [{ company_id: 'company-1', company_name: '测试企业', aliases: [] }],
 };
+const twoCompanyConfig = {
+  ...config,
+  auth: { ...config.auth, authorized_company_ids: ['company-1', 'company-2'] },
+  managed_companies: [...config.managed_companies, { company_id: 'company-2', company_name: '另一企业', aliases: [] }],
+};
 
 function fakeRuntime() {
   return {
@@ -63,6 +68,41 @@ describe('trusted Agent workbench routes', () => {
     const result = await handler({ method: 'POST', pathname: '/api/agent/turn', search: '', body: { company_ids: [], text: '测试企业主营业务是什么', as_of: null }, signal: new AbortController().signal });
     expect(result.status).toBe(200);
     expect(runtime.ask).toHaveBeenCalledWith(expect.objectContaining({ subject: { type: 'company', id: 'company-1' } }));
+  });
+
+  it('does not guess a first-turn company when its text matches no trusted directory entry', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const result = await handler({ method: 'POST', pathname: '/api/agent/turn', search: '', body: { company_ids: [], text: '这家企业主营什么', as_of: null }, signal: new AbortController().signal });
+    expect(result).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(runtime.ask).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unqualified follow-up bound to its current trusted company', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, twoCompanyConfig);
+    const result = await handler({ method: 'POST', pathname: '/api/agent/turn', search: '', body: { company_ids: ['company-1'], text: '主营业务有哪些？', as_of: null }, signal: new AbortController().signal });
+    expect(result.status).toBe(200);
+    expect(runtime.ask).toHaveBeenCalledWith(expect.objectContaining({ subject: { type: 'company', id: 'company-1' } }));
+  });
+
+  it.each([
+    ['switching company in a bound session', '另一企业的主营业务是什么？'],
+    ['mentioning two companies in a bound session', '测试企业和另一企业有什么不同？'],
+  ])('rejects %s before AgentRuntime', async (_label, text) => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, twoCompanyConfig);
+    const result = await handler({ method: 'POST', pathname: '/api/agent/turn', search: '', body: { company_ids: ['company-1'], text, as_of: null }, signal: new AbortController().signal });
+    expect(result).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(runtime.ask).not.toHaveBeenCalled();
+  });
+
+  it('resolves a new session for company B from the trusted directory', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, twoCompanyConfig);
+    const result = await handler({ method: 'POST', pathname: '/api/agent/turn', search: '', body: { company_ids: [], text: '另一企业的主营业务是什么？', as_of: null }, signal: new AbortController().signal });
+    expect(result.status).toBe(200);
+    expect(runtime.ask).toHaveBeenCalledWith(expect.objectContaining({ subject: { type: 'company', id: 'company-2' } }));
   });
 
   it('rejects an unresolved or ambiguous first-turn company without calling AgentRuntime', async () => {

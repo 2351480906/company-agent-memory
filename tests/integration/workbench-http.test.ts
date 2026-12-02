@@ -98,7 +98,7 @@ it('returns source fallback as evidence while preserving its underlying NO_MATCH
   db.close();
   const auth = { principal_id: 'local_operator', actor_type: 'human' as const, authorized_company_ids: ['cmp_e2e'], capabilities: ['read' as const, 'write' as const] };
   const storage = await SourceStorage.open(root, openStorageDatabase(join(root, 'memory.db')), { embeddingProvider });
-  const bytes = Buffer.from('【synthetic】2024年营业收入20亿元。');
+  const bytes = Buffer.from('【synthetic】联调虚构企业2024年营业收入20亿元。');
   const source = await storage.ingestDocument({ request_id: 'req_source_e2e', subject: { type: 'company', id: 'cmp_e2e' }, auth, operation_id: 'op_source_e2e', file: { filename: 'annual.md', content: bytes, sha256: createHash('sha256').update(bytes).digest('hex') }, metadata: { document_type: 'annual_report', published_at: '2025-03-01T00:00:00.000Z', report_period: '2024' } });
   expect(source.status).toBe('OK');
   storage.close();
@@ -112,7 +112,7 @@ it('returns source fallback as evidence while preserving its underlying NO_MATCH
   } } });
   closers.push(() => runtime.close());
   const services = await openHttp(root, { ...auth, capabilities: ['read'] }, runtime);
-  const turn = await services.agent.runAgentTurn({ text: '营业收入是多少？', sessionCompanyIds: [], asOf: null });
+  const turn = await services.agent.runAgentTurn({ text: '联调虚构企业营业收入是多少？', sessionCompanyIds: [], asOf: null });
   expect(turn.status).toBe('OK');
   expect(turn.data?.assistant_message).toMatchObject({ answer_kind: 'source_evidence', retrieval_status: 'NO_MATCH', result_status: 'OK' });
   expect(turn.data?.assistant_message.citations?.[0]).toMatchObject({ company_id: 'cmp_e2e', source_kind: 'source_evidence', source_ref: { kind: 'document_chunk' } });

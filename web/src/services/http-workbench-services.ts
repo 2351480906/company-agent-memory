@@ -1,3 +1,6 @@
+import { z } from 'zod';
+import { errorCodeSchema, idSchema, resultStatuses, sourceRefSchema } from '../../../src/domain/primitives.js';
+import { sourceEvidenceSchema } from '../../../src/domain/operations.js';
 import type {
   CompanyOverview,
   MemoryQueryService,
@@ -11,30 +14,76 @@ import type {
 } from './memory-client.js';
 import type { AgentTurnRequest, TurnExecutionResult } from './chat-types.js';
 
-type HttpCompany = { company_id: string; company_name: string; aliases: string[] };
-type HttpResearch = {
-  company_id: string;
-  status: ResearchQueryView['status'];
-  retrieval_status?: WorkbenchResultStatus;
-  answer?: string;
-  answer_kind?: 'long_term_memory' | 'source_evidence';
-  citations: Array<{
-    citation_id: string;
-    source_kind: 'long_term_memory' | 'source_evidence';
-    memory_id?: string;
-    version?: number;
-    source_ref: { type: 'document_chunk'; document_id: string; chunk_id: string } | { type: 'context_message'; context_id: string; message_id: string };
-    evidence: { ref: { type: string; [key: string]: string }; company_id: string; relative_path: string; text: string; page: number | null; section: string | null };
-  }>;
-  diagnostics: string[];
-  error?: { code: string; message: string };
-};
+const workbenchStatusSchema = z.enum(resultStatuses);
+const answerKindSchema = z.enum(['long_term_memory', 'source_evidence']);
+const companySchema = z.object({ company_id: idSchema, company_name: z.string().trim().min(1), aliases: z.array(z.string()) }).strict();
+const companyDirectorySchema = z.array(companySchema).superRefine((companies, context) => {
+  if (new Set(companies.map((company) => company.company_id)).size !== companies.length) context.addIssue({ code: 'custom', message: 'Duplicate company IDs' });
+});
+const httpCitationSchema = z.discriminatedUnion('source_kind', [
+  z.object({
+    citation_id: z.string().regex(/^C[1-9][0-9]*$/), source_kind: z.literal('long_term_memory'), memory_id: idSchema,
+    version: z.number().int().positive(), source_ref: sourceRefSchema, evidence: sourceEvidenceSchema,
+  }).strict(),
+  z.object({
+    citation_id: z.string().regex(/^C[1-9][0-9]*$/), source_kind: z.literal('source_evidence'),
+    source_ref: sourceRefSchema, evidence: sourceEvidenceSchema,
+  }).strict(),
+]);
+const researchErrorSchema = z.object({ code: errorCodeSchema, message: z.string().min(1) }).strict();
+const httpResearchSchema = z.object({
+  request_id: idSchema,
+  company_id: idSchema,
+  status: workbenchStatusSchema,
+  retrieval_status: workbenchStatusSchema.optional(),
+  answer_kind: answerKindSchema.optional(),
+  answer: z.string().trim().min(1).optional(),
+  citations: z.array(httpCitationSchema),
+  diagnostics: z.array(z.string()),
+  error: researchErrorSchema.optional(),
+  observability: z.object({ principal_id: idSchema, actor_type: z.enum(['system', 'human']), model: z.string().min(1), token_usage: z.null(), elapsed_ms: z.number().nonnegative() }).strict().optional(),
+  stage_timings_ms: z.object({ filter: z.number().nonnegative().optional(), retrieval: z.number().nonnegative().optional(), source_lookup: z.number().nonnegative().optional(), model: z.number().nonnegative().optional() }).strict().optional(),
+}).strict().superRefine((result, context) => {
+  const ids = result.citations.map((citation) => citation.citation_id);
+  if (new Set(ids).size !== ids.length) context.addIssue({ code: 'custom', path: ['citations'], message: 'Citation IDs must be unique' });
+  for (const citation of result.citations) {
+    if (citation.evidence.company_id !== result.company_id || JSON.stringify(citation.evidence.ref) !== JSON.stringify(citation.source_ref)) {
+      context.addIssue({ code: 'custom', path: ['citations'], message: 'Citation identity mismatch' });
+    }
+  }
+  if (result.answer_kind !== undefined && result.answer === undefined) context.addIssue({ code: 'custom', path: ['answer_kind'], message: 'Answer kind requires an answer' });
+  if (result.answer !== undefined) {
+    if (!result.answer_kind || result.citations.length === 0) context.addIssue({ code: 'custom', path: ['answer'], message: 'Answer requires a kind and evidence citations' });
+    const answerIds = [...result.answer.matchAll(/\[([^\]\n]{1,64})\]/g)].map((match) => match[1]!);
+    const allowed = new Set(ids);
+    if (answerIds.length === 0 || answerIds.some((id) => !allowed.has(id)) || ids.some((id) => !answerIds.includes(id))) {
+      context.addIssue({ code: 'custom', path: ['answer'], message: 'Answer citations must bind exactly to the response citations' });
+    }
+    if (result.answer_kind && result.citations.some((citation) => citation.source_kind !== result.answer_kind)) {
+      context.addIssue({ code: 'custom', path: ['citations'], message: 'Answer kind and source kinds disagree' });
+    }
+  }
+  if (result.status === 'OK' && result.answer === undefined) context.addIssue({ code: 'custom', path: ['answer'], message: 'Successful research response requires an answer' });
+  if (result.status === 'NO_MATCH' && (result.answer !== undefined || result.answer_kind !== undefined || result.citations.length > 0 || (result.retrieval_status !== undefined && result.retrieval_status !== 'NO_MATCH'))) {
+    context.addIssue({ code: 'custom', message: 'NO_MATCH response contains contradictory research data' });
+  }
+  if (result.status === 'PARTIAL' && !result.error) context.addIssue({ code: 'custom', path: ['error'], message: 'PARTIAL response requires an error explanation' });
+  if (['ERROR', 'INVALID_INPUT', 'FORBIDDEN', 'UNSUPPORTED_SUBJECT'].includes(result.status)) {
+    if (!result.error || result.answer !== undefined || result.answer_kind !== undefined || result.citations.length > 0) {
+      context.addIssue({ code: 'custom', message: 'Failure response contains inconsistent data' });
+    }
+    if (result.error && ['INVALID_INPUT', 'FORBIDDEN', 'UNSUPPORTED_SUBJECT'].includes(result.status) && result.error.code !== result.status) {
+      context.addIssue({ code: 'custom', path: ['error', 'code'], message: 'Failure status and error code disagree' });
+    }
+  }
+});
+const agentResponseSchema = z.object({ results: z.array(httpResearchSchema).length(1) }).strict();
+type HttpCompany = z.infer<typeof companySchema>;
+type HttpResearch = z.infer<typeof httpResearchSchema>;
 
 const errorResult = <T>(message: string): ServiceResult<T> => ({
   status: 'ERROR', error: { code: 'INTERNAL_ERROR', message, retryable: false },
 });
-
-const resultStatuses: WorkbenchResultStatus[] = ['OK', 'NO_MATCH', 'PARTIAL', 'ERROR', 'INVALID_INPUT', 'FORBIDDEN', 'UNSUPPORTED_SUBJECT'];
 
 class WorkbenchHttpError extends Error {
   constructor(readonly statusCode: number, readonly payload: unknown) { super('Workbench HTTP request failed'); }
@@ -60,20 +109,25 @@ function mapSourceRef(ref: HttpResearch['citations'][number]['source_ref']): Sou
     : { kind: 'context_message', context_id: ref.context_id, message_id: ref.message_id };
 }
 
+function companiesMentionedIn(text: string, companies: HttpCompany[]): HttpCompany[] {
+  const normalizedText = text.toLocaleLowerCase();
+  return companies.filter((company) => [company.company_name, ...company.aliases]
+    .some((label) => label.trim() && normalizedText.includes(label.trim().toLocaleLowerCase())));
+}
+
 function mapCitations(raw: HttpResearch, expectedCompanyId: string) {
   if (raw.company_id !== expectedCompanyId) throw new Error('Workbench response company identity mismatch');
   return raw.citations.map((item) => {
     if (item.evidence.company_id !== expectedCompanyId || JSON.stringify(item.evidence.ref) !== JSON.stringify(item.source_ref)) {
       throw new Error('Workbench response citation source identity mismatch');
     }
-    if (item.source_kind === 'long_term_memory' ? !item.memory_id || !item.version : item.memory_id !== undefined || item.version !== undefined) {
-      throw new Error('Workbench response citation Memory identity mismatch');
-    }
+    const memoryIdentity = item.source_kind === 'long_term_memory'
+      ? { memory_id: item.memory_id, version: item.version }
+      : {};
     return {
       citation_id: item.citation_id,
       source_kind: item.source_kind,
-      ...(item.memory_id ? { memory_id: item.memory_id } : {}),
-      ...(item.version ? { version: item.version } : {}),
+      ...memoryIdentity,
       source_ref: mapSourceRef(item.source_ref),
       anchor: item.citation_id,
       source_id: JSON.stringify(item.source_ref),
@@ -121,7 +175,7 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
   const query: MemoryQueryService = {
     listCompanies: async (signal) => {
       try {
-        const companies = await get<HttpCompany[]>('/api/companies', signal);
+        const companies = companyDirectorySchema.parse(await get<unknown>('/api/companies', signal));
         return { status: 'OK', data: companies.map((item): CompanyOverview => ({
           company_id: item.company_id, code: item.company_id, name: item.company_name, short_name: item.company_name,
           sector: '', board_tag: '北交所', summary: '', latest_cutoff_label: '', report_periods: [], as_of_presets: [],
@@ -134,9 +188,9 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
     searchMemories: async (input: ResearchQueryInput, signal): Promise<ResearchQueryView> => {
       const base = { company_id: input.company_id, query_text: input.query_text, as_of: input.as_of, retrieval_status: null, hits: [], citations: [], diagnostics: [] };
       try {
-        const raw = await post<HttpResearch>(`/api/companies/${encodeURIComponent(input.company_id)}/search`, {
+        const raw = httpResearchSchema.parse(await post<unknown>(`/api/companies/${encodeURIComponent(input.company_id)}/search`, {
           text: input.query_text, as_of: input.as_of, read_scope: input.as_of ? 'history' : 'focused', explicit_conditions: explicitConditions(input),
-        }, signal);
+        }, signal));
         const citations = mapCitations(raw, input.company_id);
         return { ...base, status: raw.status, retrieval_status: raw.retrieval_status ?? null, ...(raw.answer ? { answer: raw.answer, ...(raw.answer_kind ? { answer_kind: raw.answer_kind } : {}) } : {}), citations, diagnostics: raw.diagnostics, ...(raw.error ? { error: { code: raw.error.code as WorkbenchError['code'], message: raw.error.message, retryable: raw.status === 'ERROR' } } : {}) };
       } catch (error) {
@@ -169,12 +223,25 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
         const timestamp = new Date().toISOString();
         turn.onStage?.('recalling');
         try {
-          const response = await post<{ results: HttpResearch[] }>('/api/agent/turn', {
+          const directory = companyDirectorySchema.parse(await get<unknown>('/api/companies', signal));
+          const contextCompanyId = turn.sessionCompanyIds[0];
+          if (contextCompanyId && !directory.some((company) => company.company_id === contextCompanyId)) {
+            turn.onStage?.('error');
+            return { status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: '当前会话企业不在可信授权目录中，请新建对话重新选择。', retryable: false } };
+          }
+          const expectedCompanyId = contextCompanyId ?? (() => {
+            const matches = companiesMentionedIn(turn.text, directory);
+            return matches.length === 1 ? matches[0]!.company_id : null;
+          })();
+          if (!expectedCompanyId) {
+            turn.onStage?.('error');
+            return { status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: '请在问题中明确写出一个受管企业名称；涉及多家企业时请分开提问。', retryable: false } };
+          }
+          const response = agentResponseSchema.parse(await post<unknown>('/api/agent/turn', {
             company_ids: turn.sessionCompanyIds, text: turn.text, as_of: turn.asOf, read_scope: turn.asOf ? 'history' : 'focused',
-          }, signal);
-          if (response.results.length !== 1) throw new Error('Workbench response must contain exactly one company result');
+          }, signal));
           const result = response.results[0]!;
-          if (turn.sessionCompanyIds[0] && result.company_id !== turn.sessionCompanyIds[0]) throw new Error('Workbench response company identity mismatch');
+          if (result.company_id !== expectedCompanyId || !directory.some((company) => company.company_id === result.company_id)) throw new Error('Workbench response company identity mismatch');
           const rejected = ['FORBIDDEN', 'INVALID_INPUT', 'UNSUPPORTED_SUBJECT', 'ERROR'].includes(result.status);
           if (rejected) {
             turn.onStage?.('error');
