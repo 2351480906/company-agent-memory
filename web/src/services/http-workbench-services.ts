@@ -30,7 +30,12 @@ const httpCitationSchema = z.discriminatedUnion('source_kind', [
     source_ref: sourceRefSchema, evidence: sourceEvidenceSchema,
   }).strict(),
 ]);
-const researchErrorSchema = z.object({ code: errorCodeSchema, message: z.string().min(1) }).strict();
+const researchErrorSchema = z.object({
+  status: workbenchStatusSchema.optional(),
+  code: errorCodeSchema,
+  message: z.string().min(1),
+  retryable: z.boolean().optional(),
+}).strict();
 const httpResearchSchema = z.object({
   request_id: idSchema,
   company_id: idSchema,
@@ -62,8 +67,18 @@ const httpResearchSchema = z.object({
     if (result.answer_kind && result.citations.some((citation) => citation.source_kind !== result.answer_kind)) {
       context.addIssue({ code: 'custom', path: ['citations'], message: 'Answer kind and source kinds disagree' });
     }
+    if (result.answer_kind === 'long_term_memory' && result.retrieval_status !== 'OK') {
+      context.addIssue({ code: 'custom', path: ['retrieval_status'], message: 'Long-term Memory answers require successful retrieval' });
+    }
+    if (result.answer_kind === 'source_evidence' && result.retrieval_status !== 'NO_MATCH') {
+      context.addIssue({ code: 'custom', path: ['retrieval_status'], message: 'Source evidence answers require a NO_MATCH Memory retrieval' });
+    }
   }
   if (result.status === 'OK' && result.answer === undefined) context.addIssue({ code: 'custom', path: ['answer'], message: 'Successful research response requires an answer' });
+  if (result.status === 'OK' && result.error !== undefined) context.addIssue({ code: 'custom', path: ['error'], message: 'Successful research response cannot contain an error' });
+  if (result.error?.status !== undefined && result.error.status !== result.status) {
+    context.addIssue({ code: 'custom', path: ['error', 'status'], message: 'Nested error status and research status disagree' });
+  }
   if (result.status === 'NO_MATCH' && (result.answer !== undefined || result.answer_kind !== undefined || result.citations.length > 0 || (result.retrieval_status !== undefined && result.retrieval_status !== 'NO_MATCH'))) {
     context.addIssue({ code: 'custom', message: 'NO_MATCH response contains contradictory research data' });
   }
@@ -192,7 +207,7 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
           text: input.query_text, as_of: input.as_of, read_scope: input.as_of ? 'history' : 'focused', explicit_conditions: explicitConditions(input),
         }, signal));
         const citations = mapCitations(raw, input.company_id);
-        return { ...base, status: raw.status, retrieval_status: raw.retrieval_status ?? null, ...(raw.answer ? { answer: raw.answer, ...(raw.answer_kind ? { answer_kind: raw.answer_kind } : {}) } : {}), citations, diagnostics: raw.diagnostics, ...(raw.error ? { error: { code: raw.error.code as WorkbenchError['code'], message: raw.error.message, retryable: raw.status === 'ERROR' } } : {}) };
+        return { ...base, status: raw.status, retrieval_status: raw.retrieval_status ?? null, ...(raw.answer ? { answer: raw.answer, ...(raw.answer_kind ? { answer_kind: raw.answer_kind } : {}) } : {}), citations, diagnostics: raw.diagnostics, ...(raw.error ? { error: { code: raw.error.code as WorkbenchError['code'], message: raw.error.message, retryable: raw.error.retryable ?? raw.status === 'ERROR' } } : {}) };
       } catch (error) {
         const failure = serviceFailure(error);
         return { ...base, status: failure.status, error: failure.error };
@@ -250,7 +265,7 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
               error: {
                 code: result.error?.code as WorkbenchError['code'] ?? result.status as WorkbenchError['code'],
                 message: result.error?.message ?? '本机 Agent 请求未获准。',
-                retryable: result.status === 'ERROR',
+                retryable: result.error?.retryable ?? result.status === 'ERROR',
               },
             };
           }
@@ -258,14 +273,14 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
           const answer = result.answer ?? (result.status === 'NO_MATCH' ? '没有找到匹配的长期记忆或来源资料。' : result.error?.message ?? '当前没有可用回答。');
           const execution: TurnExecutionResult = {
             user_message: { id: `user_${Date.now()}`, role: 'user', timestamp, text: turn.text },
-            assistant_message: { id: `assistant_${Date.now()}`, role: 'assistant', timestamp: new Date().toISOString(), text: answer, citations, ...(result.answer_kind ? { answer_kind: result.answer_kind } : {}), result_status: result.status, retrieval_status: result.retrieval_status ?? null, diagnostics: result.diagnostics, ...(result.error ? { error: { code: result.error.code as WorkbenchError['code'], message: result.error.message, retryable: result.status === 'ERROR' } } : {}), ...(result.status === 'PARTIAL' ? { partial_warnings: result.diagnostics } : {}) },
+            assistant_message: { id: `assistant_${Date.now()}`, role: 'assistant', timestamp: new Date().toISOString(), text: answer, citations, ...(result.answer_kind ? { answer_kind: result.answer_kind } : {}), result_status: result.status, retrieval_status: result.retrieval_status ?? null, diagnostics: result.diagnostics, ...(result.error ? { error: { code: result.error.code as WorkbenchError['code'], message: result.error.message, retryable: result.error.retryable ?? result.status === 'ERROR' } } : {}), ...(result.status === 'PARTIAL' ? { partial_warnings: result.diagnostics } : {}) },
             detected_company_ids: [result.company_id],
             focus_company_id: result.company_id,
             suggested_panel_tab: 'profile',
             highlighted_memory_ids: [...new Set(citations.flatMap((citation) => citation.memory_id ? [citation.memory_id] : []))],
           };
           turn.onStage?.('done', execution);
-          return { status: result.status, data: execution, ...(result.error ? { error: { code: result.error.code as WorkbenchError['code'], message: result.error.message, retryable: result.status === 'ERROR' } } : {}) };
+          return { status: result.status, data: execution, ...(result.error ? { error: { code: result.error.code as WorkbenchError['code'], message: result.error.message, retryable: result.error.retryable ?? result.status === 'ERROR' } } : {}) };
         } catch (error) {
           turn.onStage?.('error');
           return serviceFailure<TurnExecutionResult>(error);

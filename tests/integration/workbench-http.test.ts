@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 import { AgentRuntime } from '../../src/agent/runtime.js';
 import { createWorkbenchHttpServer } from '../../src/agent/http-server.js';
 import { createWorkbenchRouteHandler } from '../../src/agent/workbench-workflows.js';
@@ -14,8 +14,8 @@ afterEach(async () => { await Promise.all(closers.splice(0).map((close) => close
 
 const embeddingProvider = { descriptor: { model: 'Qwen/Qwen3-Embedding-0.6B' as const, revision: 'controlled', runtime: 'test', dimensions: 2, document_recipe: 'qwen3-document-plain-v1' as const, query_recipe: 'qwen3-query-instruct-v1' as const }, async embed(texts: readonly string[]) { return texts.map(() => [1, 0]); } };
 
-async function openHttp(root: string, auth: { principal_id: string; actor_type: 'human'; authorized_company_ids: string[]; capabilities: ('read' | 'write')[] }, runtime: AgentRuntime, maxContextChars?: number) {
-  const config = { root, auth, allow_model_outbound: true, managed_companies: [{ company_id: 'cmp_e2e', company_name: '联调虚构企业', aliases: [] }] };
+async function openHttp(root: string, auth: { principal_id: string; actor_type: 'human'; authorized_company_ids: string[]; capabilities: ('read' | 'write')[] }, runtime: AgentRuntime, maxContextChars?: number, allowModelOutbound = true) {
+  const config = { root, auth, allow_model_outbound: allowModelOutbound, managed_companies: [{ company_id: 'cmp_e2e', company_name: '联调虚构企业', aliases: [] }] };
   const origin = 'http://127.0.0.1:5173';
   const routes = {
     ask: (request: Parameters<AgentRuntime['ask']>[0]) => runtime.ask({ ...request, ...(maxContextChars ? { max_context_chars: maxContextChars } : {}) }),
@@ -34,6 +34,15 @@ async function openHttp(root: string, auth: { principal_id: string; actor_type: 
     return fetch(url, { ...init, headers });
   };
   return createHttpWorkbenchServices({ fetch: browserFetch });
+}
+
+async function emptyCompanyRoot(prefix: string) {
+  const root = await temporaryDirectory(prefix);
+  const db = openStorageDatabase(join(root, 'memory.db'));
+  db.exec("INSERT INTO companies VALUES('cmp_e2e','联调虚构企业','[]','2026','2026')");
+  db.close();
+  const auth = { principal_id: 'local_operator', actor_type: 'human' as const, authorized_company_ids: ['cmp_e2e'], capabilities: ['read' as const] };
+  return { root, auth };
 }
 
 it('connects a first-turn browser query to real versioned Memory and preserves history, citations, and read-only behavior', async () => {
@@ -122,4 +131,56 @@ it('returns source fallback as evidence while preserving its underlying NO_MATCH
   expect(afterResearch.prepare('SELECT COUNT(*) AS n FROM memories').get()?.n).toBe(0);
   expect(afterResearch.prepare('SELECT COUNT(*) AS n FROM memory_events').get()?.n).toBe(0);
   afterResearch.close();
+});
+
+it('preserves real AgentRuntime outbound-gate and missing-model errors through HTTP and the adapter', async () => {
+  const cases = [
+    { prefix: 'workbench-outbound-denied-', allowModelOutbound: false, expectedStatus: 'FORBIDDEN', expectedCode: 'FORBIDDEN' },
+    { prefix: 'workbench-model-missing-', allowModelOutbound: true, expectedStatus: 'ERROR', expectedCode: 'MODEL_UNAVAILABLE' },
+  ] as const;
+
+  for (const testCase of cases) {
+    const { root, auth } = await emptyCompanyRoot(testCase.prefix);
+    const runtime = await AgentRuntime.open({ root, auth, allowModelOutbound: testCase.allowModelOutbound, chatProvider: null });
+    closers.push(() => runtime.close());
+    const services = await openHttp(root, auth, runtime, undefined, testCase.allowModelOutbound);
+    const result = await services.agent.runAgentTurn({ text: '联调虚构企业主营业务是什么？', sessionCompanyIds: [], asOf: null });
+    expect(result.status).toBe(testCase.expectedStatus);
+    expect(result.error?.code).toBe(testCase.expectedCode);
+    expect(result.error?.message).not.toContain('INTERNAL_ERROR');
+  }
+});
+
+it('preserves a formal Retrieval PARTIAL error through real AgentRuntime, HTTP, and adapter', async () => {
+  const { root, auth } = await emptyCompanyRoot('workbench-retrieval-error-');
+  const seedAuth = { ...auth, capabilities: ['read', 'write'] as ('read' | 'write')[] };
+  const seedRuntime = await AgentRuntime.open({ root, auth: seedAuth, allowModelOutbound: true, embeddingProvider, chatProvider: { model: 'controlled-seed-only', async complete(request) {
+    const prompt = request.messages.at(-1)?.content ?? '';
+    const match = /document_id: ([A-Za-z0-9_-]+), chunk_id: ([A-Za-z0-9_-]+)/.exec(prompt);
+    if (prompt.includes('【来源清单（')) {
+      if (!match) throw new Error('Expected trusted document source');
+      return JSON.stringify({ company_profile: [{ topic_key: 'main_business', title: '主营业务', body_markdown: '主营精密部件[S1]。', source_refs: [{ source_type: 'document_chunk', document_id: match[1], chunk_id: match[2] }], time_info: null }], financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null });
+    }
+    if (prompt.includes('候选记忆')) {
+      if (!match) throw new Error('Expected trusted document source');
+      return JSON.stringify({ decision_status: 'decided', action: 'ADD', subtype: null, target_memory_id: null, reason: '初始记录', evidence_refs: [{ source_type: 'document_chunk', document_id: match[1], chunk_id: match[2] }], proposed_patch: null, suggested_related_memory_ids: [] });
+    }
+    return '联调虚构企业主营精密部件[C1]。';
+  } } });
+  closers.push(() => seedRuntime.close());
+  const content = Buffer.from('【synthetic】主营精密部件。');
+  const seeded = await seedRuntime.ingestDocument({ request_id: 'req_seed_retrieval_error', source_operation_id: 'op_seed_retrieval_error', subject: { type: 'company', id: 'cmp_e2e' }, file: { filename: 'business.md', content, sha256: createHash('sha256').update(content).digest('hex') }, metadata: { document_type: 'basic_info', published_at: null, report_period: null } });
+  expect(seeded.candidates[0]?.status).toBe('committed');
+  seedRuntime.close();
+
+  const modelComplete = vi.fn(async () => { throw new Error('retrieval failure must short-circuit before answer generation'); });
+  const runtime = await AgentRuntime.open({ root, auth, allowModelOutbound: true, chatProvider: { model: 'controlled-query-only', complete: modelComplete } });
+  closers.push(() => runtime.close());
+  const services = await openHttp(root, auth, runtime);
+  const result = await services.agent.runAgentTurn({ text: '联调虚构企业主营业务是什么？', sessionCompanyIds: [], asOf: null });
+
+  expect(result.status).toBe('PARTIAL');
+  expect(result.error).toMatchObject({ code: 'MODEL_UNAVAILABLE', retryable: false });
+  expect(result.data?.assistant_message).toMatchObject({ result_status: 'PARTIAL', retrieval_status: 'PARTIAL', error: { code: 'MODEL_UNAVAILABLE', retryable: false } });
+  expect(modelComplete).not.toHaveBeenCalled();
 });

@@ -7,6 +7,11 @@ const trustedCitation = {
   source_ref: { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chunk_1' },
   evidence: { ref: { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chunk_1' }, company_id: 'company-1', available_at: '2026-01-01T00:00:00.000Z', text: '证据', relative_path: 'companies/company-1/documents/a.md', page: 1, section: null },
 };
+const trustedSourceCitation = {
+  citation_id: 'C1', source_kind: 'source_evidence',
+  source_ref: { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chunk_1' },
+  evidence: trustedCitation.evidence,
+};
 const trustedAgentResult = {
   request_id: 'req_1', company_id: 'company-1', status: 'OK', retrieval_status: 'OK', answer_kind: 'long_term_memory', answer: '有证据支持[C1]。', citations: [trustedCitation], diagnostics: [],
 };
@@ -22,7 +27,7 @@ describe('HTTP WorkbenchServices', () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({
-        request_id: 'req_1', company_id: 'company-1', status: 'OK', answer_kind: 'long_term_memory', answer: '有证据支持 [C1]',
+        request_id: 'req_1', company_id: 'company-1', status: 'OK', retrieval_status: 'OK', answer_kind: 'long_term_memory', answer: '有证据支持 [C1]',
         citations: [{ citation_id: 'C1', source_kind: 'long_term_memory', memory_id: 'mem_1', version: 2, source_ref: { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chunk_1' }, evidence: { ref: { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chunk_1' }, company_id: 'company-1', available_at: '2026-01-01T00:00:00.000Z', text: '证据', relative_path: 'companies/company-1/documents/a.md', page: 1, section: null } }], diagnostics: [],
       }) });
     const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
@@ -63,7 +68,7 @@ describe('HTTP WorkbenchServices', () => {
     const partial = {
       request_id: 'req_1', company_id: 'company-1', status: 'PARTIAL', retrieval_status: 'NO_MATCH', answer_kind: 'source_evidence',
       answer: '原始资料提到相关事项[C1]。', citations: [sourceCitation], diagnostics: ['检索无长期记忆，使用原始资料'],
-      error: { code: 'SOURCE_UNAVAILABLE', message: '部分来源不可用' },
+      error: { code: 'SOURCE_UNAVAILABLE', message: '部分来源不可用', retryable: true },
     };
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
@@ -76,6 +81,7 @@ describe('HTTP WorkbenchServices', () => {
     expect(result.citations[0]).toMatchObject({ citation_id: 'C1', source_kind: 'source_evidence', source_ref: { kind: 'document_chunk', document_id: 'doc_1', chunk_id: 'chunk_1' } });
     expect(result.citations[0]).not.toHaveProperty('memory_id');
     expect(result.error?.message).toBe('部分来源不可用');
+    expect(result.error?.retryable).toBe(true);
   });
 
   it('preserves PARTIAL and NO_MATCH retrieval metadata on an Agent turn without converting it to OK', async () => {
@@ -89,13 +95,14 @@ describe('HTTP WorkbenchServices', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => trustedDirectory })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ results: [{
         request_id: 'req_1', company_id: 'company-1', status: 'PARTIAL', retrieval_status: 'NO_MATCH', answer_kind: 'source_evidence',
-        answer: '人工记录提及该事项[C1]。', citations: [sourceCitation], diagnostics: ['使用来源兜底'], error: { code: 'SOURCE_UNAVAILABLE', message: '部分来源缺失' },
+        answer: '人工记录提及该事项[C1]。', citations: [sourceCitation], diagnostics: ['使用来源兜底'], error: { code: 'SOURCE_UNAVAILABLE', message: '部分来源缺失', retryable: true },
       }] }) });
     const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
     const result = await services.agent.runAgentTurn({ text: '问题', sessionCompanyIds: ['company-1'], asOf: null });
     expect(result.status).toBe('PARTIAL');
     expect(result.error?.message).toBe('部分来源缺失');
-    expect(result.data?.assistant_message).toMatchObject({ answer_kind: 'source_evidence', result_status: 'PARTIAL', retrieval_status: 'NO_MATCH' });
+    expect(result.error?.retryable).toBe(true);
+    expect(result.data?.assistant_message).toMatchObject({ answer_kind: 'source_evidence', result_status: 'PARTIAL', retrieval_status: 'NO_MATCH', error: { retryable: true } });
     expect(result.data?.assistant_message.citations?.[0]).toMatchObject({ citation_id: 'C1', source_kind: 'source_evidence', company_id: 'company-1', source_ref: { kind: 'context_message', context_id: 'ctx_1', message_id: 'msg_1' } });
   });
 
@@ -130,6 +137,10 @@ describe('HTTP WorkbenchServices', () => {
   it.each([
     ['unknown status', { ...trustedAgentResult, status: 'MAYBE' }],
     ['unknown answer kind', { ...trustedAgentResult, answer_kind: 'memory_gap' }],
+    ['OK with error', { ...trustedAgentResult, error: { code: 'SOURCE_UNAVAILABLE', message: 'contradictory' } }],
+    ['mismatched nested error status', { request_id: 'req_1', company_id: 'company-1', status: 'ERROR', citations: [], diagnostics: [], error: { status: 'FORBIDDEN', code: 'FORBIDDEN', message: 'denied', retryable: false } }],
+    ['long-term answer with partial retrieval', { ...trustedAgentResult, retrieval_status: 'PARTIAL' }],
+    ['source evidence answer with successful retrieval', { ...trustedAgentResult, answer_kind: 'source_evidence', citations: [trustedSourceCitation] }],
     ['wrong company', { ...trustedAgentResult, company_id: 'company-2' }],
     ['unknown SourceRef discriminator', { ...trustedAgentResult, citations: [{ ...trustedCitation, source_ref: { type: 'filesystem', path: 'x' } }] }],
     ['non-positive Memory version', { ...trustedAgentResult, citations: [{ ...trustedCitation, version: 0 }] }],
