@@ -29,7 +29,7 @@ function Invoke-LiveModelSmoke {
       }
     }
 
-    Write-Output 'API keys saved encrypted for this Windows user.'
+    Write-Host 'API keys saved encrypted for this Windows user.'
     return 0
   }
 
@@ -78,7 +78,7 @@ function Invoke-LiveModelSmoke {
         tests/extraction/extraction-live.test.ts `
         tests/update/update-live.test.ts `
         tests/profile/synthesis-live.test.ts `
-        --maxWorkers=1
+        --maxWorkers=1 | Out-Host
       $exitCode = $LASTEXITCODE
     }
     finally {
