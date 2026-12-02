@@ -28,6 +28,7 @@ export function MemoryDetailDrawer({
   onOpenAnchor,
   onCompareEvents,
   onSaveEdit,
+  readOnly = false,
 }: {
   companyId: string;
   record: MemoryRecordView;
@@ -39,6 +40,7 @@ export function MemoryDetailDrawer({
   onOpenAnchor: (sourceId: string, anchor: string) => void;
   onCompareEvents: (memoryId: string) => void;
   onSaveEdit: (input: ManualMemoryEditInput) => Promise<string | null> | void;
+  readOnly?: boolean;
 }) {
   const dialogRef = useRef<HTMLElement>(null);
   const lastFocusRef = useRef<HTMLElement | null>(null);
@@ -82,7 +84,7 @@ export function MemoryDetailDrawer({
   }, [record.memory_id]);
 
   // Invalidated memories are immutable archives and cannot be modified via ordinary edit entry
-  const canEdit = versionIndex === 0 && asOf === null && viewed.lifecycle_status !== 'invalidated';
+  const canEdit = !readOnly && versionIndex === 0 && asOf === null && viewed.lifecycle_status !== 'invalidated';
   const businessTime = formatMemoryBusinessTime(viewed);
 
   const renderBodyWithClickableSources = (body: string) => {
@@ -518,7 +520,7 @@ export function MemoryDetailDrawer({
         </div>
 
         <footer className="drawer-footer">
-          <span>修订仅追加不可变新版本，历史快照完整保留</span>
+          <span>{readOnly ? '只读查看正式记忆及其历史版本' : '修订仅追加不可变新版本，历史快照完整保留'}</span>
           {record.versions.length > 1 && (
             <button type="button" className="primary-button" onClick={() => onCompareEvents(record.memory_id)}>
               <span>在版本演进中对比</span>

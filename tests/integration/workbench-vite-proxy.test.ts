@@ -4,6 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import { createServer as createViteServer } from 'vite';
 import { createWorkbenchHttpServer } from '../../src/agent/http-server.js';
 import { createWorkbenchRouteHandler } from '../../src/agent/workbench-workflows.js';
+import { createHttpWorkbenchServices } from '../../web/src/services/http-workbench-services.js';
 
 const closers: Array<() => Promise<void> | void> = [];
 afterEach(async () => { await Promise.all(closers.splice(0).map((close) => close())); });
@@ -54,8 +55,8 @@ it('proxies browser same-origin requests to the configured Agent port without in
     generateCompanySynthesis: async () => ({ status: 'NO_MATCH' }),
     inspectMemory: async () => ({ status: 'NO_MATCH' }),
     resolveSources: async () => ({ status: 'NO_MATCH' }),
-    listCompanyEvents: async () => ({ status: 'OK', data: { events: [] } }),
-    listCompanySources: async () => ({ status: 'OK', data: { sources: [] } }),
+    listCompanyEvents: async () => ({ request_id: 'req_events', status: 'OK', data: { events: [] } }),
+    listCompanySources: async () => ({ request_id: 'req_sources', status: 'OK', data: { sources: [] } }),
   };
   const api = await createWorkbenchHttpServer({
     allowedOrigin: workbenchOrigin,
@@ -76,6 +77,17 @@ it('proxies browser same-origin requests to the configured Agent port without in
     });
     expect(companies.status).toBe(200);
     expect(await companies.json()).toMatchObject([{ company_id: 'cmp_proxy' }]);
+
+    const browserFetch: typeof fetch = (input, init = {}) => {
+      const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, workbenchOrigin);
+      const headers = new Headers(init.headers);
+      headers.set('Sec-Fetch-Site', 'same-origin');
+      if (init.method?.toUpperCase() !== 'GET') headers.set('Origin', workbenchOrigin);
+      return fetch(url, { ...init, headers });
+    };
+    const services = createHttpWorkbenchServices({ fetch: browserFetch });
+    expect((await services.query.listMemoryEvents('cmp_proxy', null)).status).toBe('OK');
+    expect((await services.query.listSources('cmp_proxy', null)).status).toBe('OK');
 
     const foreign = await fetch(`${workbenchOrigin}/api/companies`, {
       headers: { Authorization: `Bearer ${token}`, Origin: 'http://evil.example' },

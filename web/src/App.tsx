@@ -1397,11 +1397,34 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       link.download = filename;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setNotice(`演示画像 ${filename} 已导出，包含记忆版本、四维状态、来源锚点与信息缺口。`);
+      setNotice(`企业画像 ${filename} 已导出，包含后端正式画像正文、来源 Memory 版本与信息缺口。`);
     } catch (err) {
       if (mountedRef.current) {
         setNotice(err instanceof Error ? `导出画像异常：${err.message}` : '导出画像异常。');
       }
+    }
+  };
+
+  const handleGenerateSynthesis = async (targetCompanyId: string | null) => {
+    if (!targetCompanyId) return;
+    const confirmed = window.confirm('按需生成综合观察会将所选企业在当前历史时点可见的正式记忆及引用内容发送给本机可信宿主配置的 Chat Model。云端调用受宿主外发门禁限制，仍须符合组织数据授权政策。仅在已获授权时继续。');
+    if (!confirmed) return;
+    const cutoff = asOfRef.current;
+    const result = await services.query.getCompanySynthesis(targetCompanyId, cutoff, '企业综合观察');
+    if (!mountedRef.current || asOfRef.current !== cutoff) return;
+    if ((result.status === 'OK' || result.status === 'PARTIAL') && result.data) {
+      const update = (prev: CompanyBundle): CompanyBundle => prev.companyId === targetCompanyId && prev.asOf === cutoff
+        ? { ...prev, synthesis: result.data!, partialWarning: result.status === 'PARTIAL' ? result.error?.message ?? '综合观察为部分结果。' : prev.partialWarning }
+        : prev;
+      setPanelBundle(update);
+      setLibraryBundle(update);
+    } else {
+      const message = result.error?.message ?? `综合观察未生成（${result.status}）。`;
+      const update = (prev: CompanyBundle): CompanyBundle => prev.companyId === targetCompanyId && prev.asOf === cutoff
+        ? { ...prev, partialWarning: message }
+        : prev;
+      setPanelBundle(update);
+      setLibraryBundle(update);
     }
   };
 
@@ -1733,6 +1756,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             sessionCompanyIds={activeSession.mentioned_company_ids}
             asOf={asOf}
             loading={panelLoading}
+            attachmentsSupported={services.attachmentsSupported ?? true}
             partialWarning={safePanelWarning}
             profile={safePanelProfile}
             synthesis={safePanelSynthesis}
@@ -1767,6 +1791,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
               });
             }}
             onExportProfile={() => void handleExportProfile(panelCompanyId)}
+            onGenerateSynthesis={services.readOnlyResearch ? () => void handleGenerateSynthesis(panelCompanyId) : undefined}
             onQuickVerifyCapture={handleQuickVerifyCapture}
             onOpenMemory={handleOpenMemoryRecord}
             onOpenCompanyMemory={(cid, memId) => void handleOpenCompanyMemory(cid, memId)}
@@ -1806,6 +1831,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           activeTab={libraryTab}
           asOf={asOf}
           loading={libraryLoading}
+          attachmentsSupported={services.attachmentsSupported ?? true}
           partialWarning={safeLibraryWarning}
           profile={safeLibraryProfile}
           synthesis={safeLibrarySynthesis}
@@ -1837,6 +1863,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             });
           }}
           onExportProfile={() => void handleExportProfile(libraryCompanyId)}
+          onGenerateSynthesis={services.readOnlyResearch ? () => void handleGenerateSynthesis(libraryCompanyId) : undefined}
           onStartChatForCompany={(name) => void handleStartChatForCompany(name)}
           onBackToChat={() => setWorkspaceMode('chat')}
           onOpenMemory={handleOpenMemoryRecord}
@@ -1893,6 +1920,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             }
           }}
           onSaveEdit={handleSaveManualEdit}
+          readOnly={services.readOnlyResearch ?? false}
         />
       )}
     </div>

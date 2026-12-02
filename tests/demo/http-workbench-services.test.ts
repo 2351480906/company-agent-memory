@@ -15,6 +15,17 @@ const trustedSourceCitation = {
 const trustedAgentResult = {
   request_id: 'req_1', company_id: 'company-1', status: 'OK', retrieval_status: 'OK', answer_kind: 'long_term_memory', answer: '有证据支持[C1]。', citations: [trustedCitation], diagnostics: [],
 };
+const trustedRef = { type: 'document_chunk' as const, document_id: 'doc_1', chunk_id: 'chunk_1' };
+const trustedSnapshot = {
+  memory_id: 'mem_1', version: 1, changed_at: '2026-01-01T00:00:00.000Z',
+  metadata: { memory_category: 'company_profile', memory_type: 'company_fact', topic_key: 'identity', title: '企业身份', source_refs: [trustedRef], related_memory_ids: [], memory_id: 'mem_1', company_id: 'company-1', version: 1, lifecycle_status: 'active', verification_status: 'unverified', created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z' },
+  body: '企业身份记录 [S1]。', content_hash: 'a'.repeat(64),
+};
+const trustedEvent = {
+  event_id: 'event_1', operation_id: 'op_1', company_id: 'company-1', memory_id: 'mem_1', action: 'ADD', subtype: 'new',
+  from_version: null, to_version: 1, snapshot: trustedSnapshot, change_reason: '首次记录', evidence_refs: [trustedRef],
+  actor: { actor_type: 'system', principal_id: 'agent_1' }, changed_at: '2026-01-01T00:00:00.000Z',
+};
 function mockAgentResponse(result: unknown, directory = trustedDirectory) {
   return vi.fn()
     .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
@@ -23,6 +34,80 @@ function mockAgentResponse(result: unknown, directory = trustedDirectory) {
 }
 
 describe('HTTP WorkbenchServices', () => {
+  it('loads the trusted backend profile and builds a real read-only profile view', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => trustedDirectory })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({
+        request_id: 'req_profile', status: 'OK', data: {
+          company_id: 'company-1', generated_at: '2026-12-01T00:00:00.000Z', as_of: null,
+          source_memories: [], body: '正式后端画像正文。', information_gaps: ['主营业务'], stale: false,
+        },
+      }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events', status: 'OK', data: { events: [] } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    const result = await services.query.getCompanyProfile('company-1', null);
+    expect(result.status).toBe('OK');
+    expect(result.data?.company.company_id).toBe('company-1');
+    expect(result.data?.stale).toBe(false);
+    expect(result.data?.memories).toEqual([]);
+    expect(services.librarySupported).toBe(true);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      '/api/session', '/api/companies', '/api/companies/company-1/profile', '/api/companies/company-1/events',
+    ]);
+  });
+
+  it('does not invoke synthesis on automatic page load and only posts after an explicit request', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => trustedDirectory })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_synthesis', status: 'OK', data: {
+        company_id: 'company-1', generated_at: '2026-12-01T00:00:00.000Z', as_of: null,
+        source_memories: [{ memory_id: 'mem_1', version: 1 }], body: '基于正式记忆形成的观察。', information_gaps: [],
+      } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events', status: 'OK', data: { events: [trustedEvent] } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    expect((await services.query.getCompanySynthesis('company-1', null, undefined)).status).toBe('NO_MATCH');
+    expect(fetchMock).not.toHaveBeenCalled();
+    const result = await services.query.getCompanySynthesis('company-1', null, '企业综合观察');
+    expect(result.status).toBe('OK');
+    expect(result.data?.is_derived_non_memory).toBe(true);
+    expect(result.data?.source_memories).toEqual([{ memory_id: 'mem_1', version: 1 }]);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      '/api/session', '/api/companies', '/api/companies/company-1/synthesis', '/api/companies/company-1/events',
+    ]);
+  });
+
+  it('loads a company-scoped Memory version from the backend and preserves its event chain', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events', status: 'OK', data: { events: [trustedEvent] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_memory', status: 'OK', data: { snapshot: trustedSnapshot, is_current: true } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    const result = await services.query.getMemoryRecord('company-1', 'mem_1', null);
+    expect(result.status).toBe('OK');
+    expect(result.data?.current).toMatchObject({ memory_id: 'mem_1', version: 1, body: '企业身份记录 [S1]。', source_refs: [{ marker: '[S1]' }] });
+    expect(result.data?.versions.map((item) => item.version)).toEqual([1]);
+    expect(fetchMock.mock.calls.map(([path]) => path)).toEqual([
+      '/api/session', '/api/companies/company-1/events', '/api/companies/company-1/memories/mem_1',
+    ]);
+  });
+
+  it('maps real source catalog entries and rejects cross-company source rows', async () => {
+    const source = { source_kind: 'document', company_id: 'company-1', document_id: 'doc_1', title: '年报.md', document_type: 'annual_report', published_at: null, report_period: '2025', available_at: '2026-01-01T00:00:00.000Z', segments: [{ source_ref: { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chunk_1' }, available_at: '2026-01-01T00:00:00.000Z', text: '原文证据', page: 1, section: '主营业务' }] };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_sources', status: 'OK', data: { sources: [source] } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    const result = await services.query.listSources('company-1', null);
+    expect(result.status).toBe('OK');
+    expect(result.data?.[0]?.segments[0]).toMatchObject({ text: '原文证据', page: 1, source_ref: { kind: 'document_chunk', document_id: 'doc_1', chunk_id: 'chunk_1' } });
+    const crossCompany = createHttpWorkbenchServices({ fetch: vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_sources', status: 'OK', data: { sources: [{ ...source, company_id: 'company-2' }] } }) }) as unknown as typeof fetch });
+    expect((await crossCompany.query.listSources('company-1', null)).status).toBe('ERROR');
+  });
+
   it('obtains a same-origin token and maps research status and citations', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
@@ -45,7 +130,8 @@ describe('HTTP WorkbenchServices', () => {
     expect(edit.status).toBe('ERROR');
     expect(verify.status).toBe('ERROR');
     expect(services.mode).toBe('production');
-    expect(services.librarySupported).toBe(false);
+    expect(services.librarySupported).toBe(true);
+    expect(services.attachmentsSupported).toBe(false);
   });
 
   it('preserves an outbound-denied Agent turn as FORBIDDEN instead of a successful answer', async () => {

@@ -64,6 +64,7 @@ export function MemoryLibraryWorkspace({
   activeTab,
   asOf,
   loading = false,
+  attachmentsSupported = true,
   partialWarning = null,
   profile,
   synthesis,
@@ -84,6 +85,7 @@ export function MemoryLibraryWorkspace({
   onChangeTab,
   onChangeAsOf,
   onExportProfile,
+  onGenerateSynthesis,
   onStartChatForCompany,
   onBackToChat,
   onOpenMemory,
@@ -106,6 +108,7 @@ export function MemoryLibraryWorkspace({
   activeTab: LibraryTab;
   asOf: string | null;
   loading?: boolean;
+  attachmentsSupported?: boolean;
   partialWarning?: string | null;
   profile: CompanyProfileView | null;
   synthesis: CompanySynthesisView | null;
@@ -126,6 +129,7 @@ export function MemoryLibraryWorkspace({
   onChangeTab: (tab: LibraryTab) => void;
   onChangeAsOf: (asOf: string | null) => void;
   onExportProfile: () => void;
+  onGenerateSynthesis?: (() => void) | undefined;
   onStartChatForCompany: (companyName: string) => void;
   onBackToChat: () => void;
   onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void;
@@ -379,12 +383,12 @@ export function MemoryLibraryWorkspace({
                   </div>
 
                   <div className="wall-card-synth-meta">
-                    <span className="wall-synth-badge" title={s.disclaimer}>
-                      综合观察
+                    <span className="wall-synth-badge" title={s?.disclaimer ?? '暂无可引用的正式记忆'}>
+                      综合观察{s ? '' : '待按需生成'}
                     </span>
-                    <span className="wall-synth-refs">引用 {s.source_memories.length} 条</span>
+                    <span className="wall-synth-refs">引用 {s?.source_memories.length ?? 0} 条</span>
                   </div>
-                  <p className="wall-card-summary">{s.card_stance}</p>
+                  <p className="wall-card-summary">{s?.card_stance ?? '选择企业后，可在授权确认后按需生成。'}</p>
 
                   <div className="wall-card-foot">
                     <span className="badge-row">
@@ -537,7 +541,8 @@ export function MemoryLibraryWorkspace({
               />
             ) : (
               <div className="edit-warning" role="status">
-                综合观察暂未加载完成，以下展示已成功返回的企业正式记忆。
+                <span>综合观察未自动生成。以下仅展示后端已返回的正式记忆。</span>
+                {onGenerateSynthesis && <button type="button" className="outline-button" onClick={onGenerateSynthesis}>按需生成综合观察</button>}
               </div>
             )}
           </section>
@@ -829,6 +834,7 @@ export function MemoryLibraryWorkspace({
                   value={sourceQuery}
                   onChange={(e) => onSourceQueryChange(e.target.value)}
                 />
+                {attachmentsSupported && <>
                 <select
                   aria-label="PDF 归属企业"
                   disabled={pdfUploading}
@@ -869,6 +875,7 @@ export function MemoryLibraryWorkspace({
                     await onFileUpload(file);
                   }}
                 />
+                </>}
               </div>
 
               {preview && (

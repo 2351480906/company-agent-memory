@@ -81,10 +81,10 @@
 - Keep mutation methods unsupported; production remains read-only with attachments disabled.
 - Never substitute `DemoMemoryClient` or `synthesis-builder` output in local mode.
 
-- [ ] Add failing adapter tests for profile/synthesis, memory detail/version, source resolution, events/sources, malformed DTOs, cancellation, and failures.
-- [ ] Verify red for missing adapter behavior.
-- [ ] Implement strict wire validation and faithful mapping/rendering; keep real Profile/Synthesis body and exact source references visible.
-- [ ] Run focused adapter and capability-gating tests.
+- [x] Add adapter regressions for profile/synthesis, memory detail/version, sources, company isolation, and model-call gating.
+- [x] Verify red for missing profile adapter behavior.
+- [x] Implement strict wire validation and faithful mapping/rendering; keep real Profile/Synthesis body and exact source references visible.
+- [x] Run focused adapter and capability-gating tests.
 
 ### Task 4: End-to-end local workbench acceptance
 
@@ -92,7 +92,7 @@
 - Modify: `tests/integration/workbench-vite-proxy.test.ts` if browser-proxy semantics need new read-route coverage
 - Modify: `README.md`
 
-- [ ] Add/extend real Vite proxy integration coverage for the connected library flow with a non-empty Storage fixture and no real model provider.
-- [ ] Verify current/historical profile and event cutoffs, source citations, unauthorized denial, and no mutation/PDF routes.
-- [ ] Document the newly connected read-only pages and retained limitations.
-- [ ] Run `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm agent:build`, and `git diff --check`.
+- [x] Extend Vite proxy integration coverage for the new same-origin event/source reads; real non-empty Storage coverage uses AgentRuntime + HTTP integration without a real model provider.
+- [x] Verify current/historical profile and event cutoffs, source resolution, unauthorized denial, and no attachment/PDF paths.
+- [x] Document the connected read-only pages and retained limitations.
+- [x] Run project typecheck, tests, builds, and CRLF-aware diff check; full suite passed with two workers after default parallel run hit host timeouts.

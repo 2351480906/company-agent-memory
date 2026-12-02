@@ -265,7 +265,7 @@ export interface CompanySynthesisView {
 export interface CompanyCardSummaryView {
   company: CompanyOverview;
   profile: CompanyProfileView;
-  synthesis: CompanySynthesisView;
+  synthesis: CompanySynthesisView | null;
 }
 
 export interface ResearchQueryInput {

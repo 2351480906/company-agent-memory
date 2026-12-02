@@ -65,6 +65,7 @@ export function RightMemoryPanel({
   sessionCompanyIds,
   asOf,
   loading = false,
+  attachmentsSupported = true,
   partialWarning = null,
   profile,
   synthesis,
@@ -86,6 +87,7 @@ export function RightMemoryPanel({
   onSelectCompany,
   onChangeAsOf,
   onExportProfile,
+  onGenerateSynthesis,
   onQuickVerifyCapture,
   onOpenMemory,
   onOpenCompanyMemory,
@@ -109,6 +111,7 @@ export function RightMemoryPanel({
   sessionCompanyIds: string[];
   asOf: string | null;
   loading?: boolean;
+  attachmentsSupported?: boolean;
   partialWarning?: string | null;
   profile: CompanyProfileView | null;
   synthesis: CompanySynthesisView | null;
@@ -130,6 +133,7 @@ export function RightMemoryPanel({
   onSelectCompany: (companyId: string | null) => void;
   onChangeAsOf: (asOf: string | null) => void;
   onExportProfile: () => void;
+  onGenerateSynthesis?: (() => void) | undefined;
   onQuickVerifyCapture: (capture: AutoMemoryCaptureView, reviewNote: string) => Promise<string | null> | void;
   onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void;
   onOpenCompanyMemory: (companyId: string, memoryId: string) => void;
@@ -392,7 +396,7 @@ export function RightMemoryPanel({
             )}
           </div>
 
-          <section className="panel-card compact-filter-bar">
+          {attachmentsSupported && <section className="panel-card compact-filter-bar">
             <select
               aria-label="PDF 归属企业"
               disabled={pdfUploading}
@@ -433,7 +437,7 @@ export function RightMemoryPanel({
                 await onFileUpload(file);
               }}
             />
-          </section>
+          </section>}
 
           {renderPreviewBox()}
         </div>
@@ -710,7 +714,8 @@ export function RightMemoryPanel({
               </section>
             ) : (
               <div className="edit-warning" role="status">
-                综合观察暂未加载完成，以下展示已成功返回的企业正式记忆。
+                <span>综合观察未自动生成，以下展示已成功返回的企业正式记忆。</span>
+                {onGenerateSynthesis && <button type="button" className="outline-button" onClick={onGenerateSynthesis}>按需生成综合观察</button>}
               </div>
             )}
 
@@ -941,7 +946,7 @@ export function RightMemoryPanel({
         {/* TAB 4: PROVENANCE SOURCES & PDF UPLOAD PREVIEW */}
         {activeTab === 'sources' && (
           <>
-            <section className="panel-card compact-filter-bar">
+            {attachmentsSupported && <section className="panel-card compact-filter-bar">
               <input
                 aria-label="筛选来源"
                 placeholder="搜索出处…"
@@ -988,7 +993,7 @@ export function RightMemoryPanel({
                   await onFileUpload(file);
                 }}
               />
-            </section>
+            </section>}
 
             {renderPreviewBox()}
 

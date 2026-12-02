@@ -76,6 +76,28 @@ it('connects a first-turn browser query to real versioned Memory and preserves h
   const directory = await services.query.listCompanies();
   expect(directory.data?.[0]?.company_id).toBe('cmp_e2e');
 
+  const profile = await services.query.getCompanyProfile('cmp_e2e', null);
+  expect(profile.status).toBe('OK');
+  const memoryId = profile.data?.memories[0]?.memory_id;
+  if (!memoryId) throw new Error('Expected the seeded formal Memory in profile');
+  expect(profile.data?.memories[0]?.current).toMatchObject({ memory_id: memoryId, version: 1 });
+  const events = await services.query.listMemoryEvents('cmp_e2e', null);
+  expect(events.data?.[0]).toMatchObject({ action: 'ADD', to_version: 1, memory_id: memoryId });
+  const memory = await services.query.getMemoryRecord('cmp_e2e', memoryId, null);
+  expect(memory.data?.current).toMatchObject({ memory_id: memoryId, version: 1 });
+  const sources = await services.query.listSources('cmp_e2e', null);
+  expect(sources.data?.[0]?.source_kind).toBe('document');
+  const sourceBinding = memory.data?.current.source_refs[0];
+  if (!sourceBinding) throw new Error('Expected formal Memory source binding');
+  const resolved = await services.query.resolveAnchor('cmp_e2e', sourceBinding.anchor, null);
+  expect(resolved.status).toBe('OK');
+  expect(resolved.data?.segment.source_ref).toEqual(sourceBinding.ref);
+  expect(resolved.data?.segment.text).toContain('主营精密部件');
+  const historicalEvents = await services.query.listMemoryEvents('cmp_e2e', events.data![0]!.changed_at);
+  expect(historicalEvents.data?.map((event) => event.event_id)).toEqual([events.data![0]!.event_id]);
+  const historicalProfile = await services.query.getCompanyProfile('cmp_e2e', events.data![0]!.changed_at);
+  expect(historicalProfile.data?.memories.map((item) => item.memory_id)).toEqual([seeded.candidates[0]?.memory_id]);
+
   // The first turn has no session company ID. The trusted one-company directory resolves it deterministically.
   const firstTurn = await services.agent.runAgentTurn({ text: '联调虚构企业主营业务是什么？', sessionCompanyIds: [], asOf: null });
   expect(firstTurn.status).toBe('OK');
