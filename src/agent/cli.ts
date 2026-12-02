@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import * as c from '../domain/contracts.js';
 import { PiDeepSeekChatProvider } from '../providers/pi-deepseek-chat.js';
-import { QwenHttpEmbeddingProvider } from '../providers/qwen-http.js';
 import { resolveDataPath } from '../storage/paths.js';
 import { openStorageDatabase } from '../storage/database.js';
+import { createEmbeddingProvider } from './embedding-config.js';
 import { AgentRuntime } from './runtime.js';
 
 const hostConfigSchema = z.object({
@@ -17,9 +17,53 @@ const hostConfigSchema = z.object({
   auth: c.authContextSchema,
   allow_model_outbound: z.boolean(),
   deepseek_model: z.string().optional(),
+  embedding_provider: z.enum(['qwen', 'dashscope']).optional(),
   qwen: z.object({ endpoint: z.string(), revision: z.string(), runtime: z.string(), dimensions: z.number().int().positive() }).strict().optional(),
-  managed_companies: z.array(z.object({ company_id: c.idSchema, company_name: z.string().min(1), aliases: z.array(z.string().min(1)) }).strict()).optional(),
+  managed_companies: z.array(
+    z.object({ company_id: c.idSchema, company_name: z.string().min(1), aliases: z.array(z.string().min(1)) }).strict(),
+  ).superRefine((items, ctx) => {
+    const seen = new Set<string>();
+    for (const [index, item] of items.entries()) {
+      if (seen.has(item.company_id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [index, 'company_id'],
+          message: `Duplicate managed_companies entry for company_id: ${item.company_id}`,
+        });
+      }
+      seen.add(item.company_id);
+    }
+  }).optional(),
 }).strict();
+
+function parseProfileArgs(rest: string[]): { as_of: string | null } {
+  if (rest.length === 0) return { as_of: null };
+  const rawAsOf = rest.length === 1 ? rest[0] : rest.length === 2 && rest[0] === '--as-of' ? rest[1] : null;
+  if (!rawAsOf || !c.utcSchema.safeParse(rawAsOf).success) {
+    throw new Error('profile accepts only an optional valid UTC as_of timestamp');
+  }
+  return { as_of: rawAsOf };
+}
+
+function parseSynthesisArgs(rest: string[]): { query_text: string; as_of: string | null } {
+  if (rest.length === 0) throw new Error('synthesis requires a query and optional UTC as_of timestamp');
+  if (rest[0] === '--as-of') {
+    if (rest.length !== 3 || !c.utcSchema.safeParse(rest[1]).success) {
+      throw new Error('synthesis --as-of requires a valid UTC timestamp and query');
+    }
+    const query_text = rest[2]!.trim();
+    if (!query_text) throw new Error('synthesis requires a non-empty query');
+    return { query_text, as_of: rest[1]! };
+  }
+  if (rest.length > 2) throw new Error('synthesis accepts <query> and optional [as_of] only');
+  const query_text = rest[0]!.trim();
+  if (!query_text) throw new Error('synthesis requires a non-empty query');
+  if (rest.length === 1) return { query_text, as_of: null };
+  if (!c.utcSchema.safeParse(rest[1]).success) {
+    throw new Error('synthesis requires a valid UTC as_of timestamp');
+  }
+  return { query_text, as_of: rest[1]! };
+}
 
 /** CLI arguments never supply AuthContext. The operator provisions this file outside the source tree. */
 export async function main(args: string[]): Promise<void> {
@@ -32,6 +76,15 @@ export async function main(args: string[]): Promise<void> {
     const [filename, document_type, report_period] = rest;
     if (!config.auth.authorized_company_ids.includes(companyId) || !config.auth.capabilities.includes('read') || !config.auth.capabilities.includes('write')) throw new Error('Trusted company read and write permissions required before inbox access');
     if (!filename || filename !== basename(filename) || !/^[A-Za-z0-9._-]+$/.test(filename) || rest.length < 2 || rest.length > 3 || !c.ingestDocumentInputSchema.shape.metadata.safeParse({ document_type, published_at: null, report_period: report_period ?? null }).success) throw new Error('ingest requires an inbox basename and valid document metadata');
+  }
+  let profileArgs: { as_of: string | null } | undefined;
+  let synthesisArgs: { query_text: string; as_of: string | null } | undefined;
+  if (command === 'profile' || command === 'synthesis') {
+    if (!config.auth.authorized_company_ids.includes(companyId) || !config.auth.capabilities.includes('read')) {
+      throw new Error(`Trusted company read permission required before ${command}`);
+    }
+    if (command === 'profile') profileArgs = parseProfileArgs(rest);
+    else synthesisArgs = parseSynthesisArgs(rest);
   }
   if (command === 'init-company') {
     const company = config.managed_companies?.find(item => item.company_id === companyId);
@@ -46,8 +99,22 @@ export async function main(args: string[]): Promise<void> {
   }
   const key = process.env.DEEPSEEK_API_KEY;
   const chatProvider = config.allow_model_outbound && key ? new PiDeepSeekChatProvider({ apiKey: key, ...(config.deepseek_model ? { model: config.deepseek_model } : {}) }) : null;
-  const embeddingProvider = config.allow_model_outbound && config.qwen ? new QwenHttpEmbeddingProvider(config.qwen) : undefined;
-  const runtime = await AgentRuntime.open({ root: config.root, auth: config.auth, allowModelOutbound: config.allow_model_outbound, chatProvider, ...(embeddingProvider ? { embeddingProvider } : {}) });
+  const embeddingProvider = createEmbeddingProvider({
+    allow_model_outbound: config.allow_model_outbound,
+    ...(config.embedding_provider ? { embedding_provider: config.embedding_provider } : {}),
+    ...(config.qwen ? { qwen: config.qwen } : {}),
+  });
+  const companyNames = config.managed_companies
+    ? Object.fromEntries(config.managed_companies.map(item => [item.company_id, item.company_name]))
+    : undefined;
+  const runtime = await AgentRuntime.open({
+    root: config.root,
+    auth: config.auth,
+    allowModelOutbound: config.allow_model_outbound,
+    chatProvider,
+    ...(embeddingProvider ? { embeddingProvider } : {}),
+    ...(companyNames ? { companyNames } : {}),
+  });
   try {
     const subject = { type: 'company' as const, id: companyId };
     const request_id = `req_${randomUUID().replaceAll('-', '')}`;
@@ -84,6 +151,10 @@ export async function main(args: string[]): Promise<void> {
       const scope = rest[0];
       if (scope !== 'fts' && scope !== 'embeddings' && scope !== 'all') throw new Error('rebuild-indexes requires fts, embeddings or all');
       output = await runtime.rebuildIndexes({ request_id, subject, scope });
+    } else if (command === 'profile') {
+      output = await runtime.getCompanyProfile({ request_id, subject, as_of: profileArgs!.as_of });
+    } else if (command === 'synthesis') {
+      output = await runtime.generateCompanySynthesis({ request_id, subject, query_text: synthesisArgs!.query_text, as_of: synthesisArgs!.as_of });
     } else throw new Error('Unknown Agent command');
     process.stdout.write(`${JSON.stringify(output)}\n`);
   } finally { runtime.close(); }

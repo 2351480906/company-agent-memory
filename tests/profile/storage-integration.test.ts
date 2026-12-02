@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { riskStatusSchema, trackingStatusSchema } from '../../src/domain/taxonomy.js';
@@ -27,6 +28,8 @@ const authB = {
   authorized_company_ids: ['cmp_002'],
   capabilities: ['read' as const, 'write' as const],
 };
+
+const supported = (text: string, citationKeys: string[] = ['MREF_1']) => ({ text, citation_keys: citationKeys });
 
 async function setupRealWorld() {
   const root = await temporaryDirectory('profile-storage-int-');
@@ -58,6 +61,48 @@ async function setupRealWorld() {
 }
 
 describe('CompanyProfile + real SourceStorage + real RetrievalService integration (T17–T21)', () => {
+  it('fails closed without invoking the model when an authoritative source file is corrupted', async () => {
+    const { root, db, store, retrieval } = await setupRealWorld();
+    const bytes = Buffer.from('【synthetic】公司主营精密制造。', 'utf8');
+    const ingested = await store.ingestDocument({
+      request_id: 'req_fault_doc', operation_id: 'op_fault_doc', subject: { type: 'company', id: 'cmp_001' }, auth: authA,
+      file: { filename: 'fault-source.md', content: bytes, sha256: createHash('sha256').update(bytes).digest('hex') },
+      metadata: { document_type: 'research_report', published_at: '2026-01-01T00:00:00.000Z', report_period: null },
+    });
+    if (ingested.status !== 'OK') throw new Error('Expected source ingest');
+    const sourceRef = { type: 'document_chunk' as const, document_id: ingested.data.document_id, chunk_id: ingested.data.chunk_ids[0]! };
+    const committed = await store.commitMemory({
+      request_id: 'req_fault_memory', operation_id: 'op_fault_memory', subject: { type: 'company', id: 'cmp_001' }, auth: authA,
+      retrieval_status: 'NO_MATCH',
+      proposal: {
+        action: 'ADD', subtype: 'new', target_memory_id: null, expected_version: null, change_reason: '受控来源故障回归', evidence_refs: [sourceRef],
+        proposed_memory: {
+          memory_category: 'company_profile', memory_type: 'company_fact', topic_key: 'main_business', title: '主营业务',
+          body: '公司主营精密制造[S1]。', source_refs: [sourceRef], related_memory_ids: [],
+        },
+      },
+    });
+    if (committed.status !== 'OK' && committed.status !== 'PARTIAL') throw new Error('Expected Memory publication');
+    const parsedPath = db.prepare('SELECT parsed_path FROM documents WHERE document_id=?').get(ingested.data.document_id)?.parsed_path;
+    if (typeof parsedPath !== 'string') throw new Error('Expected parsed path');
+    await unlink(join(root, parsedPath));
+
+    let modelCalls = 0;
+    const service = new DefaultCompanyProfile({
+      retrieval,
+      chatProvider: { model: 'must-not-run', async complete() { modelCalls += 1; return '{}'; } },
+    });
+    const beforeMemories = db.prepare('SELECT count(*) AS n FROM memories').get()?.n;
+    const beforeEvents = db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n;
+    const response = await service.generateCompanySynthesis({
+      request_id: 'req_fault_synthesis', subject: { type: 'company', id: 'cmp_001' }, auth: authA, query_text: '概括主营业务', as_of: null,
+    });
+    expect(response.status).toBe('ERROR');
+    expect(modelCalls).toBe(0);
+    expect(db.prepare('SELECT count(*) AS n FROM memories').get()?.n).toBe(beforeMemories);
+    expect(db.prepare('SELECT count(*) AS n FROM memory_events').get()?.n).toBe(beforeEvents);
+  });
+
   it('generates deterministic profile.md and Category-6 synthesis with strict zero-write invariant (T17, T18, T20, T21)', async () => {
     const { db, store, retrieval } = await setupRealWorld();
 
@@ -198,20 +243,30 @@ describe('CompanyProfile + real SourceStorage + real RetrievalService integratio
 
     const chatProvider: ChatCompletionProvider = {
       model: 'controlled-synthesis-test',
-      async complete() {
+      async complete(request) {
+        const prompt = request.messages[1]?.content ?? '';
+        const citationKeyFor = (memoryId: string) => {
+          const match = new RegExp(`citation_key: (MREF_[1-9][0-9]*), memory_id: ${memoryId},`).exec(prompt);
+          if (!match?.[1]) throw new Error(`Missing trusted citation key for ${memoryId}`);
+          return match[1];
+        };
+        const finKey = citationKeyFor(finId);
+        const riskKey = citationKeyFor(riskId);
         return JSON.stringify({
-          as_of_info: '截至2024年报及2025-03-20立案信息',
-          overall_stance:
+          as_of_info: supported('截至2024年报及2025-03-20立案信息', [finKey, riskKey]),
+          overall_stance: supported(
             '【已有事实】2024年营收18.60亿元（+22.37%），但公司存在尚在核查中的立案调查风险。【综合归纳】收入增长较快但合规风险待核验。',
+            [finKey, riskKey],
+          ),
           cross_dimension_clues: [
-            `财务增长（${finId}@v1）与贸易披露立案调查风险（${riskId}@v1）并存，需关注收入增长质量。`,
+            supported('财务增长与贸易披露立案调查风险并存，需关注收入增长质量。', [finKey, riskKey]),
           ],
           highlights_and_risks: {
-            highlights: [`2024年营收同比增长22.37%（${finId}@v1）。`],
-            risks_and_concerns: [`【核查中】立案调查处于 under_review 状态（${riskId}@v1）。`],
+            highlights: [supported('2024年营收同比增长22.37%。', [finKey])],
+            risks_and_concerns: [supported('【核查中】立案调查处于 under_review 状态。', [riskKey])],
           },
-          information_gaps: ['尚缺毛利率、现金流及立案最终调查结论。'],
-          follow_up_focus: ['持续跟踪监管立案调查进展。'],
+          information_gaps: [supported('尚缺毛利率、现金流及立案最终调查结论。', [finKey, riskKey])],
+          follow_up_focus: [supported('持续跟踪监管立案调查进展。', [riskKey])],
           cited_memory_refs: [
             {
               memory_id: finId,
@@ -405,12 +460,12 @@ describe('CompanyProfile + real SourceStorage + real RetrievalService integratio
       async complete(req) {
         capturedPrompts.push(req.messages[1]?.content ?? '');
         return JSON.stringify({
-          as_of_info: '截至V1历史时间点',
-          overall_stance: '【已有事实】截至该时点，公司主营传统铝合金压铸件。',
+          as_of_info: supported('截至V1历史时间点'),
+          overall_stance: supported('【已有事实】截至该时点，公司主营传统铝合金压铸件。'),
           cross_dimension_clues: [],
-          highlights_and_risks: { highlights: ['传统压铸主业稳定'], risks_and_concerns: [] },
-          information_gaps: ['尚缺该时点后的业务演进信息'],
-          follow_up_focus: ['关注后续产品线拓展'],
+          highlights_and_risks: { highlights: [supported('传统压铸主业稳定')], risks_and_concerns: [] },
+          information_gaps: [supported('尚缺该时点后的业务演进信息')],
+          follow_up_focus: [supported('关注后续产品线拓展')],
           cited_memory_refs: [
             {
               memory_id: memId,

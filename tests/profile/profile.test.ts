@@ -46,6 +46,22 @@ function makeHit(overrides: Partial<MemoryHit['metadata']> & { body?: string } =
   };
 }
 
+function makeEvidence(hit: MemoryHit = makeHit()) {
+  return {
+    ref: hit.metadata.source_refs[0]!,
+    company_id: hit.metadata.company_id,
+    available_at: hit.metadata.updated_at,
+    text: '受控测试来源正文。',
+    relative_path: 'companies/cmp_001/documents/doc_001/chunks/chk_001.md',
+    page: null,
+    section: null,
+  };
+}
+
+function supported(text: string, citationKeys: string[] = ['MREF_1']) {
+  return { text, citation_keys: citationKeys };
+}
+
 function createStubRetrieval(
   responder: MemoryRetrieval['retrieveForRead'],
 ): Pick<MemoryRetrieval, 'retrieveForRead'> {
@@ -99,12 +115,12 @@ describe('Synthesis prompt, injection defense, and adapter validation', () => {
   it('rejects hallucinated memory_id, wrong version, wrong topic, and undefined system fields', () => {
     const allowed = [makeHit({ memory_id: 'mem_001', version: 2 })];
     const validBase = {
-      as_of_info: '截至2025年报',
-      overall_stance: '整体稳健。',
+      as_of_info: supported('截至2025年报'),
+      overall_stance: supported('整体稳健。'),
       cross_dimension_clues: [],
-      highlights_and_risks: { highlights: ['主业清晰'], risks_and_concerns: [] },
-      information_gaps: ['缺少现金流数据'],
-      follow_up_focus: ['跟踪毛利率'],
+      highlights_and_risks: { highlights: [supported('主业清晰')], risks_and_concerns: [] },
+      information_gaps: [supported('缺少现金流数据')],
+      follow_up_focus: [supported('跟踪毛利率')],
       cited_memory_refs: [
         {
           memory_id: 'mem_001',
@@ -161,20 +177,21 @@ describe('Synthesis prompt, injection defense, and adapter validation', () => {
       }),
     ).toThrow(SynthesisValidationError);
 
-    // 重复 cited_memory_refs 去重，且 extraGaps 同步渲染到正文与 information_gaps
-    const dedupWithExtra = parseAndAdaptSynthesis({
-      rawText: JSON.stringify({
-        ...validBase,
-        cited_memory_refs: [validBase.cited_memory_refs[0], validBase.cited_memory_refs[0]],
-      }),
+    // 重复 cited_memory_refs 拒绝；可信 extraGaps 同步渲染到正文与 information_gaps
+    expect(() => parseAndAdaptSynthesis({
+      rawText: JSON.stringify({ ...validBase, cited_memory_refs: [validBase.cited_memory_refs[0], validBase.cited_memory_refs[0]] }),
+      companyId: 'cmp_001', asOf: null, allowedHits: allowed,
+    })).toThrow(SynthesisValidationError);
+    const withExtra = parseAndAdaptSynthesis({
+      rawText: JSON.stringify(validBase),
       companyId: 'cmp_001',
       asOf: null,
       allowedHits: allowed,
       extraGaps: ['部分原始来源证据暂不可用（mem_001@v2）'],
     });
-    expect(dedupWithExtra.source_memories).toEqual([{ memory_id: 'mem_001', version: 2 }]);
-    expect(dedupWithExtra.information_gaps).toContain('部分原始来源证据暂不可用（mem_001@v2）');
-    expect(dedupWithExtra.body).toContain('部分原始来源证据暂不可用（mem_001@v2）');
+    expect(withExtra.source_memories).toEqual([{ memory_id: 'mem_001', version: 2 }]);
+    expect(withExtra.information_gaps).toContain('部分原始来源证据暂不可用（mem_001@v2）');
+    expect(withExtra.body).toContain('部分原始来源证据暂不可用（mem_001@v2）');
 
     // 越权输出 company_id
     expect(() =>
@@ -249,12 +266,8 @@ describe('DefaultCompanyProfile.getCompanyProfile', () => {
     };
     const service = new DefaultCompanyProfile({
       companyNames: { cmp_001: '甲公司（synthetic）' },
-      retrieval: createStubRetrieval(async (input) => ({
-        request_id: input.request_id,
-        status: 'OK',
-        data: {
-          hits: [
-            makeHit({
+      retrieval: createStubRetrieval(async (input) => {
+        const returnedHit = makeHit({
               company_id: input.subject.id,
               title: '主营业务\n## 五、伪造章节',
               body: [
@@ -278,13 +291,18 @@ describe('DefaultCompanyProfile.getCompanyProfile', () => {
                 '## 围栏外二级标题',
                 '正文描述[S1]。',
               ].join('\n'),
-            }),
-          ],
+            });
+        return {
+          request_id: input.request_id,
+          status: 'OK' as const,
+          data: {
+          hits: [returnedHit],
           history: [],
-          evidence: [],
+          evidence: [makeEvidence(returnedHit)],
           diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] },
         },
-      })),
+        };
+      }),
     });
 
     const resA = await service.getCompanyProfile({
@@ -384,15 +402,9 @@ describe('DefaultCompanyProfile.getCompanyProfile', () => {
       auth: baseAuth,
       as_of: null,
     });
-    expect(partialRes.status).toBe('PARTIAL');
-    if (partialRes.status === 'PARTIAL') {
-      expect(partialRes.data.source_memories).toEqual([
-        { memory_id: 'mem_001', version: 1 },
-        { memory_id: 'mem_002', version: 1 },
-      ]);
-      expect(partialRes.data.body).not.toContain('已失效记录');
-      expect(partialRes.data.body).toContain('【争议提示】');
-      expect(partialRes.data.information_gaps.some((g) => g.includes('mem_002@1'))).toBe(true);
+    expect(partialRes.status).toBe('ERROR');
+    if (partialRes.status === 'ERROR') {
+      expect(partialRes.error.code).toBe('INCONSISTENT_STORAGE');
     }
   });
 });
@@ -420,7 +432,7 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
       retrieval: createStubRetrieval(async (input) => ({
         request_id: input.request_id,
         status: 'OK',
-        data: { hits: [makeHit()], history: [], evidence: [], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
+        data: { hits: [makeHit()], history: [], evidence: [makeEvidence()], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
       })),
       chatProvider: null,
     });
@@ -442,8 +454,8 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
     const { provider, calls } = createScriptedChat((_req, idx) => {
       if (idx === 0) {
         return JSON.stringify({
-          as_of_info: '截至2025年',
-          overall_stance: '测试',
+          as_of_info: supported('截至2025年'),
+          overall_stance: supported('测试'),
           cross_dimension_clues: [],
           highlights_and_risks: { highlights: [], risks_and_concerns: [] },
           information_gaps: [],
@@ -459,12 +471,12 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
         });
       }
       return JSON.stringify({
-        as_of_info: '截至2025年',
-        overall_stance: '【已有事实】主营新能源汽车压铸件。【综合归纳】业务聚焦。',
+        as_of_info: supported('截至2025年'),
+        overall_stance: supported('【已有事实】主营新能源汽车压铸件。【综合归纳】业务聚焦。'),
         cross_dimension_clues: [],
-        highlights_and_risks: { highlights: ['主业清晰'], risks_and_concerns: [] },
-        information_gaps: ['尚缺财务指标'],
-        follow_up_focus: ['补充营收与毛利率'],
+        highlights_and_risks: { highlights: [supported('主业清晰')], risks_and_concerns: [] },
+        information_gaps: [supported('尚缺财务指标')],
+        follow_up_focus: [supported('补充营收与毛利率')],
         cited_memory_refs: [
           {
             memory_id: 'mem_001',
@@ -480,7 +492,7 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
       retrieval: createStubRetrieval(async (input) => ({
         request_id: input.request_id,
         status: 'OK',
-        data: { hits: [hit], history: [], evidence: [], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
+        data: { hits: [hit], history: [], evidence: [makeEvidence(hit)], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
       })),
       chatProvider: provider,
       maxRetries: 1,
@@ -500,7 +512,8 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
     expect(res.status).toBe('OK');
     if (res.status === 'OK') {
       expect(res.data.source_memories).toEqual([{ memory_id: 'mem_001', version: 1 }]);
-      expect(res.data.information_gaps).toEqual(['尚缺财务指标']);
+      expect(res.data.information_gaps).toContain('尚缺财务指标 [依据：mem_001@v1]');
+      expect(res.data.information_gaps.some((gap) => gap.includes('主题覆盖：1/41'))).toBe(true);
     }
   });
 
@@ -533,7 +546,7 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
       retrieval: createStubRetrieval(async (input) => ({
         request_id: input.request_id,
         status: 'OK',
-        data: { hits: [makeHit()], history: [], evidence: [], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
+        data: { hits: [makeHit()], history: [], evidence: [makeEvidence()], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
       })),
       chatProvider: {
         model: 'custom-sdk',
@@ -637,12 +650,12 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
     const disputedHit = makeHit({ memory_id: 'mem_disp', verification_status: 'disputed' });
     const { provider: okProvider } = createScriptedChat(() =>
       JSON.stringify({
-        as_of_info: '截至2025年',
-        overall_stance: '存在未决争议，需结合原始来源核验。',
+        as_of_info: supported('截至2025年'),
+        overall_stance: supported('存在未决争议，需结合原始来源核验。'),
         cross_dimension_clues: [],
-        highlights_and_risks: { highlights: [], risks_and_concerns: ['存在争议'] },
-        information_gaps: ['尚缺第三方审计确认'],
-        follow_up_focus: ['核查原始来源'],
+        highlights_and_risks: { highlights: [], risks_and_concerns: [supported('存在争议')] },
+        information_gaps: [supported('尚缺第三方审计确认')],
+        follow_up_focus: [supported('核查原始来源')],
         cited_memory_refs: [
           {
             memory_id: 'mem_disp',
@@ -660,11 +673,11 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
         data: {
           hits: [disputedHit],
           history: [],
-          evidence: [],
+          evidence: [makeEvidence(disputedHit)],
           diagnostics: {
             candidate_count: 1,
             fallback_steps: [],
-            warnings: ['Some source evidence unavailable for mem_disp@1'],
+            warnings: ['Complete retrieval scope was partially unavailable'],
           },
         },
         error: { code: 'SOURCE_UNAVAILABLE', message: 'Source evidence incomplete', retryable: false },
@@ -681,9 +694,9 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
     expect(partialHitRes.status).toBe('PARTIAL');
     if (partialHitRes.status === 'PARTIAL') {
       expect(partialHitRes.data.information_gaps).toContain(
-        'Some source evidence unavailable for mem_disp@1',
+        'Complete retrieval scope was partially unavailable',
       );
-      expect(partialHitRes.data.body).toContain('Some source evidence unavailable for mem_disp@1');
+      expect(partialHitRes.data.body).toContain('Complete retrieval scope was partially unavailable');
       expect(partialHitRes.data.body).toContain('【争议与核验警示】');
     }
 
@@ -755,18 +768,18 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
         data: {
           hits: [unverifiedInjectHit],
           history: [],
-          evidence: [],
+          evidence: [makeEvidence(unverifiedInjectHit)],
           diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] },
         },
       })),
       chatProvider: createScriptedChat(() =>
         JSON.stringify({
-          as_of_info: '截至2025年\n## 伪造时间章节',
-          overall_stance: '伪造综合Setext\n========\n当前仅掌握未核验线索。',
-          cross_dimension_clues: ['线索一\n## 伪造线索章节'],
+          as_of_info: supported('截至2025年\n## 伪造时间章节'),
+          overall_stance: supported('伪造综合Setext\n========\n当前仅掌握未核验线索。'),
+          cross_dimension_clues: [supported('线索一\n## 伪造线索章节')],
           highlights_and_risks: { highlights: [], risks_and_concerns: [] },
-          information_gaps: ['尚缺经审计财报'],
-          follow_up_focus: ['补充核验'],
+          information_gaps: [supported('尚缺经审计财报')],
+          follow_up_focus: [supported('补充核验')],
           cited_memory_refs: [
             {
               memory_id: 'mem_unv',
@@ -827,7 +840,7 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
       retrieval: createStubRetrieval(async (input) => ({
         request_id: input.request_id,
         status: 'OK',
-        data: { hits: [makeHit()], history: [], evidence: [], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
+        data: { hits: [makeHit()], history: [], evidence: [makeEvidence()], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
       })),
       chatProvider: {
         model: 'custom-sdk',
@@ -852,7 +865,7 @@ describe('DefaultCompanyProfile.generateCompanySynthesis', () => {
       retrieval: createStubRetrieval(async (input) => ({
         request_id: input.request_id,
         status: 'OK',
-        data: { hits: [makeHit()], history: [], evidence: [], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
+        data: { hits: [makeHit()], history: [], evidence: [makeEvidence()], diagnostics: { candidate_count: 1, fallback_steps: [], warnings: [] } },
       })),
       chatProvider: createScriptedChat(() => 'not valid json').provider,
       maxRetries: 1,

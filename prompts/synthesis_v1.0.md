@@ -15,7 +15,8 @@
 4. **只做观察与串联，不替代人工审查结论，不回写正式记忆库**
    - 输出仅供当前会话展示或辅助 Agent 回答，不作为新的正式记忆落盘，不创建风险对象，不修改任何记忆状态。
 5. **来源引用精确可追溯（严格白名单）**
-   - `cited_memory_refs` 至少包含 1 条，且**只能**引用输入记忆清单中真实存在的记录，其 `memory_id`、`version`、`memory_category`、`topic_key` 四项必须与输入完全一致，严禁编造或改写版本号。
+   - 程序为每条可用记忆分配 `MREF_n` 请求级引用键。所有事实与综合归纳段落的 `citation_keys` 至少包含一个白名单引用键，严禁编造、改写或仅在正文中伪造引用标记。
+   - `cited_memory_refs` 必须与所有段落实际使用的引用键精确对应，且每项 `memory_id`、`version`、`memory_category`、`topic_key` 四项必须与输入完全一致。
 6. **严禁越权输出系统字段**
    - 严禁输出 `company_id`、`generated_at`、`as_of`、`lifecycle_status`、`verification_status`、`risk_status`、`confidence` 等任何未在下方输出结构中定义的字段（`company_id` 等可信身份由程序注入）。
 
@@ -23,38 +24,36 @@
 
 必须直接输出一个合法的 JSON 对象，不要包含 Markdown 代码块外的多余解释，严格包含以下 7 个键：
 
-- `as_of_info`（非空字符串）：概括本次观察所依据记忆涵盖的主要报告期或最新时间节点。
-- `overall_stance`（非空字符串）：用精炼段落给出企业整体经营态势与核心关注判断（明确区分已有事实与综合归纳）。
-- `cross_dimension_clues`（字符串数组）：串联不同类别或不同主题之间的关联线索（如财务表现变化、重大事件/跟踪事项进展与审查核查发现之间的联系）；若无明显跨维度线索，输出 `[]`。
+- `as_of_info`（段落对象）：`text` 概括观察时间，`citation_keys` 至少含一个白名单引用键。
+- `overall_stance`（段落对象）：`text` 给出整体态势，`citation_keys` 至少含一个白名单引用键。
+- `cross_dimension_clues`（段落对象数组）：每项包含 `text` 与非空 `citation_keys`；无明显线索时输出 `[]`。
 - `highlights_and_risks`（对象）：
-  - `highlights`（字符串数组）：有记忆依据的积极信号或核心亮点；无时输出 `[]`。
-  - `risks_and_concerns`（字符串数组）：需关注的风险、争议或未决事项（明确区分已解决与未决、已核实与待验证/争议）；无时输出 `[]`。
-- `information_gaps`（字符串数组）：指出当前记忆中缺失的关键数据、尚未落地的核查/回复、争议未决点或时间空档；无明显缺口时输出 `[]`。
-- `follow_up_focus`（字符串数组）：给出后续可重点跟进的观察或核查方向；无时输出 `[]`。
+  - `highlights`、`risks_and_concerns` 均为段落对象数组，每项 `citation_keys` 非空；无时输出 `[]`。
+- `information_gaps`、`follow_up_focus`（段落对象数组）：每项包含 `text` 与 `citation_keys`；纯缺口或建议可以使用空引用数组，但不得夹带无引用事实。
 - `cited_memory_refs`（非空数组）：本次综合观察实际依据的正式记忆清单，每项严格包含 `memory_id`、`version`（正整数）、`memory_category`、`topic_key`，去重。
 
 ## 三、输出样例
 
 ```json
 {
-  "as_of_info": "截至2024年报及2026-04-10工作记录",
-  "overall_stance": "【已有事实】公司2024年营收保持双位数增长，但第一大客户占比较高且核查发现客户已引入备选供应商。【综合归纳】短期成长性较好，但大客户依赖稳定性需重点持续核验。",
+  "as_of_info": {"text": "截至2024年报及2026-04-10工作记录", "citation_keys": ["MREF_1", "MREF_2"]},
+  "overall_stance": {"text": "【已有事实】公司2024年营收保持双位数增长，但第一大客户占比较高且核查发现客户已引入备选供应商。【综合归纳】短期成长性较好，但大客户依赖稳定性需重点持续核验。", "citation_keys": ["MREF_1", "MREF_2"]},
   "cross_dimension_clues": [
-    "经营财务特征（mem_002@v1）显示第一大客户占比达34.20%，与历史审查记录（mem_005@v1）中客户已引入备选供应商的核查发现相互印证，提示客户结构稳定性存在不确定性。"
+    {"text": "经营财务特征与历史审查记录共同提示客户结构稳定性存在不确定性。", "citation_keys": ["MREF_1", "MREF_2"]}
   ],
   "highlights_and_risks": {
     "highlights": [
-      "2024年度营业收入同比增长22.37%，新能源压铸件主业扩张较快（mem_002@v1）。"
+      {"text": "2024年度营业收入同比增长22.37%，新能源压铸件主业扩张较快。", "citation_keys": ["MREF_1"]}
     ],
     "risks_and_concerns": [
-      "【待核实】第一大客户稳定性存在企业自述与核查发现不一致的情况，尚待进一步函证确认（mem_005@v1）。"
+      {"text": "【待核实】第一大客户稳定性存在企业自述与核查发现不一致的情况。", "citation_keys": ["MREF_2"]}
     ]
   },
   "information_gaps": [
-    "尚缺第一大客户近三年采购份额变化明细及2025年报数据。"
+    {"text": "尚缺第一大客户近三年采购份额变化明细及2025年报数据。", "citation_keys": []}
   ],
   "follow_up_focus": [
-    "跟进向公司发函要求补充披露第一大客户近三年份额变化后的回复情况。"
+    {"text": "跟进向公司发函要求补充披露第一大客户近三年份额变化后的回复情况。", "citation_keys": ["MREF_2"]}
   ],
   "cited_memory_refs": [
     {

@@ -5,12 +5,22 @@ import * as c from '../domain/contracts.js';
 import type { ChatCompletionProvider } from '../providers/llm-chat.js';
 import type { EmbeddingProvider } from '../providers/embedding.js';
 import { DefaultMemoryExtraction } from '../extraction/index.js';
+import { DefaultCompanyProfile, type CompanyNameResolver } from '../profile/index.js';
 import { RetrievalService } from '../retrieval/service.js';
 import { openStorageDatabase } from '../storage/database.js';
 import type { StateApprover } from '../storage/memory-store.js';
 import { SourceStorage } from '../storage/source-store.js';
 import { DefaultMemoryUpdate } from '../update/index.js';
+import {
+  companyProfileRequestSchema,
+  companySynthesisRequestSchema,
+  type AgentProfileObservability,
+  type CompanyProfileRequest,
+  type CompanySynthesisRequest,
+} from './profile-workflow.js';
 import { researchRequestSchema, runResearchQuery, type ResearchRequest, type ResearchResult } from './query-workflow.js';
+
+export type { AgentProfileObservability, CompanyProfileRequest, CompanySynthesisRequest } from './profile-workflow.js';
 
 type Header = { request_id: string; subject: { type: 'company'; id: string }; auth: c.AuthContext };
 type Commit = c.CommitMemoryInput;
@@ -32,6 +42,12 @@ export interface AgentRuntimeOptions {
   now?: () => Date;
   allowHumanFeedbackExtraction?: boolean;
   maxResearchPromptBytes?: number;
+  /** Optional trusted company display name map; never accepted per request. */
+  companyNames?: Readonly<Record<string, string>>;
+  /** Optional trusted company display name resolver; never accepted per request. */
+  resolveCompanyName?: CompanyNameResolver;
+  /** Optional structured observability sink for Profile / Synthesis calls. */
+  onProfileObserve?: (event: AgentProfileObservability) => void;
 }
 
 export interface AgentRequest {
@@ -138,23 +154,34 @@ export class AgentRuntime {
   private readonly extraction: DefaultMemoryExtraction;
   private readonly retrieval: RetrievalService;
   private readonly update: DefaultMemoryUpdate;
+  private readonly profile: DefaultCompanyProfile;
   private readonly researchProvider: ChatCompletionProvider | null;
   private readonly now: () => Date;
   private readonly resolveSubjectKey: AgentRuntimeOptions['resolveSubjectKey'];
   private readonly resolveTargetMemoryIds: AgentRuntimeOptions['resolveTargetMemoryIds'];
+  private readonly onProfileObserve: AgentRuntimeOptions['onProfileObserve'];
   private readonly decisionTails = new Map<string, Promise<void>>();
   private readonly sessionTails = new Map<string, Promise<void>>();
   private closed = false;
 
   private constructor(private readonly storage: SourceStorage, private readonly auth: c.AuthContext, options: AgentRuntimeOptions) {
     const chatProvider = options.allowModelOutbound ? options.chatProvider : null;
+    const frozenCompanyNames = options.companyNames ? Object.freeze({ ...options.companyNames }) : undefined;
     this.researchProvider = chatProvider;
     this.extraction = new DefaultMemoryExtraction({ storage, chatProvider });
     this.retrieval = new RetrievalService(storage);
     this.update = new DefaultMemoryUpdate({ chatProvider });
     this.now = options.now ?? (() => new Date());
+    this.profile = new DefaultCompanyProfile({
+      retrieval: this.retrieval,
+      chatProvider,
+      ...(frozenCompanyNames ? { companyNames: frozenCompanyNames } : {}),
+      ...(options.resolveCompanyName ? { resolveCompanyName: options.resolveCompanyName } : {}),
+      now: this.now,
+    });
     this.resolveSubjectKey = options.resolveSubjectKey;
     this.resolveTargetMemoryIds = options.resolveTargetMemoryIds;
+    this.onProfileObserve = options.onProfileObserve;
     this.allowModelOutbound = options.allowModelOutbound;
     this.modelAvailable = chatProvider !== null;
     this.allowHumanFeedbackExtraction = options.allowHumanFeedbackExtraction === true;
@@ -234,6 +261,190 @@ export class AgentRuntime {
 
   private empty(request: AgentRequest, failure: Failure): AgentReport {
     return { request_id: request?.request_id ?? 'invalid_request', company_id: request?.subject?.id ?? 'unknown', status: 'failed', source_operation_id: request?.source_operation_id ?? 'invalid_operation', source_refs: [], extracted_count: 0, extraction_failures: [], candidates: [], unprocessed_candidate_ids: [], failure };
+  }
+
+  private emitProfileObserve(event: AgentProfileObservability): void {
+    if (!this.onProfileObserve) return;
+    try { this.onProfileObserve(event); } catch { /* Observability callback must never alter formal results. */ }
+  }
+
+  async getCompanyProfile(request: CompanyProfileRequest): Promise<c.CompanyProfileResult> {
+    const started = performance.now();
+    const raw = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : {};
+    const requestId = responseRequestId(typeof raw.request_id === 'string' ? raw.request_id : '');
+    const subjectForObservation = c.subjectSchema.safeParse(raw.subject);
+    const companyId = subjectForObservation.success && subjectForObservation.data.type === 'company'
+      ? subjectForObservation.data.id
+      : 'unknown';
+    const fail = (
+      status: 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
+      code: z.infer<typeof c.errorCodeSchema>,
+      message: string,
+      asOf: string | null = null,
+    ): c.CompanyProfileResult => {
+      const result = c.companyProfileResultSchema.parse({
+        request_id: requestId,
+        status,
+        error: { code, message, retryable: false },
+      });
+      this.emitProfileObserve({
+        operation: 'getCompanyProfile',
+        request_id: result.request_id,
+        company_id: companyId,
+        as_of: asOf,
+        status: result.status,
+        error_code: code,
+        principal_id: this.auth.principal_id,
+        actor_type: this.auth.actor_type,
+        model: null,
+        token_usage: null,
+        elapsed_ms: Math.max(0, performance.now() - started),
+      });
+      return result;
+    };
+    const checked = this.gate(request, 'read');
+    if ('failure' in checked) {
+      return fail(
+        checked.failure.status as 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
+        checked.failure.code as z.infer<typeof c.errorCodeSchema>,
+        checked.failure.message,
+      );
+    }
+    const parsed = companyProfileRequestSchema.safeParse(request);
+    if (!parsed.success) return fail('INVALID_INPUT', 'INVALID_INPUT', 'Invalid company profile request');
+    let rawResult: c.CompanyProfileResult;
+    try {
+      rawResult = await this.profile.getCompanyProfile({ ...checked.header, as_of: parsed.data.as_of });
+    } catch {
+      return fail('ERROR', 'INTERNAL_ERROR', 'Company profile execution failed', parsed.data.as_of);
+    }
+    const verified = c.companyProfileResultSchema.safeParse(rawResult);
+    if (!verified.success || verified.data.request_id !== checked.header.request_id) {
+      return fail('ERROR', 'INCONSISTENT_STORAGE', 'Company profile returned an invalid contract envelope', parsed.data.as_of);
+    }
+    const result = verified.data;
+    if (
+      'data' in result &&
+      result.data !== undefined &&
+      (result.data.company_id !== checked.header.subject.id || result.data.as_of !== parsed.data.as_of)
+    ) {
+      return fail(
+        'ERROR',
+        'INCONSISTENT_STORAGE',
+        'Company profile result does not match the requested company or as_of',
+        parsed.data.as_of,
+      );
+    }
+    this.emitProfileObserve({
+      operation: 'getCompanyProfile',
+      request_id: result.request_id,
+      company_id: checked.header.subject.id,
+      as_of: parsed.data.as_of,
+      status: result.status,
+      error_code: 'error' in result ? result.error.code : null,
+      principal_id: checked.header.auth.principal_id,
+      actor_type: checked.header.auth.actor_type,
+      model: null,
+      token_usage: null,
+      elapsed_ms: Math.max(0, performance.now() - started),
+    });
+    return result;
+  }
+
+  async generateCompanySynthesis(request: CompanySynthesisRequest): Promise<c.CompanySynthesisResult> {
+    const started = performance.now();
+    const raw = request && typeof request === 'object' && !Array.isArray(request) ? request as Record<string, unknown> : {};
+    const requestId = responseRequestId(typeof raw.request_id === 'string' ? raw.request_id : '');
+    const subjectForObservation = c.subjectSchema.safeParse(raw.subject);
+    const companyId = subjectForObservation.success && subjectForObservation.data.type === 'company'
+      ? subjectForObservation.data.id
+      : 'unknown';
+    const fail = (
+      status: 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
+      code: z.infer<typeof c.errorCodeSchema>,
+      message: string,
+      asOf: string | null = null,
+    ): c.CompanySynthesisResult => {
+      const result = c.companySynthesisResultSchema.parse({
+        request_id: requestId,
+        status,
+        error: { code, message, retryable: false },
+      });
+      this.emitProfileObserve({
+        operation: 'generateCompanySynthesis',
+        request_id: result.request_id,
+        company_id: companyId,
+        as_of: asOf,
+        status: result.status,
+        error_code: code,
+        principal_id: this.auth.principal_id,
+        actor_type: this.auth.actor_type,
+        model: null,
+        token_usage: null,
+        elapsed_ms: Math.max(0, performance.now() - started),
+      });
+      return result;
+    };
+    const checked = this.gate(request, 'read');
+    if ('failure' in checked) {
+      return fail(
+        checked.failure.status as 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'ERROR',
+        checked.failure.code as z.infer<typeof c.errorCodeSchema>,
+        checked.failure.message,
+      );
+    }
+    const parsed = companySynthesisRequestSchema.safeParse(request);
+    if (!parsed.success) return fail('INVALID_INPUT', 'INVALID_INPUT', 'Invalid company synthesis request');
+    const modelFailure = this.modelGate();
+    if (modelFailure) {
+      return fail(
+        modelFailure.status as 'FORBIDDEN' | 'ERROR',
+        modelFailure.code as z.infer<typeof c.errorCodeSchema>,
+        modelFailure.message,
+        parsed.data.as_of,
+      );
+    }
+    let rawResult: c.CompanySynthesisResult;
+    try {
+      rawResult = await this.profile.generateCompanySynthesis({
+        ...checked.header,
+        query_text: parsed.data.query_text,
+        as_of: parsed.data.as_of,
+      });
+    } catch {
+      return fail('ERROR', 'INTERNAL_ERROR', 'Company synthesis execution failed', parsed.data.as_of);
+    }
+    const verified = c.companySynthesisResultSchema.safeParse(rawResult);
+    if (!verified.success || verified.data.request_id !== checked.header.request_id) {
+      return fail('ERROR', 'INCONSISTENT_STORAGE', 'Company synthesis returned an invalid contract envelope', parsed.data.as_of);
+    }
+    const result = verified.data;
+    if (
+      'data' in result &&
+      result.data !== undefined &&
+      (result.data.company_id !== checked.header.subject.id || result.data.as_of !== parsed.data.as_of)
+    ) {
+      return fail(
+        'ERROR',
+        'INCONSISTENT_STORAGE',
+        'Company synthesis result does not match the requested company or as_of',
+        parsed.data.as_of,
+      );
+    }
+    this.emitProfileObserve({
+      operation: 'generateCompanySynthesis',
+      request_id: result.request_id,
+      company_id: checked.header.subject.id,
+      as_of: parsed.data.as_of,
+      status: result.status,
+      error_code: 'error' in result ? result.error.code : null,
+      principal_id: checked.header.auth.principal_id,
+      actor_type: checked.header.auth.actor_type,
+      model: this.researchProvider?.model ?? null,
+      token_usage: null,
+      elapsed_ms: Math.max(0, performance.now() - started),
+    });
+    return result;
   }
 
   async ask(request: ResearchRequest): Promise<ResearchResult> {

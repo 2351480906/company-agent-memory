@@ -8,6 +8,7 @@
 import type { MemoryHit } from '../domain/memory.js';
 import type { MemoryCategory } from '../domain/taxonomy.js';
 import { categoryTopics } from '../domain/taxonomy.js';
+import { analyzeMemoryCoverage } from './coverage-analysis.js';
 
 export interface RenderedProfile {
   body: string;
@@ -238,9 +239,11 @@ export function renderCompanyProfile(params: {
   generatedAt: string;
   asOf: string | null;
   hits: readonly MemoryHit[];
+  untraceableMemoryKeys?: readonly string[];
   extraGaps?: readonly string[];
 }): RenderedProfile {
   const activeHits = params.hits.filter((hit) => hit.metadata.lifecycle_status === 'active');
+  const untraceableMemoryKeys = new Set(params.untraceableMemoryKeys ?? []);
 
   // 按五类固定顺序 -> 分类内主题顺序 -> memory_id 确定性排序
   const sortedHits = [...activeHits].sort((a, b) => {
@@ -282,6 +285,9 @@ export function renderCompanyProfile(params: {
       informationGaps.push(msg);
     }
   };
+
+  const coverage = analyzeMemoryCoverage(sortedHits);
+  for (const limitation of coverage.limitations) addGap(limitation);
 
   for (const cat of ['company_profile', 'financial_characteristics'] as const) {
     const coveredTopics = new Set(hitsByCategory.get(cat)!.map((h) => h.metadata.topic_key));
@@ -326,6 +332,14 @@ export function renderCompanyProfile(params: {
     }`,
   );
   lines.push('- 说明：本总览为基于前五类正式记忆按需汇总的派生视图，不是独立权威事实来源，亦非第六类企业综合观察。');
+  lines.push('');
+  lines.push('## 主题覆盖与缺口');
+  lines.push('');
+  lines.push(`- 主题覆盖：${coverage.coveredCount}/${coverage.totalCount}`);
+  lines.push('- 解释：未记录不等于不存在；知识缺口不等于执行失败。');
+  for (const item of coverage.missingByCategory) {
+    lines.push(`- ${item.category} 未覆盖：${item.topics.length > 0 ? item.topics.join('、') : '无'}`);
+  }
 
   for (const category of CATEGORY_ORDER) {
     lines.push('');
@@ -366,6 +380,10 @@ export function renderCompanyProfile(params: {
       if (timeDesc) metaTags.push(timeDesc);
       metaTags.push(`来源引用数：${m.source_refs.length}`);
       lines.push(`- 元信息：${metaTags.join(' ｜ ')}`);
+
+      if (untraceableMemoryKeys.has(`${m.memory_id}@${m.version}`)) {
+        lines.push('> 【来源不可追溯】该正式记忆的部分或全部来源当前不可用；保留正文展示，但不得将其用于综合分析。');
+      }
 
       if (m.verification_status === 'disputed') {
         lines.push('> 【争议提示】该记忆处于 disputed 状态，包含尚未裁决的矛盾证据，请结合双方原始来源核实。');

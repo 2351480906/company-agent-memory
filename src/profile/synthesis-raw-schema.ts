@@ -7,6 +7,17 @@ import { idSchema } from '../domain/primitives.js';
 import { categoryTopics, memoryCategorySchema } from '../domain/taxonomy.js';
 
 const nonEmptyString = z.string().trim().min(1);
+const citationKey = z.string().regex(/^MREF_[1-9][0-9]*$/);
+
+const supportedPassage = z.object({
+  text: nonEmptyString,
+  citation_keys: z.array(citationKey).min(1),
+}).strict();
+
+const optionalSupportPassage = z.object({
+  text: nonEmptyString,
+  citation_keys: z.array(citationKey),
+}).strict();
 
 export const rawCitedMemoryRefSchema = z
   .object({
@@ -29,17 +40,17 @@ export const rawCitedMemoryRefSchema = z
 
 export const rawSynthesisResultSchema = z
   .object({
-    as_of_info: nonEmptyString,
-    overall_stance: nonEmptyString,
-    cross_dimension_clues: z.array(nonEmptyString),
+    as_of_info: supportedPassage,
+    overall_stance: supportedPassage,
+    cross_dimension_clues: z.array(supportedPassage),
     highlights_and_risks: z
       .object({
-        highlights: z.array(nonEmptyString),
-        risks_and_concerns: z.array(nonEmptyString),
+        highlights: z.array(supportedPassage),
+        risks_and_concerns: z.array(supportedPassage),
       })
       .strict(),
-    information_gaps: z.array(nonEmptyString),
-    follow_up_focus: z.array(nonEmptyString),
+    information_gaps: z.array(optionalSupportPassage),
+    follow_up_focus: z.array(optionalSupportPassage),
     cited_memory_refs: z.array(rawCitedMemoryRefSchema).min(1),
   })
   .strict();
