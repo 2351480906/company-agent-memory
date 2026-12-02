@@ -37,6 +37,7 @@ import { ChatWorkspace } from './components/ChatWorkspace.js';
 import { RightMemoryPanel, type PanelMode, type PanelTab } from './components/RightMemoryPanel.js';
 import { MemoryLibraryWorkspace, type LibraryTab } from './components/MemoryLibraryWorkspace.js';
 import { MemoryDetailDrawer } from './components/MemoryDetailDrawer.js';
+import type { SourceKindFilter } from './components/SourceProvenanceView.js';
 
 export { PDF_POLL_CONFIG };
 
@@ -260,6 +261,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
   const [highlightedAnchor, setHighlightedAnchor] = useState<string | null>(null);
   const [sourceQuery, setSourceQuery] = useState('');
+  const [sourceKindFilter, setSourceKindFilter] = useState<SourceKindFilter>('all');
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
   const [drawerCompanyId, setDrawerCompanyId] = useState<string | null>(null);
   const [versionIndex, setVersionIndex] = useState(0);
@@ -707,6 +709,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     setPanelCompanyId(null);
     setHighlightedMemoryIds([]);
     setLatestCaptures([]);
+    setSourceKindFilter('all');
     setNotice('');
     setMobileNavOpen(false);
   };
@@ -718,6 +721,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       forceBumpEpoch: true,
       cancelMessage: '视图上下文已切换，原查询已取消。',
     });
+    setSourceKindFilter('all');
     setWorkspaceMode('library');
     setNotice('');
     setMobileNavOpen(false);
@@ -728,6 +732,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     setSelectedMemoryId(null);
     setSelectedRecord(null);
     setActiveEventId(null);
+    setSourceKindFilter('all');
     setWorkspaceMode('chat');
     setActiveSessionId(sessionId);
     activeSessionIdRef.current = sessionId;
@@ -1305,6 +1310,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     setSelectedSourceId(sourceId);
     setHighlightedAnchor(anchor);
     setSourceQuery('');
+    setSourceKindFilter('all');
     if (workspaceMode === 'library') {
       setLibraryCompanyId(companyId);
       setLibraryTab('sources');
@@ -1702,6 +1708,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             selectedSourceId={selectedSourceId}
             highlightedAnchor={highlightedAnchor}
             sourceQuery={sourceQuery}
+            sourceKindFilter={sourceKindFilter}
             uploadCompanyId={uploadCompanyId}
             pdfUploading={pdfUploading}
             preview={preview}
@@ -1716,6 +1723,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
               });
               setSelectedSourceId('');
               setHighlightedAnchor(null);
+              setSourceKindFilter('all');
             }}
             onChangeAsOf={(nextAsOf) => {
               applyContextSwitch(nextAsOf, {
@@ -1736,6 +1744,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
               setHighlightedAnchor(null);
             }}
             onSourceQueryChange={setSourceQuery}
+            onSourceKindFilterChange={(nextKind) => {
+              setSourceKindFilter(nextKind);
+              setHighlightedAnchor(null);
+            }}
             onUploadCompanyChange={setUploadCompanyId}
             onFileUpload={(file) => handleFileUpload(file, false)}
             onCancelPdfUpload={handleCancelPdfUpload}
@@ -1768,6 +1780,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           selectedSourceId={selectedSourceId}
           highlightedAnchor={highlightedAnchor}
           sourceQuery={sourceQuery}
+          sourceKindFilter={sourceKindFilter}
           uploadCompanyId={uploadCompanyId}
           pdfUploading={pdfUploading}
           preview={preview}
@@ -1782,6 +1795,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             });
             setSelectedSourceId('');
             setHighlightedAnchor(null);
+            setSourceKindFilter('all');
           }}
           onChangeTab={setLibraryTab}
           onChangeAsOf={(nextAsOf) => {
@@ -1804,6 +1818,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             setHighlightedAnchor(null);
           }}
           onSourceQueryChange={setSourceQuery}
+          onSourceKindFilterChange={(nextKind) => {
+            setSourceKindFilter(nextKind);
+            setHighlightedAnchor(null);
+          }}
           onUploadCompanyChange={setUploadCompanyId}
           onFileUpload={(file) => handleFileUpload(file, false)}
           onCancelPdfUpload={handleCancelPdfUpload}

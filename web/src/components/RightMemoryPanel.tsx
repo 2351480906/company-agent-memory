@@ -34,6 +34,14 @@ import {
   UploadIcon,
 } from './Icons.js';
 import { InlineSynthesisBlock } from './InlineSynthesisBlock.js';
+import {
+  filterSourcesByQueryAndKind,
+  SourceDetailCard,
+  SourceEmptyState,
+  SourceKindFilterBar,
+  SourceKindTag,
+  type SourceKindFilter,
+} from './SourceProvenanceView.js';
 import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadges.js';
 import { TurnMemoryTraceCard } from './TurnMemoryTraceCard.js';
 
@@ -68,6 +76,7 @@ export function RightMemoryPanel({
   selectedSourceId,
   highlightedAnchor,
   sourceQuery,
+  sourceKindFilter,
   uploadCompanyId,
   pdfUploading,
   preview,
@@ -83,6 +92,7 @@ export function RightMemoryPanel({
   onSelectEvent,
   onSelectSource,
   onSourceQueryChange,
+  onSourceKindFilterChange,
   onUploadCompanyChange,
   onFileUpload,
   onCancelPdfUpload,
@@ -110,6 +120,7 @@ export function RightMemoryPanel({
   selectedSourceId: string;
   highlightedAnchor: string | null;
   sourceQuery: string;
+  sourceKindFilter: SourceKindFilter;
   uploadCompanyId: string;
   pdfUploading: boolean;
   preview: LocalPreviewState | null;
@@ -125,6 +136,7 @@ export function RightMemoryPanel({
   onSelectEvent: (eventId: string) => void;
   onSelectSource: (sourceId: string) => void;
   onSourceQueryChange: (val: string) => void;
+  onSourceKindFilterChange: (kind: SourceKindFilter) => void;
   onUploadCompanyChange: (val: string) => void;
   onFileUpload: (file: File) => Promise<void>;
   onCancelPdfUpload: () => void;
@@ -450,13 +462,13 @@ export function RightMemoryPanel({
   const currentEvent =
     visibleEvents.find((evt) => evt.event_id === activeEventId) ?? visibleEvents[0] ?? null;
 
-  const visibleSources = sources.filter((doc) => {
-    if (!sourceQuery.trim()) return true;
-    const hay = `${doc.id} ${doc.title} ${doc.kind_label}`.toLowerCase();
-    return hay.includes(sourceQuery.trim().toLowerCase());
-  });
+  const { visibleSources, counts: sourceCounts } = filterSourcesByQueryAndKind(
+    sources,
+    sourceQuery,
+    sourceKindFilter,
+  );
   const activeSource =
-    visibleSources.find((s) => s.id === selectedSourceId) ?? visibleSources[0] ?? sources[0] ?? null;
+    visibleSources.find((s) => s.id === selectedSourceId) ?? visibleSources[0] ?? null;
 
   return (
     <aside
@@ -979,54 +991,45 @@ export function RightMemoryPanel({
 
             {renderPreviewBox()}
 
-            <div className="pill-filter-row">
-              {visibleSources.map((doc) => (
-                <button
-                  type="button"
-                  key={doc.id}
-                  className={`pill-btn ${activeSource?.id === doc.id ? 'active' : ''}`}
-                  title={doc.synthetic_note || undefined}
-                  onClick={() => onSelectSource(doc.id)}
-                >
-                  {doc.synthetic_note ? '【虚构材料】' : ''}
-                  {doc.title}
-                </button>
-              ))}
-            </div>
+            <SourceKindFilterBar
+              counts={sourceCounts}
+              activeKind={sourceKindFilter}
+              onChange={onSourceKindFilterChange}
+            />
 
-            {activeSource && (
-              <section className="panel-card detail-stack">
-                <div>
-                  <h2 className="source-doc-title">
-                    {activeSource.synthetic_note ? '【虚构材料】' : ''}
-                    {activeSource.title}
-                  </h2>
-                  {activeSource.synthetic_note && (
-                    <small className="muted-copy">{activeSource.synthetic_note}</small>
-                  )}
+            {visibleSources.length === 0 ? (
+              <SourceEmptyState
+                sourceKindFilter={sourceKindFilter}
+                hasQuery={Boolean(sourceQuery.trim())}
+                onResetFilter={() => {
+                  onSourceKindFilterChange('all');
+                  if (sourceQuery.trim()) onSourceQueryChange('');
+                }}
+              />
+            ) : (
+              <>
+                <div className="pill-filter-row" aria-label="出处列表">
+                  {visibleSources.map((doc) => (
+                    <button
+                      type="button"
+                      key={doc.id}
+                      className={`pill-btn source-pill-item ${activeSource?.id === doc.id ? 'active' : ''}`}
+                      title={doc.synthetic_note || undefined}
+                      onClick={() => onSelectSource(doc.id)}
+                    >
+                      <SourceKindTag kind={doc.source_kind} compact />
+                      <span>
+                        {doc.synthetic_note ? '【虚构材料】' : ''}
+                        {doc.title}
+                      </span>
+                    </button>
+                  ))}
                 </div>
-                {activeSource.segments.map((seg) => (
-                  <article
-                    key={seg.anchor}
-                    className={`evidence-section ${highlightedAnchor === seg.anchor ? 'highlighted' : ''} ${
-                      seg.role === 'assistant' ? 'is-assistant' : ''
-                    }`}
-                  >
-                    <div className="badge-row">
-                      <span className="citation-code">{seg.anchor}</span>
-                      <b className="segment-title">{seg.title}</b>
-                      {seg.speaker_label && (
-                        <span
-                          className={`status-badge ${seg.role === 'assistant' ? 'tone-unverified' : 'tone-verified'}`}
-                        >
-                          {seg.speaker_label}
-                        </span>
-                      )}
-                    </div>
-                    <blockquote>{seg.text}</blockquote>
-                  </article>
-                ))}
-              </section>
+
+                {activeSource && (
+                  <SourceDetailCard source={activeSource} highlightedAnchor={highlightedAnchor} />
+                )}
+              </>
             )}
           </>
         )}
