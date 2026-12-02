@@ -54,6 +54,8 @@ it('proxies browser same-origin requests to the configured Agent port without in
     generateCompanySynthesis: async () => ({ status: 'NO_MATCH' }),
     inspectMemory: async () => ({ status: 'NO_MATCH' }),
     resolveSources: async () => ({ status: 'NO_MATCH' }),
+    listCompanyEvents: async () => ({ status: 'OK', data: { events: [] } }),
+    listCompanySources: async () => ({ status: 'OK', data: { sources: [] } }),
   };
   const api = await createWorkbenchHttpServer({
     allowedOrigin: workbenchOrigin,

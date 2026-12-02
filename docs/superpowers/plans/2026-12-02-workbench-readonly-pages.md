@@ -42,10 +42,10 @@
 - Event/history output must be built from published event chains validated by `MemoryPersistence.chain/current`.
 - Source listing must use existing verified document/context readers and return only company-owned sources visible at the requested cutoff.
 
-- [ ] Write failing storage tests for non-empty event history, source catalog, cross-company denial, `as_of` filtering, and corrupted-authority rejection.
-- [ ] Run the focused test and confirm it fails because the internal list operations do not exist.
-- [ ] Implement the smallest Storage-internal methods through the existing `invoke` read gate; apply recovery, serialization, and authoritative verification.
-- [ ] Run focused tests and confirm pass.
+- [x] Write failing storage tests for non-empty event history, source catalog, cross-company denial, `as_of` filtering, and corrupted-authority rejection.
+- [x] Run the focused test and confirm it fails because the internal list operations do not exist.
+- [x] Implement the smallest Storage-internal methods through the existing `invoke` read gate; apply recovery, serialization, and authoritative verification.
+- [x] Run focused tests and confirm pass.
 
 ### Task 2: AgentRuntime and workbench HTTP read views
 
@@ -61,10 +61,10 @@
 - Use existing `/profile`, `/synthesis`, `/memories/:id`, and `/sources/resolve` routes for formal data; do not access Storage directly from handlers.
 - Any UI-specific aggregation stays private to the Workbench HTTP boundary and retains source Memory ID/version bindings.
 
-- [ ] Add failing HTTP integration tests using real AgentRuntime + Storage for current/historical events and sources, including unauthorized company isolation.
-- [ ] Confirm tests fail for missing list routes.
-- [ ] Add Runtime wrappers and route mapping that preserve statuses, errors, and cutoff identity.
-- [ ] Run focused workflow and integration tests.
+- [x] Add failing HTTP integration tests using real AgentRuntime + Storage for current/historical events and sources, including unauthorized company isolation.
+- [x] Confirm tests fail for missing list routes.
+- [x] Add Runtime wrappers and route mapping that preserve statuses, errors, and cutoff identity.
+- [x] Run focused workflow and integration tests.
 
 ### Task 3: Production frontend read adapter and library rendering
 

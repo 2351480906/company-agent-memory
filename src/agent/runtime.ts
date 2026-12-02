@@ -534,6 +534,18 @@ export class AgentRuntime {
     return this.storage.getMemory({ ...checked.header, memory_id: request.memory_id, ...(request.version !== undefined ? { version: request.version } : {}), ...(request.as_of !== undefined ? { as_of: request.as_of } : {}) });
   }
 
+  async listCompanyEvents(request: { request_id: string; subject: c.Subject; as_of: string | null }): Promise<unknown> {
+    const checked = this.gate({ request_id: request?.request_id, subject: request?.subject, source_operation_id: 'read' }, 'read');
+    if ('failure' in checked) return { request_id: responseRequestId(request?.request_id), status: checked.failure.status, error: { code: checked.failure.code, message: checked.failure.message, retryable: false } };
+    return this.storage.listCompanyEvents({ ...checked.header, as_of: request.as_of });
+  }
+
+  async listCompanySources(request: { request_id: string; subject: c.Subject; as_of: string | null }): Promise<unknown> {
+    const checked = this.gate({ request_id: request?.request_id, subject: request?.subject, source_operation_id: 'read' }, 'read');
+    if ('failure' in checked) return { request_id: responseRequestId(request?.request_id), status: checked.failure.status, error: { code: checked.failure.code, message: checked.failure.message, retryable: false } };
+    return this.storage.listCompanySources({ ...checked.header, as_of: request.as_of });
+  }
+
   async resolveSources(request: { request_id: string; subject: c.Subject; source_refs: Source[]; as_of: string | null }): Promise<c.ResolveSourcesResult> {
     const checked = this.gate({ ...request, source_operation_id: 'read' }, 'read');
     if ('failure' in checked) return c.resolveSourcesResultSchema.parse({ request_id: responseRequestId(request.request_id), status: checked.failure.status, error: { code: checked.failure.code, message: checked.failure.message, retryable: false } });

@@ -23,6 +23,8 @@ async function openHttp(root: string, auth: { principal_id: string; actor_type: 
     generateCompanySynthesis: (request: Parameters<AgentRuntime['generateCompanySynthesis']>[0]) => runtime.generateCompanySynthesis(request),
     inspectMemory: (request: Parameters<AgentRuntime['inspectMemory']>[0]) => runtime.inspectMemory(request),
     resolveSources: (request: Parameters<AgentRuntime['resolveSources']>[0]) => runtime.resolveSources(request),
+    listCompanyEvents: (request: Parameters<AgentRuntime['listCompanyEvents']>[0]) => runtime.listCompanyEvents(request),
+    listCompanySources: (request: Parameters<AgentRuntime['listCompanySources']>[0]) => runtime.listCompanySources(request),
   };
   const server = await createWorkbenchHttpServer({ allowedOrigin: origin, maxBodyBytes: 1_048_576, port: 0, handler: createWorkbenchRouteHandler(routes, config) });
   closers.push(() => server.close());
@@ -183,4 +185,71 @@ it('preserves a formal Retrieval PARTIAL error through real AgentRuntime, HTTP, 
   expect(result.error).toMatchObject({ code: 'MODEL_UNAVAILABLE', retryable: false });
   expect(result.data?.assistant_message).toMatchObject({ result_status: 'PARTIAL', retrieval_status: 'PARTIAL', error: { code: 'MODEL_UNAVAILABLE', retryable: false } });
   expect(modelComplete).not.toHaveBeenCalled();
+});
+
+it('serves company event history and verified source catalog through real Storage, AgentRuntime, and HTTP', async () => {
+  const root = await temporaryDirectory('workbench-library-e2e-');
+  const db = openStorageDatabase(join(root, 'memory.db'));
+  db.exec("INSERT INTO companies VALUES('cmp_e2e','联调虚构企业','[]','2026','2026'); INSERT INTO companies VALUES('cmp_other','另一虚构企业','[]','2026','2026')");
+  const writeAuth = { principal_id: 'local_operator', actor_type: 'human' as const, authorized_company_ids: ['cmp_e2e'], capabilities: ['read' as const, 'write' as const] };
+  const store = await SourceStorage.open(root, db);
+  const content = Buffer.from('【synthetic】主营精密部件。');
+  const ingested = await store.ingestDocument({
+    request_id: 'req_library_doc', operation_id: 'op_library_doc', subject: { type: 'company', id: 'cmp_e2e' }, auth: writeAuth,
+    file: { filename: 'business.md', content, sha256: createHash('sha256').update(content).digest('hex') },
+    metadata: { document_type: 'basic_info', published_at: null, report_period: null },
+  });
+  if (ingested.status !== 'OK') throw new Error('Expected source document');
+  const sourceRef = { type: 'document_chunk' as const, document_id: ingested.data.document_id, chunk_id: ingested.data.chunk_ids[0]! };
+  const proposal = {
+    action: 'ADD' as const, subtype: 'new' as const, target_memory_id: null, expected_version: null,
+    change_reason: 'Initial synthetic fact', evidence_refs: [sourceRef],
+    proposed_memory: { memory_category: 'company_profile' as const, memory_type: 'company_fact' as const, topic_key: 'main_business', title: '主营业务', body: '主营精密部件。[S1]', source_refs: [sourceRef], related_memory_ids: [] },
+  };
+  const first = await store.commitMemory({ request_id: 'req_library_add', subject: { type: 'company', id: 'cmp_e2e' }, auth: writeAuth, operation_id: 'op_library_add', retrieval_status: 'NO_MATCH', proposal });
+  if (first.status !== 'PARTIAL' || first.data.outcome === 'skipped') throw new Error('Expected published first version');
+  const firstSnapshot = await store.getMemory({ request_id: 'req_library_snapshot', subject: { type: 'company', id: 'cmp_e2e' }, auth: writeAuth, memory_id: first.data.memory_id });
+  if (firstSnapshot.status !== 'OK') throw new Error('Expected first version snapshot');
+  const cutoff = firstSnapshot.data.snapshot.changed_at;
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  const updatedProposal = {
+    ...proposal, action: 'UPDATE' as const, subtype: 'refine' as const, target_memory_id: first.data.memory_id, expected_version: 1,
+    change_reason: 'Updated synthetic fact', proposed_memory: { ...proposal.proposed_memory, body: '主营精密部件和控制器。[S1]' },
+  };
+  const second = await store.commitMemory({ request_id: 'req_library_update', subject: { type: 'company', id: 'cmp_e2e' }, auth: writeAuth, operation_id: 'op_library_update', retrieval_status: 'OK', proposal: updatedProposal });
+  expect(second.status).toBe('PARTIAL');
+  store.close();
+
+  const readAuth = { principal_id: 'local_operator', actor_type: 'human' as const, authorized_company_ids: ['cmp_e2e'], capabilities: ['read' as const] };
+  const runtime = await AgentRuntime.open({ root, auth: readAuth, allowModelOutbound: false, chatProvider: null });
+  closers.push(() => runtime.close());
+  const origin = 'http://127.0.0.1:5173';
+  const config = { root, auth: readAuth, allow_model_outbound: false, managed_companies: [{ company_id: 'cmp_e2e', company_name: '联调虚构企业', aliases: [] }] };
+  const routes = {
+    ask: (request: Parameters<AgentRuntime['ask']>[0]) => runtime.ask(request),
+    getCompanyProfile: (request: Parameters<AgentRuntime['getCompanyProfile']>[0]) => runtime.getCompanyProfile(request),
+    generateCompanySynthesis: (request: Parameters<AgentRuntime['generateCompanySynthesis']>[0]) => runtime.generateCompanySynthesis(request),
+    inspectMemory: (request: Parameters<AgentRuntime['inspectMemory']>[0]) => runtime.inspectMemory(request),
+    resolveSources: (request: Parameters<AgentRuntime['resolveSources']>[0]) => runtime.resolveSources(request),
+    listCompanyEvents: (request: Parameters<AgentRuntime['listCompanyEvents']>[0]) => runtime.listCompanyEvents(request),
+    listCompanySources: (request: Parameters<AgentRuntime['listCompanySources']>[0]) => runtime.listCompanySources(request),
+  };
+  const server = await createWorkbenchHttpServer({ allowedOrigin: origin, maxBodyBytes: 1_048_576, port: 0, handler: createWorkbenchRouteHandler(routes, config) });
+  closers.push(() => server.close());
+  const sessionResponse = await fetch(`${server.origin}/api/session`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{}' });
+  const session = await sessionResponse.json() as { token: string };
+  const get = (path: string) => fetch(`${server.origin}${path}`, { headers: { Authorization: `Bearer ${session.token}`, 'Sec-Fetch-Site': 'same-origin' } });
+
+  const historyResponse = await get(`/api/companies/cmp_e2e/events?as_of=${encodeURIComponent(cutoff)}`);
+  const history = await historyResponse.json() as { status: string; data?: { events: Array<{ action: string; to_version: number }> } };
+  expect(historyResponse.status).toBe(200);
+  expect(history).toMatchObject({ status: 'OK', data: { events: [{ action: 'ADD', to_version: 1 }] } });
+
+  const sourceResponse = await get('/api/companies/cmp_e2e/sources');
+  const sources = await sourceResponse.json() as { status: string; data?: { sources: Array<{ source_kind: string; segments: Array<{ text: string }> }> } };
+  expect(sources).toMatchObject({ status: 'OK', data: { sources: [{ source_kind: 'document', segments: [{ text: '【synthetic】主营精密部件。' }] }] } });
+
+  const denied = await get('/api/companies/cmp_other/events');
+  expect(denied.status).toBe(403);
+  expect(await denied.json()).toMatchObject({ status: 'FORBIDDEN' });
 });
