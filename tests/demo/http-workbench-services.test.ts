@@ -57,6 +57,22 @@ describe('HTTP WorkbenchServices', () => {
     ]);
   });
 
+  it('preserves PARTIAL event history when exporting a valid Profile response', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => trustedDirectory })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_profile', status: 'OK', data: {
+        company_id: 'company-1', generated_at: '2026-12-01T00:00:00.000Z', as_of: null,
+        source_memories: [], body: '正式后端画像正文。', information_gaps: [], stale: false,
+      } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events', status: 'PARTIAL', data: { events: [] }, error: { code: 'SOURCE_UNAVAILABLE', message: '事件历史部分缺失', retryable: true } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    const result = await services.query.buildProfileMarkdown('company-1', null);
+    expect(result.status).toBe('PARTIAL');
+    expect(result.error?.message).toBe('事件历史部分缺失');
+    expect(result.data?.content).toContain('正式后端画像正文');
+  });
+
   it('does not invoke synthesis on automatic page load and only posts after an explicit request', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })

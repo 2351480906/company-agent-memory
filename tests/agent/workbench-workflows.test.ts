@@ -144,6 +144,16 @@ describe('trusted Agent workbench routes', () => {
     expect(runtime.listCompanySources).toHaveBeenCalledWith(expect.objectContaining({ subject: { type: 'company', id: 'company-1' }, as_of: null }));
   });
 
+  it.each(['events', 'sources', 'profile'])('rejects duplicate as_of query parameters on the %s route', async (route) => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const result = await handler({ method: 'GET', pathname: `/api/companies/company-1/${route}`, search: '?as_of=2025-06-01T00%3A00%3A00.000Z&as_of=2026-06-01T00%3A00%3A00.000Z', body: undefined, signal: new AbortController().signal });
+    expect(result).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(runtime.listCompanyEvents).not.toHaveBeenCalled();
+    expect(runtime.listCompanySources).not.toHaveBeenCalled();
+    expect(runtime.getCompanyProfile).not.toHaveBeenCalled();
+  });
+
   it('rejects company event and source reads before Runtime for unauthorized companies', async () => {
     const runtime = fakeRuntime();
     const handler = createWorkbenchRouteHandler(runtime, config);

@@ -189,10 +189,13 @@ export class SourceStorage implements MemoryStorage {
     return this.invoke(input,workbenchListInputSchema,workbenchSourceListResultSchema,'read',async value=>{
       const company=value.subject.id;
       const sources=[];
+      let unavailableDocuments=0;
+      let pendingDocuments=0;
       const documentRows=this.db.prepare('SELECT document_id,company_id,filename,document_type,published_at,report_period,uploaded_at,parsed_at,parse_status FROM documents WHERE company_id=? ORDER BY document_id').all(company);
       for(const raw of documentRows){
         const row=sourceCatalogDocumentRowSchema.parse(raw);
-        if(row.parse_status!=='completed'||row.parsed_at===null)continue;
+        if(value.as_of!==null&&row.uploaded_at>value.as_of)continue;
+        if(row.parse_status!=='completed'||row.parsed_at===null){unavailableDocuments++;if(row.parse_status==='pending')pendingDocuments++;continue;}
         if(value.as_of!==null&&(row.uploaded_at>value.as_of||row.parsed_at>value.as_of))continue;
         const {doc,chunks}=await this.verifyDocument(company,row.document_id);
         const segments=chunks.map(chunk=>({
@@ -215,6 +218,7 @@ export class SourceStorage implements MemoryStorage {
         if(segments.length) sources.push({source_kind:'context' as const,company_id:company,context_id:context.context_id,title:context.context_id,
           source_type:context.source_type,created_at:row.created_at,segments});
       }
+      if(unavailableDocuments>0)return {request_id:value.request_id,status:'PARTIAL',data:{sources},error:{code:'SOURCE_UNAVAILABLE',message:`${unavailableDocuments} 份已登记资料尚未解析或解析失败，来源目录不完整。`,retryable:pendingDocuments>0}};
       return {request_id:value.request_id,status:'OK',data:{sources}};
     });
   }

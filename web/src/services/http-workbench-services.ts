@@ -327,12 +327,14 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
     },
     buildProfileMarkdown: async (companyId, asOf, signal) => {
       try {
-        const { company, rawProfile } = await profileFor(companyId, asOf, signal);
+        const { company, rawProfile, eventStatus, eventError } = await profileFor(companyId, asOf, signal);
         const data = rawProfile.data!;
         const lines = [`# ${company.name} · 企业画像`, `> 视图口径：${asOf ? `历史截止时点 ${asOf}` : '当前最新'} · 生成时间：${data.generated_at}`, '', data.body,
           ...(data.information_gaps.length ? ['', '## 信息缺口', ...data.information_gaps.map((item) => `- ${item}`)] : []),
           '', '## 来源记忆', ...data.source_memories.map((item) => `- ${item.memory_id} v${item.version}`)];
-        return { status: rawProfile.status, data: { filename: `${company.company_id}-profile.md`, content: lines.join('\n') } };
+        const partial = rawProfile.status === 'PARTIAL' || eventStatus === 'PARTIAL';
+        const error = rawProfile.status === 'PARTIAL' ? rawProfile.error : eventError;
+        return { status: partial ? 'PARTIAL' : 'OK', data: { filename: `${company.company_id}-profile.md`, content: lines.join('\n') }, ...(error ? { error: { code: error.code as WorkbenchError['code'], message: error.message, retryable: error.retryable } } : {}) };
       } catch (error) { return serviceFailure(error); }
     },
   };

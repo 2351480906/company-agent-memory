@@ -56,6 +56,24 @@ async function addMemory(store: SourceStorage, ref: { type: 'document_chunk'; do
 }
 
 describe('Storage-owned workbench reads', () => {
+  it('marks the verified source catalog PARTIAL when a visible document is not parsed', async () => {
+    const { store } = await setup();
+    await addDocument(store);
+    const bytes = Buffer.from('%PDF synthetic pending');
+    const pending = await store.ingestDocument({
+      ...header, auth, operation_id: 'op_pending_pdf',
+      file: { filename: 'pending.pdf', content: bytes, sha256: hash(bytes) },
+      metadata: { document_type: 'annual_report', published_at: null, report_period: '2025' },
+    });
+    expect(pending.status).toBe('PARTIAL');
+    const result = await store.listCompanySources({ ...header, as_of: null });
+    expect(result).toMatchObject({
+      status: 'PARTIAL', error: { code: 'SOURCE_UNAVAILABLE' },
+      data: { sources: [{ source_kind: 'document' }] },
+    });
+    if (result.status === 'PARTIAL') expect(result.data.sources).toHaveLength(1);
+  });
+
   it('lists published event history only through the requested cutoff', async () => {
     const { store } = await setup();
     const start = Date.now() + 5_000;

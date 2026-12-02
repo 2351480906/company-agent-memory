@@ -96,14 +96,18 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
     const subject = companySubject(companyId);
     const request_id = requestId();
     if (request.method === 'GET' && (companyPath[2] === 'events' || companyPath[2] === 'sources')) {
-      const asOf = new URLSearchParams(request.search).get('as_of');
+      const asOfValues = new URLSearchParams(request.search).getAll('as_of');
+      if (asOfValues.length > 1) return invalid();
+      const asOf = asOfValues[0] ?? null;
       const parsedAsOf = c.utcSchema.nullable().safeParse(asOf);
       if (!parsedAsOf.success) return invalid();
       const list = companyPath[2] === 'events' ? runtime.listCompanyEvents : runtime.listCompanySources;
       return { status: 200, data: await list({ request_id, subject, as_of: parsedAsOf.data }) };
     }
     if (request.method === 'GET' && companyPath[2] === 'profile') {
-      const asOf = new URLSearchParams(request.search).get('as_of');
+      const asOfValues = new URLSearchParams(request.search).getAll('as_of');
+      if (asOfValues.length > 1) return invalid();
+      const asOf = asOfValues[0] ?? null;
       const parsedAsOf = c.utcSchema.nullable().safeParse(asOf);
       if (!parsedAsOf.success) return invalid();
       return { status: 200, data: await runtime.getCompanyProfile({ request_id, subject, as_of: parsedAsOf.data }) };
