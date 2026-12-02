@@ -33,6 +33,8 @@ async function fakeSmokeEnvironment() {
     'if not "%DEEPSEEK_API_KEY%"=="synthetic-test-key" exit /b 91',
     'if not "%QWEN_EMBEDDING_API_KEY%"=="synthetic-test-key" exit /b 92',
     'if not "%QWEN_EMBEDDING_MODEL%"=="text-embedding-v4" exit /b 93',
+    'echo synthetic pnpm output line one',
+    'echo synthetic pnpm output line two',
     'exit /b %MOCK_PNPM_EXIT%',
   ].join('\r\n'));
   return { root, localAppData, bin, powershell, script: join(scripts, 'run-live-model-smoke.ps1') };
@@ -58,9 +60,10 @@ describe('Windows live model smoke launcher', () => {
         `$env:MOCK_PNPM_EXIT = '${expectedCode}'`,
         setup,
         `. ${powershellQuote(fixture.script)}`,
-        `$actual = Invoke-LiveModelSmoke`,
+        `$actual = @(Invoke-LiveModelSmoke)`,
+        `if ($actual.Count -ne 1 -or [int]$actual[0] -ne ${expectedCode}) { exit 95 }`,
         verify,
-        `exit $actual`,
+        `exit [int]$actual[0]`,
       ].join('\r\n'));
       const env = { ...process.env, LOCALAPPDATA: fixture.localAppData, PATH: fixture.bin + ';' + process.env.PATH, MOCK_PNPM_EXIT: String(expectedCode) };
       const direct = spawnSync(fixture.powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', fixture.script], { encoding: 'utf8', timeout: 30_000, env });
@@ -68,5 +71,18 @@ describe('Windows live model smoke launcher', () => {
       const restored = spawnSync(fixture.powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', timeout: 30_000, env });
       expect(restored.status, restored.stderr || restored.stdout).toBe(expectedCode);
     }
+
+    const setupHarness = join(fixture.root, 'setup-secrets.ps1');
+    await writeFile(setupHarness, [
+      `$env:LOCALAPPDATA = ${powershellQuote(fixture.localAppData)}`,
+      'function Read-Host { param([string]$Prompt, [switch]$AsSecureString); $value = [System.Security.SecureString]::new(); $value.AppendChar("x"); return $value }',
+      'function Export-Clixml { param([string]$LiteralPath, [switch]$Force, [Parameter(ValueFromPipeline=$true)]$InputObject); process { [System.IO.File]::WriteAllText($LiteralPath, "synthetic credential") } }',
+      `. ${powershellQuote(fixture.script)}`,
+      '$setupResult = @(Invoke-LiveModelSmoke -SetupSecrets)',
+      'if ($setupResult.Count -ne 1 -or [int]$setupResult[0] -ne 0) { exit 96 }',
+      'exit [int]$setupResult[0]',
+    ].join('\r\n'));
+    const setup = spawnSync(fixture.powershell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', setupHarness], { encoding: 'utf8', timeout: 30_000 });
+    expect(setup.status, setup.stderr || setup.stdout).toBe(0);
   });
 });
