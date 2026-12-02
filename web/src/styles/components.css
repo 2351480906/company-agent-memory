@@ -2289,3 +2289,212 @@
     width: 100%;
   }
 }
+
+/* Derived synthesis indicator on Company Card Wall (M-07) */
+.wall-card-synth-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.wall-synth-badge {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--accent-slate);
+  background: var(--accent-slate-soft);
+  border: 1px solid rgba(20, 50, 92, 0.14);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.wall-synth-refs {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Action-specific trace card styling (M-02 / M-04) */
+.trace-badge.is-error {
+  color: var(--status-risk-fg);
+  background: var(--status-risk-bg);
+  border: 1px solid var(--status-risk-border);
+}
+
+.diff-op-badge.tone-dispute {
+  color: var(--status-disputed-fg);
+  background: var(--status-disputed-bg);
+}
+
+.diff-op-badge.tone-invalidate {
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+}
+
+.inline-diff-card.is-dispute {
+  border-color: var(--status-disputed-border);
+}
+
+.inline-diff-card.is-invalidate {
+  border-style: dashed;
+}
+
+.inline-dispute-box,
+.inline-invalidate-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.inline-dispute-sides {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inline-dispute-side {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inline-dispute-side b {
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.diff-line.is-dispute {
+  background: var(--status-disputed-bg);
+  color: var(--status-disputed-fg);
+}
+
+.inline-invalidate-meta {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.inline-verify-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-light);
+}
+
+.inline-verify-label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.inline-verify-label input {
+  border: 1px solid var(--border-light);
+  border-radius: 7px;
+  background: var(--bg-surface);
+  padding: 7px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.evidence-row.is-unavailable {
+  cursor: default;
+  opacity: 0.72;
+}
+
+/* Right Memory Panel pinned empty waiting canvas */
+.panel-empty-canvas {
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  padding: 20px 16px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.panel-empty-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--text-primary);
+}
+
+.panel-empty-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent-slate);
+  opacity: 0.45;
+  flex: none;
+}
+
+.panel-empty-copy {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
+}
+
+.panel-empty-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.panel-empty-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+}
+
+.panel-empty-step-num {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-slate);
+  background: var(--accent-slate-soft);
+  padding: 2px 6px;
+  border-radius: 5px;
+  flex: none;
+}
+
+.panel-empty-step b {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.panel-empty-step span {
+  display: block;
+  margin-top: 2px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.panel-directory-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}

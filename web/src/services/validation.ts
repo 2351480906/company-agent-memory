@@ -1,0 +1,110 @@
+/**
+ * Shared V1.3 frontend validation and temporal formatting helpers aligned with
+ * src/domain/primitives.ts and src/domain/memory.ts.
+ */
+
+import type { MemorySnapshotView, ReportPeriod } from './memory-client.js';
+
+export const REPORT_PERIOD_PATTERN = /^\d{4}(?:Q[1-4]|H[12])?$/;
+export const UTC_MILLIS_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+
+export function isValidReportPeriod(value: string): value is ReportPeriod {
+  return REPORT_PERIOD_PATTERN.test(value);
+}
+
+/**
+ * Compares two ISO timestamps by parsed epoch milliseconds (never raw string lexicographical order).
+ * Returns false if either timestamp cannot be parsed.
+ */
+export function isTimestampAtOrBefore(timestamp: string, asOf: string | null): boolean {
+  if (!asOf) return true;
+  const tsMs = Date.parse(timestamp);
+  const asOfMs = Date.parse(asOf);
+  if (!Number.isFinite(tsMs) || !Number.isFinite(asOfMs)) return false;
+  return tsMs <= asOfMs;
+}
+
+export interface MemoryEditValidationResult {
+  ok: boolean;
+  error?: string;
+}
+
+/**
+ * Mirrors V1.3 frozen src/domain/memory.ts body & [Sn] source marker validation:
+ * - Non-blank body
+ * - Must not start with YAML frontmatter ("---")
+ * - Every [S<digits>] must be canonical 1-based integer within [1, sourceRefCount] (rejects [S0], [S01], out-of-range)
+ */
+export function validateMemoryEditContent(
+  body: string,
+  sourceRefCount: number,
+): MemoryEditValidationResult {
+  if (body.trim().length === 0) {
+    return { ok: false, error: '记忆正文不能为空，请填写有来源依据的内容。' };
+  }
+  if (body.trimStart().startsWith('---')) {
+    return { ok: false, error: '记忆正文不得包含 YAML Frontmatter（不可以 --- 开头）。' };
+  }
+  for (const match of body.matchAll(/\[S(\d+)\]/g)) {
+    const raw = match[1]!;
+    const idx = Number(raw);
+    if (!Number.isSafeInteger(idx) || idx < 1 || idx > sourceRefCount || String(idx) !== raw) {
+      return {
+        ok: false,
+        error:
+          String(idx) !== raw
+            ? `来源标记 [S${raw}] 格式不规范，须使用无前导零的标准格式（如 [S${Math.max(1, idx)}]）。`
+            : `来源标记 [S${raw}] 超出当前版本来源范围（有效范围：1–${sourceRefCount}），请核对后再保存。`,
+      };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Formats business time strictly by V1.3 memory category semantics.
+ * Never fabricates "长期有效" when temporal metadata is missing.
+ */
+export function formatMemoryBusinessTime(snap: MemorySnapshotView): { label: string; value: string } {
+  switch (snap.memory_category) {
+    case 'company_profile': {
+      if (snap.effective_from && snap.effective_to) {
+        return { label: '生效时间区间', value: `${snap.effective_from} 至 ${snap.effective_to}` };
+      }
+      if (snap.effective_from) {
+        return { label: '生效时间区间', value: `${snap.effective_from} 起生效` };
+      }
+      if (snap.effective_to) {
+        return { label: '生效时间区间', value: `截至 ${snap.effective_to}` };
+      }
+      if (snap.report_periods.length > 0) {
+        return { label: '关联报告期', value: snap.report_periods.join(' / ') };
+      }
+      return { label: '生效时间区间', value: '时间未注明' };
+    }
+    case 'financial_characteristics':
+      return {
+        label: '报告期',
+        value: snap.report_periods.length > 0 ? snap.report_periods.join(' / ') : '时间未注明',
+      };
+    case 'major_event':
+      return {
+        label: '事件发生时间',
+        value: snap.event_time ?? '时间未注明',
+      };
+    case 'tracking_issue': {
+      const parts: string[] = [];
+      if (snap.status_as_of) parts.push(`截至 ${snap.status_as_of}`);
+      if (snap.report_periods.length > 0) parts.push(`报告期 ${snap.report_periods.join('/')}`);
+      return {
+        label: '状态观察时间',
+        value: parts.length > 0 ? parts.join(' · ') : '时间未注明',
+      };
+    }
+    case 'review_record':
+      return {
+        label: '审查工作时间',
+        value: snap.work_time ?? '时间未注明',
+      };
+  }
+}

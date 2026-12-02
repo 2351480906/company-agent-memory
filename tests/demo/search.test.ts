@@ -1,7 +1,14 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { coreTopics, memories, searchDemo, sourceFor } from '../../web/src/demo-data.js';
-import { demoMemoryClient } from '../../web/src/services/demo-memory-client.js';
-import { V13_TOPICS } from '../../web/src/services/taxonomy.js';
+import { demoMemoryClient, WorkbenchDomainError } from '../../web/src/services/demo-memory-client.js';
+import { isActiveRisk, V13_TOPICS } from '../../web/src/services/taxonomy.js';
+import {
+  formatMemoryBusinessTime,
+  isTimestampAtOrBefore,
+  isValidReportPeriod,
+  UTC_MILLIS_PATTERN,
+  validateMemoryEditContent,
+} from '../../web/src/services/validation.js';
 
 beforeEach(() => {
   demoMemoryClient.resetDemoState();
@@ -40,22 +47,80 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
     expect(V13_TOPICS).toHaveLength(41);
   });
 
-  it('validates 1-based [Sn] markers against source_refs across every synthetic snapshot', () => {
+  it('conforms all synthetic snapshots to V1.3 temporal formats, category/type pairs, and [Sn] rules (M-06, N-02, N-05)', () => {
     for (const company of demoMemoryClient.listCompanies()) {
+      for (const period of company.report_periods) {
+        expect(isValidReportPeriod(period)).toBe(true);
+      }
+      for (const preset of company.as_of_presets) {
+        if (preset.value !== null) {
+          expect(UTC_MILLIS_PATTERN.test(preset.value)).toBe(true);
+        }
+      }
+
       const profile = demoMemoryClient.getCompanyProfile(company.company_id, null);
       for (const rec of profile.memories) {
         for (const snap of rec.versions) {
+          expect(UTC_MILLIS_PATTERN.test(snap.changed_at)).toBe(true);
+          expect(UTC_MILLIS_PATTERN.test(snap.created_at)).toBe(true);
+          expect(UTC_MILLIS_PATTERN.test(snap.updated_at)).toBe(true);
+          for (const period of snap.report_periods) {
+            expect(isValidReportPeriod(period)).toBe(true);
+          }
+
+          // V1.3 category <-> memory_type alignment
+          if (snap.memory_category === 'tracking_issue') {
+            expect(['regulatory_issue', 'risk']).toContain(snap.memory_type);
+          } else if (snap.memory_category === 'major_event') {
+            expect(snap.memory_type).toBe('event');
+          } else if (snap.memory_category === 'review_record') {
+            expect(snap.memory_type).toBe('review_record');
+          } else {
+            expect(snap.memory_type).toBe('company_fact');
+          }
+
+          expect(validateMemoryEditContent(snap.body, snap.source_refs.length).ok).toBe(true);
           for (const match of snap.body.matchAll(/\[S(\d+)\]/g)) {
             const idx = Number(match[1]);
-            expect(idx).toBeGreaterThanOrEqual(1);
-            expect(idx).toBeLessThanOrEqual(snap.source_refs.length);
+            expect(String(idx)).toBe(match[1]);
             const binding = snap.source_refs[idx - 1]!;
             expect(binding.marker).toBe(`[S${idx}]`);
-            expect(demoMemoryClient.resolveAnchor(company.company_id, binding.anchor)?.segment.text).toContain('虚构材料');
+            expect(
+              demoMemoryClient.resolveAnchor(company.company_id, binding.anchor, null)?.segment.text,
+            ).toContain('虚构材料');
           }
         }
       }
     }
+
+    // N-05: Strict allow-list for isActiveRisk and category summary alignment
+    expect(isActiveRisk('risk', null)).toBe(false);
+    expect(isActiveRisk('risk', 'resolved')).toBe(false);
+    expect(isActiveRisk('risk', 'not_substantiated')).toBe(false);
+    expect(isActiveRisk('risk', 'identified')).toBe(true);
+    expect(isActiveRisk('risk', 'under_review')).toBe(true);
+
+    const qhProfile = demoMemoryClient.getCompanyProfile('COMP-QINGHE', null);
+    expect(qhProfile.risk_count).toBe(0);
+    const qhTrackSummary = qhProfile.categories_summary.find((c) => c.category === 'tracking_issue');
+    expect(qhTrackSummary?.risk_count).toBe(0);
+
+    // M-06: Millisecond timestamp comparison handles differing precision accurately
+    expect(isTimestampAtOrBefore('2026-03-20T23:59:59.000Z', '2026-03-20T23:59:59Z')).toBe(true);
+    expect(isTimestampAtOrBefore('2026-03-20T23:59:59.500Z', '2026-03-20T23:59:59.000Z')).toBe(false);
+
+    // M-06: Business time formatter checks effective_from and never fabricates "长期有效"
+    const mem1 = demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-001', null)!.current;
+    expect(formatMemoryBusinessTime(mem1)).toEqual({
+      label: '生效时间区间',
+      value: '2025-01-01 起生效',
+    });
+    expect(
+      formatMemoryBusinessTime({ ...mem1, effective_from: null, effective_to: null, report_periods: [] }),
+    ).toEqual({
+      label: '生效时间区间',
+      value: '时间未注明',
+    });
   });
 
   it('detects multiple companies in a single turn and recalls memories across both', () => {
@@ -103,34 +168,170 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
     expect(latest.memories.some((m) => m.memory_id === 'MEM-013')).toBe(false);
     expect(latest.invalidated_count).toBe(1);
 
-    const beforeClarification = demoMemoryClient.getCompanyProfile('COMP-XUYANG', '2026-03-20T23:59:59Z');
+    const beforeClarification = demoMemoryClient.getCompanyProfile('COMP-XUYANG', '2026-03-20T23:59:59.000Z');
     const mem13 = beforeClarification.memories.find((m) => m.memory_id === 'MEM-013');
     expect(mem13?.current.version).toBe(1);
     expect(mem13?.current.lifecycle_status).toBe('active');
     expect(mem13?.current.verification_status).toBe('unverified');
 
-    const q3Replay = demoMemoryClient.getCompanyProfile('COMP-XUYANG', '2025-10-01T23:59:59Z');
+    const q3Replay = demoMemoryClient.getCompanyProfile('COMP-XUYANG', '2025-10-01T23:59:59.000Z');
     const mem1 = q3Replay.memories.find((m) => m.memory_id === 'MEM-001');
     expect(mem1?.current.version).toBe(1);
     expect(mem1?.current.body).not.toContain('新能源装备');
   });
 
-  it('marks 6th-category company_synthesis as derived non-memory with caution refs and respects as_of cutoff', () => {
-    const synth = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', null);
-    expect(synth.is_derived_non_memory).toBe(true);
-    expect(synth.disclaimer).toContain('非正式长期记忆');
-    expect(synth.source_memories.length).toBeGreaterThan(0);
-    expect(synth.caution_memories.some((m) => m.memory_id === 'MEM-008' && m.verification_status === 'disputed')).toBe(true);
-    expect(synth.card_stance.endsWith('。')).toBe(true);
+  it('prevents ALL future info leaks in 6th-category synthesis across Xuyang, Qinghe, and Xinglan historical cutoffs (B-01)', () => {
+    const synthLatest = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', null);
+    expect(synthLatest.is_derived_non_memory).toBe(true);
+    expect(synthLatest.disclaimer).toContain('非正式长期记忆');
+    expect(synthLatest.source_memories.length).toBeGreaterThan(0);
+    expect(
+      synthLatest.caution_memories.some((m) => m.memory_id === 'MEM-008' && m.verification_status === 'disputed'),
+    ).toBe(true);
 
-    // P0-1: Historical as_of synthesis must NOT leak future 2026 disputes/inquiries
-    const synth2025 = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', '2025-10-01T23:59:59Z');
-    expect(synth2025.overall_stance).not.toContain('同一控制口径争议');
-    expect(synth2025.overall_stance).not.toContain('问询');
+    // 1. Xuyang 2025-10-01: overall_stance, card_stance, AND followups must NOT leak 2025 annual report or 2026 events
+    const xy2025 = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', '2025-10-01T23:59:59.000Z');
+    const xy2025AllText = [
+      xy2025.overall_stance,
+      xy2025.card_stance,
+      ...xy2025.followup_directions,
+    ].join('\n');
+    expect(xy2025AllText).not.toContain('2025 年度报告');
+    expect(xy2025AllText).not.toContain('穿透');
+    expect(xy2025AllText).not.toContain('同一控制');
+    expect(xy2025AllText).not.toContain('问询');
+    expect(xy2025AllText).not.toContain('终验');
+    expect(xy2025AllText).not.toContain('MEM-010');
+    expect(xy2025.overall_stance).toContain('无未决争议');
 
-    const synthMar2026 = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', '2026-03-20T23:59:59Z');
-    expect(synthMar2026.overall_stance).toContain('传闻');
-    expect(synthMar2026.overall_stance).not.toContain('问询');
+    // 2. Xuyang 2026-03-20: shows rumor MEM-013@v1 and expansion delay MEM-009@v1, NO April inquiry/dispute
+    const xyMar = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', '2026-03-20T23:59:59.000Z');
+    const xyMarAllText = [xyMar.overall_stance, xyMar.card_stance, ...xyMar.followup_directions].join('\n');
+    expect(xyMarAllText).toContain('传闻');
+    expect(xyMarAllText).toContain('MEM-013@v1');
+    expect(xyMarAllText).not.toContain('问询');
+    expect(xyMarAllText).not.toContain('终验');
+    expect(xyMarAllText).not.toContain('同一汽车集团');
+
+    // 3. Qinghe 2026-03-10 (before 2026-03-26 correction & 2026-04-06 VOC closure)
+    const qhHist = demoMemoryClient.getCompanySynthesis('COMP-QINGHE', '2026-03-10T23:59:59.000Z');
+    const qhHistAllText = [qhHist.overall_stance, qhHist.card_stance, ...qhHist.followup_directions].join('\n');
+    expect(qhHistAllText).toContain('36.8%');
+    expect(qhHistAllText).toContain('核查评估中');
+    expect(qhHistAllText).not.toContain('34.1%');
+    expect(qhHistAllText).not.toContain('更正');
+    expect(qhHistAllText).not.toContain('已闭环');
+    expect(qhHistAllText).not.toContain('暂未证实');
+    expect(qhHist.followup_directions.some((f) => f.includes('QH-MEM-003@v1'))).toBe(true);
+
+    // 4. Xinglan 2026-03-15 (before 2026-04-02 audit corroboration & 2026-04-08 1.15B order)
+    const xlHist = demoMemoryClient.getCompanySynthesis('COMP-XINGLAN', '2026-03-15T23:59:59.000Z');
+    const xlHistAllText = [xlHist.overall_stance, xlHist.card_stance, ...xlHist.followup_directions].join('\n');
+    expect(xlHistAllText).not.toContain('1.15');
+    expect(xlHistAllText).not.toContain('专项审计');
+    expect(xlHist.followup_directions.some((f) => f.includes('XL-MEM-004@v1'))).toBe(true);
+  });
+
+  it('enforces as_of cutoff on both document-level and segment-level source resolution (M-05)', () => {
+    const cutoff = '2026-03-20T23:59:59.000Z';
+    // Available before cutoff: DOC-006 F01 (2026-01-15), CTX-001 R05 (2026-03-05)
+    expect(demoMemoryClient.resolveAnchor('COMP-XUYANG', 'F01', cutoff)).toBeDefined();
+    expect(demoMemoryClient.resolveAnchor('COMP-XUYANG', 'R05', cutoff)).toBeDefined();
+
+    // Unavailable before cutoff: F03 (2026-04-02), R01 (2026-04-08), E01 (2026-03-28), E02 (2026-04-10)
+    expect(demoMemoryClient.resolveAnchor('COMP-XUYANG', 'F03', cutoff)).toBeUndefined();
+    expect(demoMemoryClient.resolveAnchor('COMP-XUYANG', 'R01', cutoff)).toBeUndefined();
+    expect(demoMemoryClient.resolveAnchor('COMP-XUYANG', 'E01', cutoff)).toBeUndefined();
+
+    // Document-level available_at cutoff: DOC-001 (2026-03-18) must not resolve at 2025-10-01
+    expect(demoMemoryClient.resolveAnchor('COMP-XUYANG', 'A03', '2025-10-01T23:59:59.000Z')).toBeUndefined();
+
+    // Search citations at historical cutoff must only return sources available <= as_of
+    const res = demoMemoryClient.searchMemories({
+      company_id: 'COMP-XUYANG',
+      query_text: '主营业务',
+      as_of: '2025-10-01T23:59:59.000Z',
+      category: 'all',
+      topic_key: 'all',
+      verified_only: false,
+      verification_status: 'all',
+      lifecycle_status: 'active',
+      tracking_status: 'all',
+      risk_status: 'all',
+      report_period: 'all',
+    });
+    expect(res.status).toBe('OK');
+    expect(res.citations.map((c) => c.anchor)).toEqual(['D01']);
+  });
+
+  it('enforces expected_version, evidence-backed verification, non-corroborate subtype, and edit validation (M-04, N-02)', () => {
+    // Reject invalid [S01], [S0], out-of-range [S9], and YAML frontmatter
+    expect(validateMemoryEditContent('正文引用[S01]', 2).ok).toBe(false);
+    expect(validateMemoryEditContent('正文引用[S0]', 2).ok).toBe(false);
+    expect(validateMemoryEditContent('正文引用[S3]', 2).ok).toBe(false);
+    expect(validateMemoryEditContent('---\ntitle: hack\n---\n正文[S1]', 2).ok).toBe(false);
+    expect(validateMemoryEditContent('规范引用[S1]与[S2]', 2).ok).toBe(true);
+
+    // Reject empty/short review_note on confirmMemoryVerification
+    expect(() =>
+      demoMemoryClient.confirmMemoryVerification({
+        company_id: 'COMP-XUYANG',
+        memory_id: 'MEM-004',
+        expected_version: 1,
+        review_note: '好',
+      }),
+    ).toThrow(WorkbenchDomainError);
+
+    // Reject stale expected_version (VERSION_CONFLICT)
+    try {
+      demoMemoryClient.confirmMemoryVerification({
+        company_id: 'COMP-XUYANG',
+        memory_id: 'MEM-001',
+        expected_version: 1,
+        review_note: '已核对 2025 年报原文，确认准确',
+      });
+      expect.unreachable('should throw VERSION_CONFLICT');
+    } catch (err) {
+      expect(err).toBeInstanceOf(WorkbenchDomainError);
+      expect((err as WorkbenchDomainError).code).toBe('VERSION_CONFLICT');
+    }
+
+    // Reject editing or verifying an invalidated memory (IMMUTABLE_INVALIDATED)
+    try {
+      demoMemoryClient.editMemoryVersion({
+        company_id: 'COMP-XUYANG',
+        memory_id: 'MEM-013',
+        expected_version: 2,
+        title: '试图修改已失效记忆',
+        body: '不允许修改[S1]',
+        verification_status: 'verified',
+        change_reason: '尝试修订失效记忆',
+      });
+      expect.unreachable('should throw IMMUTABLE_INVALIDATED');
+    } catch (err) {
+      expect(err).toBeInstanceOf(WorkbenchDomainError);
+      expect((err as WorkbenchDomainError).code).toBe('IMMUTABLE_INVALIDATED');
+    }
+
+    // Valid confirmation records 'refine' (non-tracking) or 'status_change' (tracking) — NEVER 'corroborate'
+    const verifiedNonTracking = demoMemoryClient.confirmMemoryVerification({
+      company_id: 'COMP-XUYANG',
+      memory_id: 'MEM-004',
+      expected_version: 1,
+      review_note: '已核对 2025 年报行业定位与独立访谈底稿',
+    });
+    expect(verifiedNonTracking.event.subtype).toBe('refine');
+    expect(verifiedNonTracking.event.subtype).not.toBe('corroborate');
+    expect(verifiedNonTracking.record.current.verification_status).toBe('verified');
+
+    const verifiedTracking = demoMemoryClient.confirmMemoryVerification({
+      company_id: 'COMP-XUYANG',
+      memory_id: 'MEM-011',
+      expected_version: 1,
+      review_note: '已核对签收单据底稿与管理层访谈记录',
+    });
+    expect(verifiedTracking.event.subtype).toBe('status_change');
+    expect(verifiedTracking.event.subtype).not.toBe('corroborate');
   });
 
   it('prevents closed risk false-flagging, isolates invalidated rumor without MEM-001 collision, and returns EVT-004', () => {
@@ -148,5 +349,23 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
     });
     expect(rumorTurn.assistant_message.recalled_memories?.map((m) => m.memory_id)).toEqual(['MEM-013']);
     expect(rumorTurn.latest_event_id).toBe('EVT-004');
+  });
+
+  it('rejects invalid report_period with INVALID_INPUT instead of silent NO_MATCH (M-03, M-06)', () => {
+    const res = demoMemoryClient.searchMemories({
+      company_id: 'COMP-XUYANG',
+      query_text: '营收',
+      as_of: null,
+      category: 'all',
+      topic_key: 'all',
+      verified_only: false,
+      verification_status: 'all',
+      lifecycle_status: 'active',
+      tracking_status: 'all',
+      risk_status: 'all',
+      report_period: '2025-FY' as never,
+    });
+    expect(res.status).toBe('INVALID_INPUT');
+    expect(res.error?.code).toBe('INVALID_INPUT');
   });
 });

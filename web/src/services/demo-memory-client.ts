@@ -13,6 +13,7 @@ import type {
   DetectedCompanyRef,
   ManualMemoryEditInput,
   ManualMemoryEditResult,
+  ManualVerificationInput,
   TurnExecutionResult,
 } from './chat-types.js';
 import type {
@@ -27,11 +28,14 @@ import type {
   ResearchCitationView,
   ResearchQueryInput,
   ResearchQueryView,
+  ResolvedAnchor,
   SourceDocumentView,
   SourceSegmentView,
   SynthesisCitationRef,
-  SynthesisDimensionView,
+  WorkbenchError,
+  WorkbenchErrorCode,
 } from './memory-client.js';
+import { buildCompanySynthesisFromProfile } from './synthesis-builder.js';
 import {
   CATEGORY_MAP,
   CORE_P0_TOPICS,
@@ -44,20 +48,40 @@ import {
   V13_TOPICS,
   VERIFICATION_LABELS,
 } from './taxonomy.js';
+import {
+  isTimestampAtOrBefore,
+  isValidReportPeriod,
+  validateMemoryEditContent,
+} from './validation.js';
+
+export class WorkbenchDomainError extends Error {
+  readonly code: WorkbenchErrorCode;
+  readonly retryable: boolean;
+
+  constructor(code: WorkbenchErrorCode, message: string, retryable = false) {
+    super(message);
+    this.name = 'WorkbenchDomainError';
+    this.code = code;
+    this.retryable = retryable;
+  }
+
+  toWorkbenchError(): WorkbenchError {
+    return {
+      code: this.code,
+      message: this.message,
+      retryable: this.retryable,
+    };
+  }
+}
 
 function cloneDatasets(): CompanyDataset[] {
   return structuredClone(DEMO_COMPANIES) as CompanyDataset[];
 }
 
-function isAtOrBefore(timestamp: string, asOf: string | null): boolean {
-  if (!asOf) return true;
-  return timestamp <= asOf;
-}
-
 function resolveMemoriesAtAsOf(dataset: CompanyDataset, asOf: string | null): MemoryRecordView[] {
   const records: MemoryRecordView[] = [];
   for (const [memoryId, versions] of Object.entries(dataset.memory_histories)) {
-    const visible = versions.filter((snap) => isAtOrBefore(snap.changed_at, asOf));
+    const visible = versions.filter((snap) => isTimestampAtOrBefore(snap.changed_at, asOf));
     if (visible.length === 0) continue;
     records.push({
       memory_id: memoryId,
@@ -73,7 +97,8 @@ function resolveMemoriesAtAsOf(dataset: CompanyDataset, asOf: string | null): Me
 function resolveSourcesAtAsOf(dataset: CompanyDataset, asOf: string | null): SourceDocumentView[] {
   const result: SourceDocumentView[] = [];
   for (const doc of dataset.sources) {
-    const segments = doc.segments.filter((seg) => isAtOrBefore(seg.available_at, asOf));
+    if (!isTimestampAtOrBefore(doc.available_at, asOf)) continue;
+    const segments = doc.segments.filter((seg) => isTimestampAtOrBefore(seg.available_at, asOf));
     if (segments.length === 0) continue;
     result.push({ ...doc, segments });
   }
@@ -83,24 +108,16 @@ function resolveSourcesAtAsOf(dataset: CompanyDataset, asOf: string | null): Sou
 function resolveAnchorInDataset(
   dataset: CompanyDataset,
   anchor: string,
-): { source: SourceDocumentView; segment: SourceSegmentView } | undefined {
+  asOf: string | null,
+): ResolvedAnchor | undefined {
   for (const source of dataset.sources) {
-    const segment = source.segments.find((item) => item.anchor === anchor);
+    if (!isTimestampAtOrBefore(source.available_at, asOf)) continue;
+    const segment = source.segments.find(
+      (item) => item.anchor === anchor && isTimestampAtOrBefore(item.available_at, asOf),
+    );
     if (segment) return { source, segment };
   }
   return undefined;
-}
-
-function toSynthesisRef(snap: MemorySnapshotView): SynthesisCitationRef {
-  return {
-    memory_id: snap.memory_id,
-    version: snap.version,
-    title: snap.title,
-    category: snap.memory_category,
-    topic_key: snap.topic_key,
-    verification_status: snap.verification_status,
-    risk_status: snap.risk_status,
-  };
 }
 
 function matchesKeyword(snap: MemorySnapshotView, query: string, stripNames: string[] = []): boolean {
@@ -215,8 +232,9 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   resolveAnchor(
     companyId: string,
     anchor: string,
-  ): { source: SourceDocumentView; segment: SourceSegmentView } | undefined {
-    return resolveAnchorInDataset(this.getDataset(companyId), anchor);
+    asOf: string | null = null,
+  ): ResolvedAnchor | undefined {
+    return resolveAnchorInDataset(this.getDataset(companyId), anchor, asOf);
   }
 
   getMemoryRecord(companyId: string, memoryId: string, asOf: string | null): MemoryRecordView | undefined {
@@ -227,7 +245,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     const dataset = this.getDataset(companyId);
     const out: MemoryEventView[] = [];
     for (const evt of dataset.events) {
-      if (!isAtOrBefore(evt.changed_at, asOf)) continue;
+      if (!isTimestampAtOrBefore(evt.changed_at, asOf)) continue;
       const history = dataset.memory_histories[evt.memory_id] ?? [];
       const afterSnap = history.find((item) => item.version === evt.to_version);
       if (!afterSnap) continue;
@@ -259,7 +277,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         category: cat.key,
         active_count: catMemories.length,
         disputed_count: catMemories.filter((m) => m.current.verification_status === 'disputed').length,
-        risk_count: catMemories.filter((m) => m.current.memory_type === 'risk').length,
+        risk_count: catMemories.filter((m) => isActiveRisk(m.current.memory_type, m.current.risk_status)).length,
         total_topics: catTopics.length,
         covered_topics: covered,
       };
@@ -279,7 +297,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     return {
       company: dataset.company,
       as_of: asOf,
-      generated_at: asOf ?? `${dataset.company.latest_cutoff_label}T16:00:00Z`,
+      generated_at: asOf ?? `${dataset.company.latest_cutoff_label}T16:00:00.000Z`,
       stale: false,
       memories: activeMemories,
       all_memories_count: allRecords.length,
@@ -303,232 +321,34 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     queryText = '请结合当前有效长期记忆，生成企业综合研判观察（区分事实、争议、风险假设与信息缺口）。',
   ): CompanySynthesisView {
     const profile = this.getCompanyProfile(companyId, asOf);
-    const active = profile.memories;
-    const byCategory = (cat: MemorySnapshotView['memory_category']) =>
-      active.filter((rec) => rec.current.memory_category === cat).map((rec) => rec.current);
-
-    const profileSnaps = byCategory('company_profile');
-    const finSnaps = byCategory('financial_characteristics');
-    const eventSnaps = byCategory('major_event');
-    const trackSnaps = byCategory('tracking_issue');
-    const reviewSnaps = byCategory('review_record');
-
-    const citedMap = new Map<string, SynthesisCitationRef>();
-    const collectRefs = (snaps: MemorySnapshotView[]): SynthesisCitationRef[] => {
-      const refs = snaps.map(toSynthesisRef);
-      for (const ref of refs) {
-        citedMap.set(`${ref.memory_id}@v${ref.version}`, ref);
-      }
-      return refs;
-    };
-
-    const cautionMemories = active
-      .map((rec) => rec.current)
-      .filter(
-        (snap) =>
-          snap.verification_status === 'disputed' ||
-          snap.verification_status === 'unverified' ||
-          snap.verification_status === 'pending',
-      )
-      .map(toSynthesisRef);
-
-    const activeRiskSnaps = active
-      .map((r) => r.current)
-      .filter((s) => isActiveRisk(s.memory_type, s.risk_status));
-    const disputedSnaps = active
-      .map((r) => r.current)
-      .filter((s) => s.verification_status === 'disputed');
-
-    const dimensions: SynthesisDimensionView[] = [
-      {
-        key: 'overall_posture',
-        title: '业务与经营脉络',
-        summary:
-          profileSnaps.length > 0
-            ? [
-                ...profileSnaps.slice(0, 2).map((s) => s.impression ?? s.title),
-                ...finSnaps.slice(0, 1).map((s) => s.impression ?? s.title),
-              ].join('；') + '。'
-            : '当前截止时点下基础画像材料有限，尚不足以形成完整经营态势判断。',
-        highlights: [
-          ...profileSnaps.slice(0, 2).map((s) => `${TOPIC_MAP[s.topic_key]?.label ?? s.topic_key}：${s.impression ?? s.title}`),
-          ...finSnaps.slice(0, 2).map((s) => `${TOPIC_MAP[s.topic_key]?.label ?? s.topic_key}：${s.impression ?? s.title}`),
-        ],
-        citations: collectRefs([...profileSnaps.slice(0, 2), ...finSnaps.slice(0, 2)]),
-      },
-      {
-        key: 'cross_dimension_clues',
-        title: '关键事项与跟踪进展',
-        summary:
-          trackSnaps.length > 0 || eventSnaps.length > 0
-            ? [
-                ...eventSnaps.slice(0, 1).map((s) => s.impression ?? s.title),
-                ...trackSnaps.slice(0, 2).map((s) => s.impression ?? s.title),
-              ].join('；') + '。'
-            : '当前截止时点尚无重大事项更新或持续跟踪记录，建议随定期报告持续监测。',
-        highlights: [
-          ...eventSnaps.map((s) => `${TOPIC_MAP[s.topic_key]?.label ?? s.topic_key}：${s.impression ?? s.title}`),
-          ...trackSnaps.map(
-            (s) =>
-              `${TOPIC_MAP[s.topic_key]?.label ?? s.topic_key}（${TRACKING_LABELS[s.tracking_status ?? 'unknown']}）：${s.impression ?? s.title}`,
-          ),
-        ],
-        citations: collectRefs([...eventSnaps, ...trackSnaps]),
-      },
-      {
-        key: 'highlights_and_disputes',
-        title: '争议分歧与风险边界',
-        summary:
-          disputedSnaps.length > 0 || activeRiskSnaps.length > 0
-            ? [
-                ...disputedSnaps.map((s) => `口径争议：${s.impression ?? s.title}`),
-                ...activeRiskSnaps.map((s) => `风险跟踪：${s.impression ?? s.title}`),
-              ].join('；') + '。'
-            : cautionMemories.length > 0
-              ? '当前无活跃争议或未闭环风险，但存在待复核或未核实项，需后续补充核验依据。'
-              : '当前引用记忆均已核实，暂未发现未决争议或活跃风险。',
-        highlights:
-          cautionMemories.length > 0
-            ? cautionMemories.map(
-                (ref) =>
-                  `[${VERIFICATION_LABELS[ref.verification_status]}${ref.risk_status ? ` · ${RISK_LABELS[ref.risk_status]}` : ''}] ${ref.title}`,
-              )
-            : ['当前截止时点无争议或未核实项。'],
-        citations: collectRefs(
-          active
-            .map((r) => r.current)
-            .filter(
-              (s) =>
-                s.verification_status === 'disputed' ||
-                isActiveRisk(s.memory_type, s.risk_status) ||
-                s.verification_status === 'pending' ||
-                s.verification_status === 'unverified',
-            ),
-        ),
-      },
-      {
-        key: 'review_and_followup',
-        title: '审查底稿与后续核查重点',
-        summary:
-          reviewSnaps.length > 0
-            ? reviewSnaps.map((s) => s.impression ?? s.title).join('；') + '。'
-            : '当前截止时点暂无人工审查意见记录，可优先补齐核心 P0 信息缺口。',
-        highlights:
-          reviewSnaps.length > 0
-            ? reviewSnaps.map((s) => `${s.work_time ?? '近期'}：${s.impression ?? s.title}`)
-            : ['建议优先补充盈利能力、现金流及研发投入等核心财务公告材料。'],
-        citations: collectRefs([...reviewSnaps]),
-      },
-    ];
-
-    const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
-    const otherGaps = profile.information_gaps.filter((g) => !g.is_core_p0).slice(0, 6);
-    const gapTexts = [
-      ...p0Gaps.map((g) => `[核心 P0 缺口] ${CATEGORY_MAP[g.category].shortLabel} · ${g.label}：暂无足够资料`),
-      ...otherGaps.map((g) => `[待补充主题] ${CATEGORY_MAP[g.category].shortLabel} · ${g.label}`),
-    ];
-
-    const isHistoricalXuyangQ3 = companyId === 'COMP-XUYANG' && Boolean(asOf && asOf <= '2025-12-31T23:59:59Z');
-    const isHistoricalXuyangMar =
-      companyId === 'COMP-XUYANG' &&
-      Boolean(asOf && asOf > '2025-12-31T23:59:59Z' && asOf <= '2026-03-31T23:59:59Z');
-
-    const followups =
-      companyId === 'COMP-XUYANG'
-        ? isHistoricalXuyangQ3
-          ? [
-              '持续跟踪 2025 年度报告披露后的新能源业务放量与核心客户结构。',
-              '补齐盈利能力、现金流及股权持股明细等核心 P0 基础信息缺口。',
-            ]
-          : isHistoricalXuyangMar
-            ? [
-                '核实市场关于拟收购华南特种树脂厂的传闻真实性，等待公司正式澄清（MEM-013）。',
-                '跟踪华东扩产基地达产延后 6 个月对 2026 年产能释放节奏的影响（MEM-009）。',
-              ]
-            : [
-                '跟进 2025 年报问询函延期回复及新能源装备客户补充函证统计（MEM-010）。',
-                '核验前五大客户中第二、第四大签约主体的同一控制穿透口径（MEM-008）。',
-                '抽查汽车零部件大客户终验单据，验证竞争性风险假设实证依据（MEM-011）。',
-              ]
-        : companyId === 'COMP-XINGLAN'
-          ? [
-              '持续跟踪海外高端光学镜头与超快激光器的国产替代验证节点（XL-MEM-004）。',
-              '跟进 1.15 亿元半导体封测检测设备框架订单的分批验收节奏（XL-MEM-003）。',
-            ]
-          : companyId === 'COMP-HUACHEN'
-            ? [
-                '复核车规级 IMU 项目开发支出资本化时点依据与会计师专项意见（HC-MEM-002）。',
-                '跟踪 2026Q3 整机厂小批装车验证结果（HC-MEM-003）。',
-              ]
-            : companyId === 'COMP-MINGYUAN'
-              ? [
-                  '跟踪锂电设备集成商回款进度及坏账计提比例变动（MY-MEM-002）。',
-                  '核查光伏与协作机械臂新订单对锂电周期下行的对冲效果。',
-                ]
-              : companyId === 'COMP-ZERUI'
-                ? [
-                    '持续关注欧洲与东南亚出口订单延续性及发酵原材料成本波动。',
-                    '补充股权治理与核心客户集中度等未覆盖主题。',
-                  ]
-                : [
-                    '持续跟踪 2026 年运费重分类后的季度毛利率同比可比口径（QH-MEM-002）。',
-                    '补充股权结构、营收规模及现金流等核心 P0 基础与财务记忆。',
-                  ];
-
-    const allSourceMemories = Array.from(citedMap.values()).map((ref) => ({
-      memory_id: ref.memory_id,
-      version: ref.version,
-    }));
-
-    const overallStance =
-      companyId === 'COMP-XUYANG'
-        ? isHistoricalXuyangQ3
-          ? '基于 2024 年报与 2025Q3 交流纪要，公司主营改性工程复合材料（汽车与 3C 场景）并以销定产；当前时点尚无异常跟踪或重大事件更新，核心财务指标仍待年报补充。'
-          : isHistoricalXuyangMar
-            ? '2025 年报确认营收 6.42 亿（+18.6%）及新能源装备放量，但华东扩产基地达产延后 6 个月；同期市场传闻拟收购华南特种树脂厂尚属未核实线索，需待公司正式说明。'
-            : '主营复合新材料与营收增长逻辑有年报支撑，但近期同步浮现客户同一控制口径争议、应收账龄问询与终验周期风险假设；建议待问询正式回函与函证统计落地后再作审慎评估。'
-        : companyId === 'COMP-XINGLAN'
-          ? '高研发投入（11.8%）已获专项审计多源印证，且新签 1.15 亿元半导体封测框架订单支撑成长性；但海外高端光学镜头与激光器采购依赖风险已识别并持续跟踪中。'
-          : companyId === 'COMP-HUACHEN'
-            ? '工业级 MEMS 传感器主业清晰且车规 AEC-Q100 测试有序推进，但研发资本化比例同比骤升 9.4pct 至 28.5%，资本化时点合理性有待进一步复核。'
-            : companyId === 'COMP-MINGYUAN'
-              ? '伺服驱动与运动控制产品矩阵稳定，但受下游锂电扩产放缓拖累，应收账款周转拉长至 164 天、经营现金流同比下滑 31%，回款质量需重点跟踪。'
-              : companyId === 'COMP-ZERUI'
-                ? '自研高表达菌株库构筑产品壁垒，46.5% 毛利率与高于 1.15 的净现比印证盈利变现扎实，目前无未决争议或合规风险。'
-                : '专精特新细分赛道清晰；年报毛利率已按合规口径更正，环保匿名线索经第三方复测暂未证实并已闭环，核心财务与治理维度仍待补充材料。';
-
-    const cardStance =
-      companyId === 'COMP-XUYANG'
-        ? '复合新材增长有年报支撑，但浮现客户穿透争议、应收问询与终验风险。'
-        : companyId === 'COMP-XINGLAN'
-          ? '高研发获审计印证且签 1.15 亿封测大单，需跟踪海外镜头替代风险。'
-          : companyId === 'COMP-HUACHEN'
-            ? '工业 MEMS 主业清晰、车规测试推进，但研发资本化率骤升待复核。'
-            : companyId === 'COMP-MINGYUAN'
-              ? '伺服控制产品稳定，但锂电放缓致应收周转拉长、现金流下滑。'
-              : companyId === 'COMP-ZERUI'
-                ? '自研菌株壁垒稳固，46.5% 毛利率与 1.15+ 净现比表现扎实。'
-                : '光学功能膜定位清晰，毛利率口径已更正且环保线索复测闭环。';
-
-    return {
-      company_id: companyId,
-      as_of: asOf,
-      generated_at: asOf ?? `${profile.company.latest_cutoff_label}T16:10:00Z`,
-      query_text: queryText,
-      is_derived_non_memory: true,
-      disclaimer:
-        '按需生成的第六类派生综合分析（company_synthesis），非正式长期记忆；不写入 memories / memory_events，不自动新增风险或修改任何核验/风险状态。本页为前端演示模式，未调用真实 LLM。',
-      card_stance: cardStance,
-      overall_stance: overallStance,
-      dimensions,
-      caution_memories: cautionMemories,
-      information_gaps: gapTexts,
-      followup_directions: followups,
-      source_memories: allSourceMemories,
-    };
+    return buildCompanySynthesisFromProfile({
+      profile,
+      asOf,
+      queryText,
+      generatedAt: asOf ?? `${profile.company.latest_cutoff_label}T16:10:00.000Z`,
+      mode: this.mode,
+    });
   }
 
   searchMemories(input: ResearchQueryInput): ResearchQueryView {
+    if (input.report_period !== 'all' && !isValidReportPeriod(input.report_period)) {
+      return {
+        company_id: input.company_id,
+        query_text: input.query_text,
+        as_of: input.as_of,
+        status: 'INVALID_INPUT',
+        retrieval_status: 'INVALID_INPUT',
+        error: {
+          code: 'INVALID_INPUT',
+          message: `非法报告期格式「${input.report_period}」，请使用 YYYY / YYYYQ[1-4] / YYYYH[1-2]。`,
+          retryable: false,
+        },
+        hits: [],
+        citations: [],
+        diagnostics: ['输入参数未通过 V1.3 报告期格式校验（INVALID_INPUT）。'],
+      };
+    }
+
     const dataset = this.getDataset(input.company_id);
     const allRecords = resolveMemoriesAtAsOf(dataset, input.as_of);
     const clean = input.query_text.trim();
@@ -553,7 +373,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       let idx = 1;
       for (const hit of hits) {
         for (const binding of hit.current.source_refs) {
-          const resolved = resolveAnchorInDataset(dataset, binding.anchor);
+          const resolved = resolveAnchorInDataset(dataset, binding.anchor, input.as_of);
           if (!resolved) continue;
           citations.push({
             citation_id: `C${idx++}`,
@@ -630,7 +450,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   ): { capture: AutoMemoryCaptureView; record: MemoryRecordView; event: MemoryEventView; anchor: string } {
     const dataset = this.getDataset(companyId);
     const seq = this.dynamicSeq++;
-    const nowIso = `2026-04-15T16:${String(10 + (seq % 49)).padStart(2, '0')}:00Z`;
+    const nowIso = `2026-04-15T16:${String(10 + (seq % 49)).padStart(2, '0')}:00.000Z`;
     const anchor = `U${String(seq).padStart(2, '0')}`;
 
     let liveContext = dataset.sources.find((s) => s.id === `${companyId}-LIVE-CTX`);
@@ -831,18 +651,51 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     const dataset = this.getDataset(input.company_id);
     const history = dataset.memory_histories[input.memory_id];
     if (!history || history.length === 0) {
-      throw new Error(`Memory ${input.memory_id} not found`);
+      throw new WorkbenchDomainError('NO_MATCH', `未找到记忆 ${input.memory_id}。`);
     }
     const prev = history[0]!;
+    if (prev.lifecycle_status === 'invalidated') {
+      throw new WorkbenchDomainError(
+        'IMMUTABLE_INVALIDATED',
+        `记忆 ${input.memory_id} 已标记失效（INVALIDATE），不可通过常规入口修订。`,
+      );
+    }
+    if (prev.version !== input.expected_version) {
+      throw new WorkbenchDomainError(
+        'VERSION_CONFLICT',
+        `版本冲突：预期版本 v${input.expected_version}，但最新快照已更新至 v${prev.version}，请刷新后重试。`,
+      );
+    }
+
+    const nextBody = input.body.trim();
+    const validation = validateMemoryEditContent(nextBody, prev.source_refs.length);
+    if (!validation.ok) {
+      throw new WorkbenchDomainError('VALIDATION_FAILED', validation.error ?? '记忆正文未通过格式校验。');
+    }
+
+    const reason = input.change_reason.trim();
+    const elevatingToVerified =
+      input.verification_status === 'verified' && prev.verification_status !== 'verified';
+    if (elevatingToVerified && reason.length < 4) {
+      throw new WorkbenchDomainError(
+        'VALIDATION_FAILED',
+        '将核验状态提升为「已核实」必须填写至少 4 字的人工核验依据说明。',
+      );
+    }
+    if (prev.source_refs.length === 0) {
+      throw new WorkbenchDomainError('SOURCE_UNAVAILABLE', '当前记忆缺少有效来源引用，无法提交修订。');
+    }
+
     const seq = this.dynamicSeq++;
-    const nowIso = `2026-04-15T17:${String(10 + (seq % 49)).padStart(2, '0')}:00Z`;
+    const nowIso = `2026-04-15T17:${String(10 + (seq % 49)).padStart(2, '0')}:00.000Z`;
     const nextVersion = prev.version + 1;
+    const bodyChanged = nextBody !== prev.body.trim();
 
     const nextImpression = input.impression?.trim()
       ? input.impression.trim()
-      : input.body.trim() !== prev.body.trim()
+      : bodyChanged
         ? (() => {
-            const plain = input.body.trim().replace(/\[S\d+\]/g, '').trim();
+            const plain = nextBody.replace(/\[S\d+\]/g, '').trim();
             return plain.length > 36 ? `${plain.slice(0, 36)}…` : plain;
           })()
         : prev.impression;
@@ -854,14 +707,26 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       updated_at: nowIso,
       title: input.title.trim() || prev.title,
       impression: nextImpression,
-      body: input.body.trim() || prev.body,
+      body: nextBody,
       verification_status: input.verification_status,
-      change_reason: input.change_reason.trim() || '人工审阅修订（生成不可变新版本）。',
+      change_reason: reason || '人工审阅修订（生成不可变新版本）。',
     };
     history.unshift(nextSnap);
 
-    const subtype = input.body.trim() !== prev.body.trim() ? 'correct' : 'corroborate';
+    // Strictly aligned with V1.3 src/domain/memory.ts:
+    // - Body correction -> 'correct'
+    // - Tracking/risk status update -> 'status_change'
+    // - Metadata/verification review without new independent evidence -> 'refine' (NEVER 'corroborate')
+    const subtype = bodyChanged
+      ? 'correct'
+      : prev.memory_category === 'tracking_issue' &&
+          input.verification_status !== prev.verification_status
+        ? 'status_change'
+        : 'refine';
+
     const eventId = `EVT-EDIT-${seq}`;
+    const reviewerId = input.reviewer_id?.trim() || 'reviewer-local';
+    const reviewerLabel = input.reviewer_label?.trim() || '研审员（手动修订/复核）';
     const evtBase: Omit<MemoryEventView, 'before_snapshot' | 'after_snapshot'> = {
       event_id: eventId,
       operation_id: `OP-EDIT-${seq}`,
@@ -875,13 +740,109 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       from_version: prev.version,
       to_version: nextVersion,
       changed_at: nowIso,
-      actor: { type: 'human', id: 'reviewer-local', label: '研审员（手动修订/复核）' },
+      actor: { type: 'human', id: reviewerId, label: reviewerLabel },
       change_reason: nextSnap.change_reason,
       diff_summary: `人工修订生成 v${nextVersion}（核验状态：${VERIFICATION_LABELS[nextSnap.verification_status]}），保留 v${prev.version} 不可变历史快照。`,
       diff_highlights: [
         `v${prev.version}→v${nextVersion}`,
         `核验状态：${VERIFICATION_LABELS[nextSnap.verification_status]}`,
-        '不可变快照留痕',
+        elevatingToVerified ? '人工复核依据已留痕（正式环境须经宿主审批器）' : '不可变快照留痕',
+      ],
+      evidence_anchors: nextSnap.source_refs.map((r) => r.anchor),
+    };
+    dataset.events.unshift(evtBase);
+
+    return {
+      record: this.getMemoryRecord(input.company_id, input.memory_id, null)!,
+      event: { ...evtBase, before_snapshot: prev, after_snapshot: nextSnap },
+    };
+  }
+
+  /**
+   * Dedicated human verification confirmation boundary (distinct from corroborating with new external evidence).
+   * Enforces expected_version, non-invalidated lifecycle, existing source evidence, and explicit review basis.
+   * In production, this maps to a backend trusted StateApprover authorization endpoint.
+   */
+  confirmMemoryVerification(input: ManualVerificationInput): ManualMemoryEditResult {
+    const dataset = this.getDataset(input.company_id);
+    const history = dataset.memory_histories[input.memory_id];
+    if (!history || history.length === 0) {
+      throw new WorkbenchDomainError('NO_MATCH', `未找到记忆 ${input.memory_id}。`);
+    }
+    const prev = history[0]!;
+    if (prev.lifecycle_status === 'invalidated') {
+      throw new WorkbenchDomainError(
+        'IMMUTABLE_INVALIDATED',
+        `记忆 ${input.memory_id} 已标记失效（INVALIDATE），不可执行人工核实确认。`,
+      );
+    }
+    if (prev.version !== input.expected_version) {
+      throw new WorkbenchDomainError(
+        'VERSION_CONFLICT',
+        `版本冲突：预期确认 v${input.expected_version}，但当前最新已为 v${prev.version}，请刷新后重试。`,
+      );
+    }
+    const note = input.review_note.trim();
+    if (note.length < 4) {
+      throw new WorkbenchDomainError(
+        'VALIDATION_FAILED',
+        '请填写至少 4 字的人工核验依据说明后再确认核实。',
+      );
+    }
+    if (prev.source_refs.length === 0) {
+      throw new WorkbenchDomainError('SOURCE_UNAVAILABLE', '当前记忆缺少可核对来源引用，无法提升为已核实。');
+    }
+    if (input.evidence_anchor) {
+      const hasAnchor = prev.source_refs.some((r) => r.anchor === input.evidence_anchor);
+      if (!hasAnchor) {
+        throw new WorkbenchDomainError(
+          'SOURCE_UNAVAILABLE',
+          `指定的核验依据锚点 ${input.evidence_anchor} 不在当前记忆来源列表中。`,
+        );
+      }
+    }
+
+    const seq = this.dynamicSeq++;
+    const nowIso = `2026-04-15T17:${String(10 + (seq % 49)).padStart(2, '0')}:00.000Z`;
+    const nextVersion = prev.version + 1;
+    const anchorSummary = input.evidence_anchor ?? prev.source_refs.map((r) => r.anchor).join('、');
+
+    const nextSnap: MemorySnapshotView = {
+      ...structuredClone(prev),
+      version: nextVersion,
+      changed_at: nowIso,
+      updated_at: nowIso,
+      verification_status: 'verified',
+      change_reason: `人工复核确认核实（依据来源：${anchorSummary}）：${note}`,
+    };
+    history.unshift(nextSnap);
+
+    // Per V1.3 src/domain/memory.ts L109: status_change applies only to tracking_issue;
+    // non-tracking verification confirmation records 'refine' (explicitly NOT 'corroborate').
+    const subtype = prev.memory_category === 'tracking_issue' ? 'status_change' : 'refine';
+    const reviewerId = input.reviewer_id?.trim() || 'reviewer-local';
+    const reviewerLabel = input.reviewer_label?.trim() || '研审员（人工复核确认）';
+    const eventId = `EVT-VERIFY-${seq}`;
+    const evtBase: Omit<MemoryEventView, 'before_snapshot' | 'after_snapshot'> = {
+      event_id: eventId,
+      operation_id: `OP-VERIFY-${seq}`,
+      company_id: input.company_id,
+      memory_id: input.memory_id,
+      memory_title: nextSnap.title,
+      memory_category: nextSnap.memory_category,
+      topic_key: nextSnap.topic_key,
+      action: 'UPDATE',
+      subtype,
+      from_version: prev.version,
+      to_version: nextVersion,
+      changed_at: nowIso,
+      actor: { type: 'human', id: reviewerId, label: reviewerLabel },
+      change_reason: nextSnap.change_reason,
+      diff_summary: `人工复核确认核实 v${prev.version}→v${nextVersion}（未新增独立外部佐证，非 corroborate；核验依据：${anchorSummary}）。`,
+      diff_highlights: [
+        `v${prev.version}→v${nextVersion}`,
+        `${VERIFICATION_LABELS[prev.verification_status]} → 已核实`,
+        `核验依据 ${anchorSummary}`,
       ],
       evidence_anchors: nextSnap.source_refs.map((r) => r.anchor),
     };
@@ -1003,6 +964,11 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     // Standard Pure Long-Term Memory Read Retrieval (no stateless RAG chunk fallback)
     const asksHistoryOrInvalidated = /(传闻|收购|并购|澄清|失效|之前|历史|过去)/.test(params.text);
     const perCompanyHits: Array<{ companyId: string; companyName: string; res: ResearchQueryView }> = [];
+    const retrievalErrors: Array<{
+      companyId: string;
+      status: ResearchQueryView['status'];
+      error?: WorkbenchError | undefined;
+    }> = [];
     for (const cid of searchScopeIds) {
       const res = this.searchMemories({
         company_id: cid,
@@ -1019,7 +985,34 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       });
       if (res.status === 'OK') {
         perCompanyHits.push({ companyId: cid, companyName: this.getCompany(cid).name, res });
+      } else if (res.status !== 'NO_MATCH') {
+        retrievalErrors.push({ companyId: cid, status: res.status, error: res.error });
       }
+    }
+
+    if (retrievalErrors.length > 0 && perCompanyHits.length === 0) {
+      const firstErr = retrievalErrors[0]!;
+      const assistantMessage: ChatMessageView = {
+        id: `msg-a-${msgSeq}`,
+        role: 'assistant',
+        timestamp: nowTime,
+        detected_companies: detectedRefs.length > 0 ? detectedRefs : undefined,
+        answer_kind: 'retrieval_error',
+        error: firstErr.error ?? {
+          code: 'INTERNAL_ERROR',
+          message: `检索返回异常状态（${firstErr.status}），未将其误判为长期记忆缺口。`,
+          retryable: firstErr.status === 'ERROR' || firstErr.status === 'PARTIAL',
+        },
+        text: `检索服务返回异常状态（${firstErr.status}）：${firstErr.error?.message ?? '请稍后重试或检查权限与检索参数'}。\n为避免误判，系统未将本次失败归类为「长期记忆缺口」。`,
+      };
+      return {
+        user_message: userMessage,
+        assistant_message: assistantMessage,
+        detected_company_ids: targetIds,
+        focus_company_id: targetIds[0] ?? null,
+        suggested_panel_tab: 'activity',
+        highlighted_memory_ids: [],
+      };
     }
 
     const memoryHits = perCompanyHits.filter((item) => item.res.answer_kind === 'long_term_memory');

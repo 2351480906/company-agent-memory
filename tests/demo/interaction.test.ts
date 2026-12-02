@@ -6,6 +6,8 @@ import { cleanup, render, screen, waitFor, within } from '@testing-library/react
 import { userEvent } from '@testing-library/user-event';
 import App, { PDF_POLL_CONFIG, TURN_ANIMATION_CONFIG } from '../../web/src/App.js';
 import { demoMemoryClient } from '../../web/src/services/demo-memory-client.js';
+import { createDemoWorkbenchServices } from '../../web/src/services/workbench-services.js';
+import type { WorkbenchServices } from '../../web/src/services/memory-client.js';
 
 const ORIGINAL_POLL = { ...PDF_POLL_CONFIG };
 const ORIGINAL_ANIM = { ...TURN_ANIMATION_CONFIG };
@@ -32,8 +34,22 @@ function htmlResponse(status: number, html: string) {
 }
 
 async function openRightPanel(user: ReturnType<typeof userEvent.setup>) {
+  const existing = screen.queryByLabelText('企业记忆面板');
+  if (existing) return existing;
   await user.click(screen.getByRole('button', { name: '展开记忆面板' }));
   return screen.getByLabelText('企业记忆面板');
+}
+
+async function openPanelCompany(
+  user: ReturnType<typeof userEvent.setup>,
+  rightPanel: HTMLElement,
+  companyName: RegExp,
+) {
+  const toggleBtn = within(rightPanel).queryByRole('button', { name: /浏览已归档企业/ });
+  if (toggleBtn && toggleBtn.getAttribute('aria-expanded') === 'false') {
+    await user.click(toggleBtn);
+  }
+  await user.click(within(rightPanel).getByRole('button', { name: companyName }));
 }
 
 async function sendChat(user: ReturnType<typeof userEvent.setup>, text: string) {
@@ -58,20 +74,28 @@ afterEach(() => {
 });
 
 describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interactions', () => {
-  it('renders an ultra-minimal home screen with collapsed memory panel and clean 企业记忆 toggle', async () => {
+  it('renders home screen with pinned right memory panel in clean empty state and supports manual collapse/expand', async () => {
     const user = userEvent.setup();
     render(createElement(App));
 
     expect(screen.getByRole('heading', { name: '今天想研审哪家企业？' })).toBeTruthy();
+    // Pinned open by default on desktop, showing clean empty live-memory waiting canvas
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    expect(within(rightPanel).getByText('尚无本轮记忆动态')).toBeTruthy();
+
+    // User can manually collapse the panel and re-expand it anytime
+    await user.click(screen.getByRole('button', { name: '收起记忆面板' }));
     expect(screen.queryByLabelText('企业记忆面板')).toBeNull();
 
     const openBtn = screen.getByRole('button', { name: '展开记忆面板' });
     expect(openBtn.textContent?.trim()).toBe('企业记忆');
+    await user.click(openBtn);
 
-    const rightPanel = await openRightPanel(user);
-    expect(within(rightPanel).getByRole('button', { name: /旭阳新材/ })).toBeTruthy();
-    expect(within(rightPanel).getByRole('button', { name: /清禾精密材料/ })).toBeTruthy();
-    expect(within(rightPanel).getByRole('button', { name: /星澜光电装备/ })).toBeTruthy();
+    const reopenedPanel = screen.getByLabelText('企业记忆面板');
+    await user.click(within(reopenedPanel).getByRole('button', { name: /浏览已归档企业/ }));
+    expect(within(reopenedPanel).getByRole('button', { name: /旭阳新材/ })).toBeTruthy();
+    expect(within(reopenedPanel).getByRole('button', { name: /清禾精密材料/ })).toBeTruthy();
+    expect(within(reopenedPanel).getByRole('button', { name: /星澜光电装备/ })).toBeTruthy();
   });
 
   it('opens Enterprise Memory Library as a 6-company card wall, drills into detail with inline synthesis (no separate tab), and returns back', async () => {
@@ -82,6 +106,8 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const library = screen.getByLabelText('企业记忆库工作台');
     const wall = within(library).getByLabelText('企业卡片墙');
     expect(within(wall).getAllByRole('button')).toHaveLength(6);
+    // M-07: Company card wall clearly marks 6th-category derived synthesis (non-memory)
+    expect(within(wall).getAllByText('综合观察 · 派生分析（非正式记忆）').length).toBe(6);
 
     // Filter alerts only
     await user.click(within(library).getByRole('button', { name: /仅看异常/ }));
@@ -92,12 +118,12 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await user.type(within(library).getByLabelText('搜索企业库'), '星澜');
     await user.click(within(wall).getByRole('button', { name: /星澜光电装备/ }));
 
-    expect(within(library).getByRole('heading', { name: '星澜光电装备', level: 1 })).toBeTruthy();
+    expect(await within(library).findByRole('heading', { name: '星澜光电装备', level: 1 })).toBeTruthy();
     // 6th-category synthesis is inline under company name, NOT a standalone tab
     expect(within(library).queryByRole('tab', { name: '综合观察' })).toBeNull();
     const inlineSynth = within(library).getByLabelText('第六类综合观察');
     expect(within(inlineSynth).getByText(/综合观察 · 派生分析/)).toBeTruthy();
-    expect(within(inlineSynth).getByText(/高研发投入（11\.8%）已获专项审计多源印证/)).toBeTruthy();
+    expect(within(inlineSynth).getByText(/2025 年研发费用 5,420 万（占营收 11\.8%），专项审计印证/)).toBeTruthy();
 
     // Expand inline synthesis provenance disclosure
     await user.click(within(inlineSynth).getByRole('button', { name: /引用依据/ }));
@@ -124,12 +150,14 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(thread).getByText(/【清禾精密材料】/)).toBeTruthy();
 
     const rightPanel = screen.getByLabelText('企业记忆面板');
-    const switcher = within(rightPanel).getByLabelText('本会话涉及企业快捷切换');
+    const switcher = await within(rightPanel).findByLabelText('本会话涉及企业快捷切换');
     expect(within(switcher).getByRole('button', { name: '旭阳新材' })).toBeTruthy();
     expect(within(switcher).getByRole('button', { name: '清禾精密材料' })).toBeTruthy();
 
     await user.click(within(switcher).getByRole('button', { name: '清禾精密材料' }));
-    expect((within(rightPanel).getByLabelText('记忆面板切换企业') as HTMLSelectElement).value).toBe('COMP-QINGHE');
+    expect(
+      ((await within(rightPanel).findByLabelText('记忆面板切换企业')) as HTMLSelectElement).value,
+    ).toBe('COMP-QINGHE');
   });
 
   it('dynamically reveals concrete recalled memories during generation, inline -/+ diff after turn, one-click verify, and collapses earlier turns', async () => {
@@ -141,10 +169,11 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await sendChat(user, '补充调研记录：旭阳新材 2026Q1 新增两家华东新能源主机厂复合结构件定点');
 
     // Stage 1: Chat thinking & right panel immediately surfaces concrete recalled memory
-    expect(screen.getByText(/正在检索企业长期记忆并组织回复/)).toBeTruthy();
+    expect(await screen.findByText(/正在检索企业长期记忆并组织回复/)).toBeTruthy();
     const rightPanel = screen.getByLabelText('企业记忆面板');
     const liveCard = within(rightPanel).getByLabelText('实时记忆动态');
     expect(within(liveCard).getByText('召回记忆中')).toBeTruthy();
+    expect(within(liveCard).getByText('正在召回相关长期记忆')).toBeTruthy();
     expect(within(liveCard).getByText(/主营改性复合新材与树脂基材/)).toBeTruthy();
 
     // Stage 3: Post-turn inline diff reveals exact removed (-) and added (+) content
@@ -153,25 +182,19 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(liveCard).getByLabelText('本轮新增提取')).toBeTruthy();
     expect(within(liveCard).getByText(/2026Q1 新增两家华东新能源主机厂复合结构件定点/)).toBeTruthy();
 
-    // Quick-verify directly from inline diff card
+    // M-04: Evidence-backed verification requires explicit review note
     await user.click(within(liveCard).getByRole('button', { name: '确认核实' }));
-    expect(within(liveCard).getByText('已人工核实')).toBeTruthy();
+    await user.click(within(liveCard).getByRole('button', { name: '提交核实' }));
+    expect(within(liveCard).getByRole('alert').textContent).toContain('至少 4 字');
+    await user.type(within(liveCard).getByLabelText('填写人工核验依据'), '已核对现场访谈底稿与定点通知');
+    await user.click(within(liveCard).getByRole('button', { name: '提交核实' }));
+    expect(await within(liveCard).findByText('已人工核实')).toBeTruthy();
 
     // Turn 2 collapses Turn 1 into a 1-line summary row
     TURN_ANIMATION_CONFIG.recallDelayMs = 0;
     TURN_ANIMATION_CONFIG.updateDelayMs = 0;
     await sendChat(user, '对比旭阳新材和清禾精密材料的毛利率与风险');
-    expect(within(rightPanel).getByRole('button', { name: /第 1 轮.*更新 主营业务/ })).toBeTruthy();
-  });
-
-  it('highlights invalidated rumor status (INVALIDATE) in chat instead of stateless RAG fallback', async () => {
-    const user = userEvent.setup();
-    render(createElement(App));
-    await sendChat(user, '旭阳新材之前传闻要收购华南特种树脂厂，现在是什么状态？');
-
-    const thread = screen.getByLabelText('对话消息记录');
-    expect(within(thread).getByText(/\[已失效\]/)).toBeTruthy();
-    expect(within(thread).getByText(/INVALIDATE/)).toBeTruthy();
+    expect(await within(rightPanel).findByRole('button', { name: /第 1 轮.*更新 主营业务/ })).toBeTruthy();
   });
 
   it('auto-captures new research info into an immutable pending version with inline diff in right panel', async () => {
@@ -180,10 +203,10 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await sendChat(user, '补充调研记录：旭阳新材 2026Q1 新增两家华东新能源主机厂复合结构件定点');
 
     const thread = screen.getByLabelText('对话消息记录');
-    expect(within(thread).getByText(/已自动更新「旭阳新材」的长期记忆/)).toBeTruthy();
+    expect(await within(thread).findByText(/已自动更新「旭阳新材」的长期记忆/)).toBeTruthy();
 
     const rightPanel = screen.getByLabelText('企业记忆面板');
-    expect(within(rightPanel).getByText('更新 · UPDATE')).toBeTruthy();
+    expect(within(rightPanel).getByText(/更新演进 \(UPDATE\).*事实演进/)).toBeTruthy();
     expect(within(rightPanel).getByText(/MEM-001 v2→v3/)).toBeTruthy();
   });
 
@@ -196,7 +219,9 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(thread).getByText(/综合观察 · 派生分析（非正式记忆）/)).toBeTruthy();
 
     const rightPanel = screen.getByLabelText('企业记忆面板');
-    expect((within(rightPanel).getByLabelText('记忆面板切换企业') as HTMLSelectElement).value).toBe('COMP-XINGLAN');
+    expect(
+      ((await within(rightPanel).findByLabelText('记忆面板切换企业')) as HTMLSelectElement).value,
+    ).toBe('COMP-XINGLAN');
     expect(within(rightPanel).queryByRole('tab', { name: '综合' })).toBeNull();
     expect(within(rightPanel).getByText(/综合观察 · 派生分析/)).toBeTruthy();
   });
@@ -205,8 +230,8 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const user = userEvent.setup();
     render(createElement(App));
     const rightPanel = await openRightPanel(user);
-    await user.click(within(rightPanel).getByRole('button', { name: /旭阳新材/ }));
-    await user.click(within(rightPanel).getByRole('button', { name: /主营业务.*改性复合新材与树脂基材/ }));
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+    await user.click(await within(rightPanel).findByRole('button', { name: /主营业务.*改性复合新材与树脂基材/ }));
 
     const dialog = screen.getByRole('dialog');
     await user.click(within(dialog).getByRole('button', { name: /v1 · 历史/ }));
@@ -221,10 +246,10 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await user.click(within(dialog).getByRole('button', { name: '修订 / 核验' }));
     const bodyInput = within(dialog).getByLabelText('编辑记忆正文') as HTMLTextAreaElement;
     await user.clear(bodyInput);
-    await user.type(bodyInput, '人工审阅修订后的旭阳新材主营业务描述[S1]');
+    await user.type(bodyInput, '人工审阅修订后的旭阳新材主营业务描述[[S1]');
     await user.click(within(dialog).getByRole('button', { name: /保存为 v3/ }));
 
-    expect(within(dialog).getByText('v3 · 当前最新')).toBeTruthy();
+    expect(await within(dialog).findByText('v3 · 当前最新')).toBeTruthy();
     expect(within(dialog).getByText(/人工审阅修订后的旭阳新材主营业务描述/)).toBeTruthy();
   });
 
@@ -234,11 +259,12 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
     const library = screen.getByLabelText('企业记忆库工作台');
     await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
-    expect(within(library).queryByText(/传闻拟收购华南特种树脂厂/)).toBeNull();
+    expect(await within(library).findByRole('heading', { name: '旭阳新材', level: 1 })).toBeTruthy();
+    expect(within(library).queryByText(/传闻拟.*收购华南特种树脂厂/)).toBeNull();
 
-    await user.selectOptions(within(library).getByLabelText('记忆库历史时间点 as_of'), '2026-03-20T23:59:59Z');
-    expect(within(library).getByText(/历史快照回放中/)).toBeTruthy();
-    expect(within(library).getByText(/市场传闻拟收购华南特种树脂厂（待核实舆情线索）/)).toBeTruthy();
+    await user.selectOptions(within(library).getByLabelText('记忆库历史时间点 as_of'), '2026-03-20T23:59:59.000Z');
+    expect(await within(library).findByText(/历史快照回放中/)).toBeTruthy();
+    expect((await within(library).findAllByText(/市场传闻拟.*收购华南特种树脂厂/)).length).toBeGreaterThanOrEqual(2);
   });
 
   it('downloads actual Markdown bytes with version, source anchors, gaps and synthetic labels', async () => {
@@ -601,5 +627,312 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(unmountMdSignal?.aborted).toBe(false);
     view2.unmount();
     expect(unmountMdSignal?.aborted).toBe(true);
+  });
+
+  // ============================================================================
+  // PR #17 Round-1 Rectification Regression Tests (M-01..M-07, N-01..N-06)
+  // ============================================================================
+
+  it('highlights invalidated rumor status (INVALIDATE) in chat instead of stateless RAG fallback', async () => {
+    const user = userEvent.setup();
+    render(createElement(App));
+    await sendChat(user, '旭阳新材之前传闻要收购华南特种树脂厂，现在是什么状态？');
+
+    const thread = screen.getByLabelText('对话消息记录');
+    expect(await within(thread).findByText(/\[已失效\]/)).toBeTruthy();
+    expect(within(thread).getByText(/INVALIDATE/)).toBeTruthy();
+  });
+
+  it('completes Turn 1 inline diff cleanly even when Turn 2 is sent while Turn 1 is still in updating stage (M-01)', async () => {
+    const user = userEvent.setup();
+    TURN_ANIMATION_CONFIG.recallDelayMs = 60;
+    TURN_ANIMATION_CONFIG.updateDelayMs = 180;
+    render(createElement(App));
+
+    await sendChat(user, '补充调研记录：旭阳新材 2026Q1 新增两家华东新能源主机厂复合结构件定点');
+
+    // Wait until Turn 1 reaches Stage 2 ('updating': assistant reply visible, Stage 3 diff timer still pending)
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    expect(await within(rightPanel).findByText('评估更新中')).toBeTruthy();
+
+    // Immediately send Turn 2 while Turn 1 is still in 'updating'
+    await sendChat(user, '对比旭阳新材和清禾精密材料的毛利率与风险');
+
+    // Wait for BOTH turns to complete independently
+    await waitFor(
+      () => {
+        expect(within(rightPanel).queryByText('评估更新中')).toBeNull();
+        expect(within(rightPanel).queryByText('召回记忆中')).toBeNull();
+      },
+      { timeout: 1500 },
+    );
+
+    // Turn 1 collapsed row must show completed UPDATE (not stuck in updating!) and expand to reveal full diff
+    const turn1Row = within(rightPanel).getByRole('button', { name: /第 1 轮.*更新 主营业务/ });
+    await user.click(turn1Row);
+    const turn1Card = within(rightPanel).getByLabelText('第 1 轮记忆动态');
+    expect(within(turn1Card).getByText('已更新 · UPDATE')).toBeTruthy();
+    expect(within(turn1Card).getByText(/MEM-001 v2→v3/)).toBeTruthy();
+
+    // Turn 2 is latest expanded card with distinct monotonic turn number
+    const turn2Card = within(rightPanel).getByLabelText('实时记忆动态');
+    expect(within(turn2Card).getByText('第 2 轮')).toBeTruthy();
+    expect(within(turn2Card).getByText('无更新 · SKIP')).toBeTruthy();
+
+    // Both user+assistant message pairs exist in chat thread (4 messages total)
+    const thread = screen.getByLabelText('对话消息记录');
+    expect(within(thread).getByText(/已自动更新「旭阳新材」的长期记忆/)).toBeTruthy();
+    expect(within(thread).getByText(/【清禾精密材料】/)).toBeTruthy();
+  });
+
+  it('renders FLAG_DISPUTE and INVALIDATE accurately in TurnMemoryTraceCard via injected WorkbenchServices (M-02, M-03)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let callCount = 0;
+
+    const customServices: WorkbenchServices = {
+      ...base,
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req) => {
+          callCount += 1;
+          if (callCount === 1) {
+            return {
+              status: 'OK',
+              data: {
+                user_message: { id: 'u-disp', role: 'user', timestamp: '10:00', text: req.text },
+                assistant_message: {
+                  id: 'a-disp',
+                  role: 'assistant',
+                  timestamp: '10:00',
+                  answer_kind: 'memory_capture',
+                  text: '检测到客户集中度口径冲突，已标记争议。',
+                  auto_captures: [
+                    {
+                      memory_id: 'MEM-008',
+                      company_id: 'COMP-XUYANG',
+                      company_name: '旭阳新材',
+                      topic_key: 'concentration_dependence',
+                      title: '前五大客户集中度口径存在争议',
+                      action: 'FLAG_DISPUTE',
+                      subtype: 'conflict',
+                      from_version: 1,
+                      to_version: 2,
+                      verification_status: 'disputed',
+                      event_id: 'EVT-005',
+                      summary: '触发 FLAG_DISPUTE',
+                      before_impression: '前五大客户占比 58.4%',
+                      after_impression: '前五大口径存在同一控制争议',
+                      extracted_delta: '穿透核查疑似同一集团超 32%',
+                      before_verification: 'verified',
+                      after_verification: 'disputed',
+                      dispute_sides: [
+                        { label: '公司年报口径', stance: '前五大 58.4%，无单一超 30%', anchors: ['A06'] },
+                        { label: '人工穿透记录', stance: '合并占比可能超 32%', anchors: ['R01'] },
+                      ],
+                    },
+                  ],
+                },
+                detected_company_ids: ['COMP-XUYANG'],
+                focus_company_id: 'COMP-XUYANG',
+                suggested_panel_tab: 'activity',
+                highlighted_memory_ids: ['MEM-008'],
+                latest_event_id: 'EVT-005',
+              },
+            };
+          }
+          if (callCount === 2) {
+            return {
+              status: 'OK',
+              data: {
+                user_message: { id: 'u-inv', role: 'user', timestamp: '10:01', text: req.text },
+                assistant_message: {
+                  id: 'a-inv',
+                  role: 'assistant',
+                  timestamp: '10:01',
+                  answer_kind: 'memory_capture',
+                  text: '并购传闻已澄清证伪并标记失效。',
+                  auto_captures: [
+                    {
+                      memory_id: 'MEM-013',
+                      company_id: 'COMP-XUYANG',
+                      company_name: '旭阳新材',
+                      topic_key: 'major_restructuring',
+                      title: '并购传闻已证伪',
+                      action: 'INVALIDATE',
+                      subtype: 'invalid',
+                      from_version: 1,
+                      to_version: 2,
+                      verification_status: 'verified',
+                      event_id: 'EVT-004',
+                      summary: '已证伪失效',
+                      before_impression: '传闻拟收购特种树脂厂',
+                      after_impression: '传闻已澄清否认并失效',
+                      extracted_delta: '公司正式澄清公告否认收购传闻',
+                      before_verification: 'unverified',
+                      after_verification: 'verified',
+                      invalidation_reason: '公司 2026-04-02 正式澄清公告明确否认收购意向。',
+                    },
+                  ],
+                },
+                detected_company_ids: ['COMP-XUYANG'],
+                focus_company_id: 'COMP-XUYANG',
+                suggested_panel_tab: 'activity',
+                highlighted_memory_ids: ['MEM-013'],
+                latest_event_id: 'EVT-004',
+              },
+            };
+          }
+          // Call 3: retrieval error must NEVER fall through into memory_gap
+          return {
+            status: 'ERROR',
+            error: {
+              code: 'MODEL_UNAVAILABLE',
+              message: '本地向量模型服务暂不可用（MODEL_UNAVAILABLE）',
+              retryable: true,
+            },
+          };
+        },
+      },
+    };
+
+    render(createElement(App, { services: customServices }));
+
+    // 1. FLAG_DISPUTE turn
+    await sendChat(user, '补充客户穿透核查冲突');
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    const liveCard1 = await within(rightPanel).findByLabelText('实时记忆动态');
+    expect(within(liveCard1).getByText('标记争议 · FLAG_DISPUTE')).toBeTruthy();
+    expect(within(liveCard1).getByText('公司年报口径')).toBeTruthy();
+    expect(within(liveCard1).getByText('人工穿透记录')).toBeTruthy();
+    expect(within(liveCard1).queryByRole('button', { name: '确认核实' })).toBeNull();
+
+    // 2. INVALIDATE turn
+    await sendChat(user, '澄清公告否认并购传闻');
+    const liveCard2 = await within(rightPanel).findByLabelText('实时记忆动态');
+    expect(within(liveCard2).getByText('标记失效 · INVALIDATE')).toBeTruthy();
+    expect(within(liveCard2).getByText(/历史版本 v1 已完整保留可回溯/)).toBeTruthy();
+    expect(within(liveCard2).queryByRole('button', { name: '修订' })).toBeNull();
+    // Collapsed Turn 1 summary shows 标记争议 instead of 更新
+    expect(within(rightPanel).getByRole('button', { name: /第 1 轮.*标记争议 集中度与依赖/ })).toBeTruthy();
+
+    // 3. Retrieval ERROR turn must NOT show 长期记忆缺口
+    await sendChat(user, '查询现金流');
+    const thread = screen.getByLabelText('对话消息记录');
+    expect(await within(thread).findByText(/检索服务异常（未归类为记忆缺口）/)).toBeTruthy();
+    expect(within(thread).queryByText('长期记忆缺口')).toBeNull();
+  });
+
+  it('rejects [S01] / frontmatter in MemoryDetailDrawer, blocks editing invalidated memories, and displays synthetic source labels (N-01, N-02, M-06)', async () => {
+    const user = userEvent.setup();
+    render(createElement(App));
+    const rightPanel = await openRightPanel(user);
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+    await user.click(await within(rightPanel).findByRole('button', { name: /主营业务.*改性复合新材与树脂基材/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    // M-06 & N-01: Version publish time label, effective interval, and 【虚构材料】 prefix
+    expect(within(dialog).getByText('版本发布时间')).toBeTruthy();
+    expect(within(dialog).getByText('生效时间区间')).toBeTruthy();
+    expect(within(dialog).getByText('2025-01-01 起生效')).toBeTruthy();
+    expect(await within(dialog).findByText(/【虚构材料】2025 年度报告/)).toBeTruthy();
+
+    // N-02: Reject [S01] leading zero and YAML frontmatter (escape '[' as '[[' for userEvent.type)
+    await user.click(within(dialog).getByRole('button', { name: '修订 / 核验' }));
+    const bodyInput = within(dialog).getByLabelText('编辑记忆正文') as HTMLTextAreaElement;
+    await user.clear(bodyInput);
+    await user.type(bodyInput, '非法前导零引用[[S01]');
+    await user.click(within(dialog).getByRole('button', { name: /保存为 v3/ }));
+    expect(within(dialog).getByRole('alert').textContent).toContain('无前导零');
+
+    await user.clear(bodyInput);
+    await user.type(bodyInput, '---\ntitle: bad\n---\n正文[[S1]');
+    await user.click(within(dialog).getByRole('button', { name: /保存为 v3/ }));
+    expect(within(dialog).getByRole('alert').textContent).toContain('Frontmatter');
+    await user.click(within(dialog).getByRole('button', { name: '关闭记忆详情' }));
+
+    // M-04: Invalidated memory (MEM-013) hides edit button and displays read-only archive note
+    await sendChat(user, '旭阳新材之前传闻要收购华南特种树脂厂，现在是什么状态？');
+    const thread = screen.getByLabelText('对话消息记录');
+    await user.click(within(thread).getByRole('button', { name: /重大资产重组 · MEM-013/ }));
+    const invDialog = await screen.findByRole('dialog');
+    expect(within(invDialog).getByText(/已标记失效（INVALIDATE）.*不可直接修订/)).toBeTruthy();
+    expect(within(invDialog).queryByRole('button', { name: '修订 / 核验' })).toBeNull();
+  });
+
+  it('fetches /api/pdf/markdown when cache_hit omits inline markdown and supports user cancel during upload (N-03)', async () => {
+    const user = userEvent.setup();
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          status: 'reused',
+          cache_hit: true,
+          company_id: 'C003',
+          source_pdf_name: 'cached_no_body.pdf',
+          markdown_rel_path: 'data/Enterprise_Dataset/C003/parsed_chunked/cached_no_body/combined.md',
+          pages: 2,
+          tier: 'flash',
+          ocr_mode: 'txt',
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          markdown_rel_path: 'data/Enterprise_Dataset/C003/parsed_chunked/cached_no_body/combined.md',
+          markdown: '# 缓存回退拉取的 Markdown 正文',
+        }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    render(createElement(App));
+    const rightPanel = await openRightPanel(user);
+    const input = screen.getByLabelText('上传 PDF 或本地文本') as HTMLInputElement;
+    await user.upload(input, new File(['%PDF-1.4 cached'], 'cached_no_body.pdf', { type: 'application/pdf' }));
+    expect(await screen.findByText(/缓存回退拉取的 Markdown 正文/)).toBeTruthy();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]?.[0]).toContain('/api/pdf/markdown?path=');
+
+    // User-initiated cancel aborts in-flight upload
+    let activeSignal: AbortSignal | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((_url: string, init?: RequestInit) => {
+        activeSignal = init?.signal ?? undefined;
+        return new Promise(() => undefined);
+      }),
+    );
+    await user.upload(input, new File(['%PDF-1.4 cancelme'], 'cancelme.pdf', { type: 'application/pdf' }));
+    const cancelBtn = await within(rightPanel).findByRole('button', { name: '取消上传' });
+    await user.click(cancelBtn);
+    expect(activeSignal?.aborted).toBe(true);
+    expect(screen.getByRole('status').textContent).toContain('已取消当前 PDF 上传与解析');
+  });
+
+  it('sets inert/aria-hidden on hidden mobile sidebar and manages focus on open/close (N-04)', async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('max-width: 860px'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    );
+    render(createElement(App));
+
+    const sidebar = document.querySelector('aside.left-sidebar') as HTMLElement;
+    expect(sidebar.getAttribute('aria-hidden')).toBe('true');
+    expect(sidebar.hasAttribute('inert')).toBe(true);
+
+    const openMenuBtn = screen.getByRole('button', { name: '打开导航菜单' });
+    await user.click(openMenuBtn);
+    expect(sidebar.getAttribute('aria-hidden')).toBeNull();
+    expect(sidebar.hasAttribute('inert')).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: '关闭导航菜单' }));
+
+    await user.click(screen.getByRole('button', { name: '关闭导航菜单' }));
+    expect(sidebar.getAttribute('aria-hidden')).toBe('true');
+    expect(sidebar.hasAttribute('inert')).toBe(true);
+    expect(document.activeElement).toBe(openMenuBtn);
   });
 });

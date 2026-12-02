@@ -4,10 +4,12 @@
  */
 
 import type {
+  DisputeSideView,
   MemoryEventView,
   MemoryRecordView,
   ResearchCitationView,
   SynthesisCitationRef,
+  WorkbenchError,
 } from './memory-client.js';
 import type { EventAction, EventSubtype, LifecycleStatus, VerificationStatus } from './taxonomy.js';
 
@@ -35,6 +37,8 @@ export interface AutoMemoryCaptureView {
   before_verification: VerificationStatus | null;
   after_verification: VerificationStatus;
   confirmed_verified?: boolean | undefined;
+  dispute_sides?: DisputeSideView[] | undefined;
+  invalidation_reason?: string | undefined;
 }
 
 export interface ChatAttachmentView {
@@ -56,6 +60,7 @@ export interface ChatMessageView {
     | 'company_synthesis'
     | 'memory_capture'
     | 'memory_gap'
+    | 'retrieval_error'
     | undefined;
   recalled_memories?: MemoryRecordView[] | undefined;
   citations?: Array<ResearchCitationView & { company_id: string }> | undefined;
@@ -63,6 +68,7 @@ export interface ChatMessageView {
   auto_captures?: AutoMemoryCaptureView[] | undefined;
   attachment?: ChatAttachmentView | undefined;
   diagnostics?: string[] | undefined;
+  error?: WorkbenchError | undefined;
 }
 
 export interface ChatSessionView {
@@ -77,11 +83,24 @@ export interface ChatSessionView {
 export interface ManualMemoryEditInput {
   company_id: string;
   memory_id: string;
+  expected_version: number;
   title: string;
   impression?: string | undefined;
   body: string;
   verification_status: VerificationStatus;
   change_reason: string;
+  reviewer_id?: string | undefined;
+  reviewer_label?: string | undefined;
+}
+
+export interface ManualVerificationInput {
+  company_id: string;
+  memory_id: string;
+  expected_version: number;
+  evidence_anchor?: string | undefined;
+  review_note: string;
+  reviewer_id?: string | undefined;
+  reviewer_label?: string | undefined;
 }
 
 export interface ManualMemoryEditResult {
@@ -89,7 +108,9 @@ export interface ManualMemoryEditResult {
   event: MemoryEventView;
 }
 
-export type TurnPipelineStage = 'recalling' | 'updating' | 'done';
+export type TurnPipelineStage = 'recalling' | 'updating' | 'done' | 'cancelled' | 'error';
+
+export type LiveTraceDecision = 'PENDING' | 'ADD' | 'UPDATE' | 'FLAG_DISPUTE' | 'INVALIDATE' | 'SKIP';
 
 export interface LiveRecalledItemView {
   company_id: string;
@@ -108,12 +129,13 @@ export interface LiveMemoryTraceView {
   turn_number: number;
   user_query: string;
   stage: TurnPipelineStage;
-  decision: 'ADD' | 'UPDATE' | 'SKIP' | 'PENDING';
+  decision: LiveTraceDecision;
   answer_kind?: ChatMessageView['answer_kind'];
   company_names: string[];
   recalled_items: LiveRecalledItemView[];
   captures: AutoMemoryCaptureView[];
   event_id?: string | undefined;
+  error_message?: string | undefined;
 }
 
 export interface TurnExecutionResult {
@@ -125,6 +147,14 @@ export interface TurnExecutionResult {
   suggested_panel_tab: 'activity' | 'profile' | 'evolution' | 'sources';
   highlighted_memory_ids: string[];
   latest_event_id?: string | undefined;
+}
+
+export interface AgentTurnRequest {
+  text: string;
+  sessionCompanyIds: string[];
+  asOf: string | null;
+  attachment?: ChatAttachmentView | undefined;
+  onStage?: ((stage: TurnPipelineStage, partial?: Partial<TurnExecutionResult>) => void) | undefined;
 }
 
 export interface WelcomeQuickPrompt {

@@ -165,12 +165,11 @@ export const TOPIC_ORDER: Record<string, number> = Object.fromEntries(
   V13_TOPICS.map((item, idx) => [item.key, idx]),
 );
 
-/** Returns true only for open/active risks (excludes resolved or unsubstantiated closed clues). */
+/** Returns true only for explicitly open/active risks (allow-list: identified or under_review). */
 export function isActiveRisk(memoryType: MemoryType, riskStatus: RiskStatus | null): boolean {
   return (
     memoryType === 'risk' &&
-    riskStatus !== 'not_substantiated' &&
-    riskStatus !== 'resolved'
+    (riskStatus === 'identified' || riskStatus === 'under_review')
   );
 }
 

@@ -1,14 +1,15 @@
 import { useRef, useState } from 'react';
 import type { AutoMemoryCaptureView, LiveMemoryTraceView } from '../services/chat-types.js';
 import type {
+  CompanyCardSummaryView,
   CompanyOverview,
   CompanyProfileView,
   CompanySynthesisView,
   MemoryEventView,
   MemoryRecordView,
-  MemoryWorkbenchClient,
   SourceDocumentView,
 } from '../services/memory-client.js';
+import { resolveAnchorFromSources } from '../services/workbench-services.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,
@@ -47,10 +48,10 @@ const PANEL_TABS: readonly { key: PanelTab; label: string }[] = [
 ];
 
 export function RightMemoryPanel({
-  client,
   mode,
   activeTab,
   companies,
+  companyCards,
   companyId,
   sessionCompanyIds,
   asOf,
@@ -82,14 +83,15 @@ export function RightMemoryPanel({
   onSourceQueryChange,
   onUploadCompanyChange,
   onFileUpload,
+  onCancelPdfUpload,
   onClosePreview,
   onOpenAnchor,
   onOpenFullLibrary,
 }: {
-  client: MemoryWorkbenchClient;
   mode: PanelMode;
   activeTab: PanelTab;
   companies: CompanyOverview[];
+  companyCards: CompanyCardSummaryView[];
   companyId: string | null;
   sessionCompanyIds: string[];
   asOf: string | null;
@@ -112,7 +114,7 @@ export function RightMemoryPanel({
   onSelectCompany: (companyId: string | null) => void;
   onChangeAsOf: (asOf: string | null) => void;
   onExportProfile: () => void;
-  onQuickVerifyCapture: (capture: AutoMemoryCaptureView) => void;
+  onQuickVerifyCapture: (capture: AutoMemoryCaptureView, reviewNote: string) => Promise<string | null> | void;
   onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void;
   onOpenCompanyMemory: (companyId: string, memoryId: string) => void;
   onOpenMemoryVersion: (memoryId: string, version: number) => void;
@@ -121,11 +123,13 @@ export function RightMemoryPanel({
   onSourceQueryChange: (val: string) => void;
   onUploadCompanyChange: (val: string) => void;
   onFileUpload: (file: File) => Promise<void>;
+  onCancelPdfUpload: () => void;
   onClosePreview: () => void;
   onOpenAnchor: (sourceId: string, anchor: string) => void;
   onOpenFullLibrary: (companyId?: string | null) => void;
 }) {
   const [companySearch, setCompanySearch] = useState('');
+  const [showDirectory, setShowDirectory] = useState(false);
   const [catFilter, setCatFilter] = useState<MemoryCategory | 'all'>('all');
   const [memSearch, setMemSearch] = useState('');
   const [showGaps, setShowGaps] = useState(false);
@@ -180,9 +184,9 @@ export function RightMemoryPanel({
       </section>
     ) : null;
 
-  // Overview Mode: Clean Company Directory
+  // Empty / Live Waiting Mode (before any company is selected or triggered in conversation)
   if (!companyId || !profile || !synthesis) {
-    const matchingCompanies = companies.filter((comp) => {
+    const matchingCards = companyCards.filter(({ company: comp }) => {
       if (!companySearch.trim()) return true;
       const q = companySearch.trim().toLowerCase();
       return `${comp.name} ${comp.code} ${comp.sector}`.toLowerCase().includes(q);
@@ -224,51 +228,111 @@ export function RightMemoryPanel({
               </button>
             </div>
           </div>
-          <div className="compact-filter-bar">
-            <input
-              aria-label="快速搜索企业"
-              placeholder="搜索企业…"
-              value={companySearch}
-              onChange={(e) => setCompanySearch(e.target.value)}
-            />
-          </div>
         </div>
 
         <div className="panel-scroll">
-          <div className="memory-row-list">
-            {matchingCompanies.map((comp) => {
-              const p = client.getCompanyProfile(comp.company_id, null);
-              return (
-                <button
-                  type="button"
-                  key={comp.company_id}
-                  className="company-dir-row"
-                  onClick={() => {
-                    onSelectCompany(comp.company_id);
-                    onChangeTab('profile');
+          {turnTraces.length > 0 ? (
+            <div className="trace-feed-stack">
+              {turnTraces.map((trace, idx) => (
+                <TurnMemoryTraceCard
+                  key={trace.turn_id}
+                  trace={trace}
+                  defaultExpanded={idx === 0}
+                  onQuickVerifyCapture={onQuickVerifyCapture}
+                  onOpenCompanyMemory={onOpenCompanyMemory}
+                  onOpenEvent={(eventId) => {
+                    onSelectEvent(eventId);
+                    onChangeTab('evolution');
                   }}
-                >
-                  <div className="company-dir-main">
-                    <div className="badge-row">
-                      <strong>{comp.name}</strong>
-                      <small>{comp.sector.replace(/^专精特新\s*·\s*/, '')}</small>
-                    </div>
-                    <div className="badge-row company-dir-sub">
-                      <span className="company-dir-meta">{p.memories.length} 条记忆</span>
-                      {p.disputed_count > 0 && (
-                        <span className="status-badge tone-disputed">争议 {p.disputed_count}</span>
-                      )}
-                      {p.risk_count > 0 && (
-                        <span className="status-badge tone-risk">风险 {p.risk_count}</span>
-                      )}
-                    </div>
+                />
+              ))}
+            </div>
+          ) : (
+            <section className="panel-empty-canvas" aria-label="记忆动态空态">
+              <div className="panel-empty-head">
+                <span className="panel-empty-dot" aria-hidden="true" />
+                <strong>尚无本轮记忆动态</strong>
+              </div>
+              <p className="panel-empty-copy">
+                在左侧发起企业研审提问或补充调研信息后，此处将实时呈现记忆召回与版本演进 Diff。
+              </p>
+              <div className="panel-empty-steps">
+                <div className="panel-empty-step">
+                  <span className="panel-empty-step-num">01</span>
+                  <div>
+                    <b>召回阶段</b>
+                    <span>对话生成中自动展示关联企业的相关长期记忆</span>
                   </div>
-                  <span className="memory-row-chev" aria-hidden="true">
-                    <ChevronRightIcon size={14} />
-                  </span>
-                </button>
-              );
-            })}
+                </div>
+                <div className="panel-empty-step">
+                  <span className="panel-empty-step-num">02</span>
+                  <div>
+                    <b>更新阶段</b>
+                    <span>轮末自动提取新事实、口径争议或失效变更并展示 Diff</span>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          <div className="gaps-disclosure">
+            <button
+              type="button"
+              className="gaps-disclosure-btn"
+              aria-expanded={showDirectory}
+              onClick={() => setShowDirectory((v) => !v)}
+            >
+              <span>浏览已归档企业（{companies.length} 家）</span>
+              <span className="inline-icon-label">
+                <span>{showDirectory ? '收起' : '展开'}</span>
+                {showDirectory ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
+              </span>
+            </button>
+
+            {showDirectory && (
+              <div className="panel-directory-drawer">
+                <div className="compact-filter-bar">
+                  <input
+                    aria-label="快速搜索企业"
+                    placeholder="搜索企业…"
+                    value={companySearch}
+                    onChange={(e) => setCompanySearch(e.target.value)}
+                  />
+                </div>
+                <div className="memory-row-list">
+                  {matchingCards.map(({ company: comp, profile: p }) => (
+                    <button
+                      type="button"
+                      key={comp.company_id}
+                      className="company-dir-row"
+                      onClick={() => {
+                        onSelectCompany(comp.company_id);
+                        onChangeTab('profile');
+                      }}
+                    >
+                      <div className="company-dir-main">
+                        <div className="badge-row">
+                          <strong>{comp.name}</strong>
+                          <small>{comp.sector.replace(/^专精特新\s*·\s*/, '')}</small>
+                        </div>
+                        <div className="badge-row company-dir-sub">
+                          <span className="company-dir-meta">{p.memories.length} 条记忆</span>
+                          {p.disputed_count > 0 && (
+                            <span className="status-badge tone-disputed">争议 {p.disputed_count}</span>
+                          )}
+                          {p.risk_count > 0 && (
+                            <span className="status-badge tone-risk">风险 {p.risk_count}</span>
+                          )}
+                        </div>
+                      </div>
+                      <span className="memory-row-chev" aria-hidden="true">
+                        <ChevronRightIcon size={14} />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <section className="panel-card compact-filter-bar">
@@ -293,6 +357,11 @@ export function RightMemoryPanel({
               <UploadIcon size={14} />
               <span>{pdfUploading ? '解析中…' : '上传 PDF / 预览文本'}</span>
             </button>
+            {pdfUploading && (
+              <button type="button" className="link-button" onClick={onCancelPdfUpload}>
+                取消上传
+              </button>
+            )}
             <input
               ref={panelFileRef}
               className="visually-hidden"
@@ -358,7 +427,10 @@ export function RightMemoryPanel({
               className="panel-icon-btn is-square"
               aria-label="返回全部企业"
               title="返回全部企业"
-              onClick={() => onSelectCompany(null)}
+              onClick={() => {
+                setShowDirectory(true);
+                onSelectCompany(null);
+              }}
             >
               <ArrowLeftIcon size={14} />
             </button>
@@ -716,10 +788,7 @@ export function RightMemoryPanel({
                     <button
                       type="button"
                       className="link-button"
-                      onClick={() => {
-                        const rec = client.getMemoryRecord(companyId, currentEvent.memory_id, asOf);
-                        if (rec) onOpenMemory(rec, 0);
-                      }}
+                      onClick={() => onOpenCompanyMemory(companyId, currentEvent.memory_id)}
                     >
                       <span>打开详情</span>
                       <ChevronRightIcon size={13} />
@@ -759,7 +828,7 @@ export function RightMemoryPanel({
                             <b className="compare-title">{side.label}</b>
                             <p className="hypothesis-copy">{side.stance}</p>
                             {side.anchors.map((anc) => {
-                              const resolved = client.resolveAnchor(companyId, anc);
+                              const resolved = resolveAnchorFromSources(sources, anc);
                               if (!resolved) return null;
                               return (
                                 <button
@@ -831,6 +900,11 @@ export function RightMemoryPanel({
                 <UploadIcon size={14} />
                 <span>{pdfUploading ? '解析中…' : '上传 PDF / 预览文本'}</span>
               </button>
+              {pdfUploading && (
+                <button type="button" className="link-button" onClick={onCancelPdfUpload}>
+                  取消上传
+                </button>
+              )}
               <input
                 ref={panelFileRef}
                 className="visually-hidden"
@@ -855,8 +929,10 @@ export function RightMemoryPanel({
                   type="button"
                   key={doc.id}
                   className={`pill-btn ${activeSource?.id === doc.id ? 'active' : ''}`}
+                  title={doc.synthetic_note || undefined}
                   onClick={() => onSelectSource(doc.id)}
                 >
+                  {doc.synthetic_note ? '【虚构材料】' : ''}
                   {doc.title}
                 </button>
               ))}
@@ -864,7 +940,15 @@ export function RightMemoryPanel({
 
             {activeSource && (
               <section className="panel-card detail-stack">
-                <h2 className="source-doc-title">{activeSource.title}</h2>
+                <div>
+                  <h2 className="source-doc-title">
+                    {activeSource.synthetic_note ? '【虚构材料】' : ''}
+                    {activeSource.title}
+                  </h2>
+                  {activeSource.synthetic_note && (
+                    <small className="muted-copy">{activeSource.synthetic_note}</small>
+                  )}
+                </div>
                 {activeSource.segments.map((seg) => (
                   <article
                     key={seg.anchor}

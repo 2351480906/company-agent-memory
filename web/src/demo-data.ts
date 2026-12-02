@@ -62,7 +62,7 @@ export const memories: Memory[] = demoMemoryClient.getCompanyProfile(DEFAULT_COM
 }));
 
 export function sourceFor(anchor: string) {
-  const resolved = demoMemoryClient.resolveAnchor(DEFAULT_COMPANY, anchor);
+  const resolved = demoMemoryClient.resolveAnchor(DEFAULT_COMPANY, anchor, null);
   if (!resolved) return undefined;
   return {
     source: {

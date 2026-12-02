@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
-import type { MemoryRecordView, MemoryWorkbenchClient } from '../services/memory-client.js';
+import type { MemoryRecordView, ResolvedAnchor } from '../services/memory-client.js';
 import type { ManualMemoryEditInput } from '../services/chat-types.js';
 import {
   CATEGORY_MAP,
@@ -11,31 +11,32 @@ import {
   VERIFICATION_LABELS,
   type VerificationStatus,
 } from '../services/taxonomy.js';
+import { formatMemoryBusinessTime, validateMemoryEditContent } from '../services/validation.js';
 import { ChevronRightIcon, CloseIcon, EditIcon, ExternalLinkIcon } from './Icons.js';
 import { FourDimStatusBadges } from './StatusBadges.js';
 
 export function MemoryDetailDrawer({
-  client,
   companyId,
   record,
   versionIndex,
   asOf,
+  resolveAnchor,
   onSelectVersion,
   onClose,
   onOpenAnchor,
   onCompareEvents,
   onSaveEdit,
 }: {
-  client: MemoryWorkbenchClient;
   companyId: string;
   record: MemoryRecordView;
   versionIndex: number;
   asOf: string | null;
+  resolveAnchor: (anchor: string) => ResolvedAnchor | undefined;
   onSelectVersion: (idx: number) => void;
   onClose: () => void;
   onOpenAnchor: (sourceId: string, anchor: string) => void;
   onCompareEvents: (memoryId: string) => void;
-  onSaveEdit: (input: ManualMemoryEditInput) => void;
+  onSaveEdit: (input: ManualMemoryEditInput) => Promise<string | null> | void;
 }) {
   const dialogRef = useRef<HTMLElement>(null);
   const lastFocusRef = useRef<HTMLElement | null>(null);
@@ -48,6 +49,7 @@ export function MemoryDetailDrawer({
   const [editStatus, setEditStatus] = useState<VerificationStatus>(viewed.verification_status);
   const [editReason, setEditReason] = useState('');
   const [editWarning, setEditWarning] = useState('');
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     setEditing(false);
@@ -57,6 +59,7 @@ export function MemoryDetailDrawer({
     setEditStatus(viewed.verification_status);
     setEditReason('');
     setEditWarning('');
+    setSaving(false);
   }, [record.memory_id, viewed.version]);
 
   useEffect(() => {
@@ -70,7 +73,9 @@ export function MemoryDetailDrawer({
     };
   }, [record.memory_id]);
 
-  const canEdit = versionIndex === 0 && asOf === null;
+  // Invalidated memories are immutable archives and cannot be modified via ordinary edit entry
+  const canEdit = versionIndex === 0 && asOf === null && viewed.lifecycle_status !== 'invalidated';
+  const businessTime = formatMemoryBusinessTime(viewed);
 
   const renderBodyWithClickableSources = (body: string) => {
     const tokens = body.split(/(\[S\d+\])/g);
@@ -79,20 +84,21 @@ export function MemoryDetailDrawer({
       if (!m) return <Fragment key={idx}>{tok}</Fragment>;
       const refIdx = Number(m[1]) - 1;
       const binding = viewed.source_refs[refIdx];
-      const resolved = binding ? client.resolveAnchor(companyId, binding.anchor) : undefined;
+      const resolved = binding ? resolveAnchor(binding.anchor) : undefined;
       if (!binding || !resolved) {
         return (
-          <span key={idx} className="inline-source-sup is-static">
+          <span key={idx} className="inline-source-sup is-static" title="当前截止时点下该来源不可用">
             {tok}
           </span>
         );
       }
+      const syntheticPrefix = resolved.source.synthetic_note ? '【虚构材料】' : '';
       return (
         <button
           type="button"
           key={idx}
           className="inline-source-sup"
-          title={`跳转原文：${resolved.source.title} · ${binding.anchor}`}
+          title={`跳转原文：${syntheticPrefix}${resolved.source.title} · ${binding.anchor}`}
           onClick={() => onOpenAnchor(resolved.source.id, binding.anchor)}
         >
           {tok}
@@ -159,33 +165,51 @@ export function MemoryDetailDrawer({
             )}
           </div>
 
+          {viewed.lifecycle_status === 'invalidated' && (
+            <div className="historical-banner" role="note">
+              <span>该记忆已标记失效（INVALIDATE），仅保留历史版本供审计回溯，不可直接修订。</span>
+            </div>
+          )}
+
           {editing ? (
             <form
               className="edit-form"
-              onSubmit={(event) => {
+              onSubmit={async (event) => {
                 event.preventDefault();
-                const maxRef = viewed.source_refs.length;
-                const citedNums = Array.from(editBody.matchAll(/\[S(\d+)\]/g)).map((m) => Number(m[1]));
-                const invalidRef = citedNums.find((n) => n < 1 || n > maxRef);
-                if (invalidRef !== undefined) {
-                  setEditWarning(`来源标记 [S${invalidRef}] 超出当前版本来源范围（1–${maxRef}），请核对后再保存。`);
+                const validation = validateMemoryEditContent(editBody, viewed.source_refs.length);
+                if (!validation.ok) {
+                  setEditWarning(validation.error ?? '记忆正文校验未通过。');
+                  return;
+                }
+                const elevatingToVerified =
+                  editStatus === 'verified' && viewed.verification_status !== 'verified';
+                const trimmedReason = editReason.trim();
+                if (elevatingToVerified && trimmedReason.length < 4) {
+                  setEditWarning('将核验状态提升为「已核实」必须填写至少 4 字的人工核验依据说明。');
                   return;
                 }
                 setEditWarning('');
-                onSaveEdit({
+                setSaving(true);
+                const errMsg = await onSaveEdit({
                   company_id: companyId,
                   memory_id: record.memory_id,
+                  expected_version: viewed.version,
                   title: editTitle,
                   impression: editImpression,
                   body: editBody,
                   verification_status: editStatus,
-                  change_reason: editReason || '人工审阅修订并生成不可变新版本（前端演示态）',
+                  change_reason: trimmedReason || '人工审阅修订并生成不可变新版本',
                 });
-                setEditing(false);
+                setSaving(false);
+                if (errMsg) {
+                  setEditWarning(errMsg);
+                } else {
+                  setEditing(false);
+                }
               }}
             >
               <div className="section-kicker">
-                人工审阅修订 · 生成不可变新版本 v{viewed.version + 1}（不覆盖旧快照）
+                人工审阅修订 · 生成不可变新版本 v{viewed.version + 1}（不覆盖旧快照，带版本并发校验）
               </div>
               <label>
                 记忆标题
@@ -204,7 +228,7 @@ export function MemoryDetailDrawer({
                 />
               </label>
               <label>
-                记忆正文（有效来源标记：[S1]–[S{viewed.source_refs.length}]）
+                记忆正文（有效规范标记：[S1]–[S{viewed.source_refs.length}]，禁用 YAML Frontmatter）
                 <textarea
                   aria-label="编辑记忆正文"
                   rows={4}
@@ -221,11 +245,14 @@ export function MemoryDetailDrawer({
                 </div>
               )}
               <label>
-                核验状态（人工确认）
+                核验状态（人工确认 · 正式环境须经后端宿主审批）
                 <select
                   aria-label="编辑核验状态"
                   value={editStatus}
-                  onChange={(e) => setEditStatus(e.target.value as VerificationStatus)}
+                  onChange={(e) => {
+                    setEditStatus(e.target.value as VerificationStatus);
+                    setEditWarning('');
+                  }}
                 >
                   {Object.entries(VERIFICATION_LABELS).map(([k, label]) => (
                     <option key={k} value={k}>
@@ -235,20 +262,32 @@ export function MemoryDetailDrawer({
                 </select>
               </label>
               <label>
-                变更说明
+                变更与核验依据说明
                 <input
                   aria-label="编辑变更说明"
-                  placeholder="说明修订或核验理由"
+                  placeholder={
+                    editStatus === 'verified' && viewed.verification_status !== 'verified'
+                      ? '必填：说明核验所依据的原始材料或复核结论（至少 4 字）'
+                      : '说明修订或核验理由'
+                  }
                   value={editReason}
-                  onChange={(e) => setEditReason(e.target.value)}
+                  onChange={(e) => {
+                    setEditReason(e.target.value);
+                    setEditWarning('');
+                  }}
                 />
               </label>
               <div className="badge-row" style={{ justifyContent: 'flex-end' }}>
-                <button type="button" className="outline-button" onClick={() => setEditing(false)}>
+                <button
+                  type="button"
+                  className="outline-button"
+                  disabled={saving}
+                  onClick={() => setEditing(false)}
+                >
                   取消
                 </button>
-                <button type="submit" className="primary-button">
-                  保存为 v{viewed.version + 1}
+                <button type="submit" className="primary-button" disabled={saving}>
+                  {saving ? '保存中…' : `保存为 v${viewed.version + 1}`}
                 </button>
               </div>
             </form>
@@ -265,8 +304,8 @@ export function MemoryDetailDrawer({
               </b>
             </div>
             <div className="meta-cell">
-              <small>发布日期</small>
-              <b>{viewed.changed_at.slice(0, 10)}</b>
+              <small>版本发布时间</small>
+              <b title={viewed.changed_at}>{viewed.changed_at.slice(0, 10)}</b>
             </div>
             <div className="meta-cell">
               <small>记忆类型</small>
@@ -286,12 +325,8 @@ export function MemoryDetailDrawer({
               </b>
             </div>
             <div className="meta-cell">
-              <small>业务时间</small>
-              <b>
-                {viewed.report_periods.length > 0
-                  ? viewed.report_periods.join(' / ')
-                  : viewed.event_time ?? viewed.work_time ?? viewed.status_as_of ?? '长期有效'}
-              </b>
+              <small>{businessTime.label}</small>
+              <b>{businessTime.value}</b>
             </div>
           </div>
 
@@ -318,18 +353,30 @@ export function MemoryDetailDrawer({
               <small className="muted-copy">{viewed.source_refs.length} 处引用</small>
             </div>
             {viewed.source_refs.map((binding) => {
-              const resolved = client.resolveAnchor(companyId, binding.anchor);
-              if (!resolved) return null;
+              const resolved = resolveAnchor(binding.anchor);
+              if (!resolved) {
+                return (
+                  <div key={`${binding.marker}-${binding.anchor}`} className="evidence-row is-unavailable">
+                    <span className="citation-code">{binding.marker}</span>
+                    <div className="evidence-row-copy">
+                      <b>来源锚点 {binding.anchor}（当前历史时点下不可见）</b>
+                      <small>受 as_of 截止时间保护，不回溯晚于截止时点的来源片段。</small>
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <button
                   type="button"
                   key={`${binding.marker}-${binding.anchor}`}
                   className="evidence-row"
+                  title={resolved.source.synthetic_note || undefined}
                   onClick={() => onOpenAnchor(resolved.source.id, binding.anchor)}
                 >
                   <span className="citation-code">{binding.marker}</span>
                   <div className="evidence-row-copy">
                     <b>
+                      {resolved.source.synthetic_note ? '【虚构材料】' : ''}
                       {resolved.source.title}（{resolved.source.kind_label}）
                     </b>
                     <small>

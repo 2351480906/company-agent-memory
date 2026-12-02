@@ -1,15 +1,28 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AutoMemoryCaptureView,
   ChatSessionView,
   LiveMemoryTraceView,
   LiveRecalledItemView,
+  LiveTraceDecision,
   ManualMemoryEditInput,
   TurnExecutionResult,
   TurnPipelineStage,
 } from './services/chat-types.js';
-import { demoMemoryClient } from './services/demo-memory-client.js';
-import type { CompanyOverview, MemoryRecordView } from './services/memory-client.js';
+import type {
+  CompanyCardSummaryView,
+  CompanyOverview,
+  CompanyProfileView,
+  CompanySynthesisView,
+  MemoryEventView,
+  MemoryRecordView,
+  SourceDocumentView,
+  WorkbenchServices,
+} from './services/memory-client.js';
+import {
+  defaultWorkbenchServices,
+  resolveAnchorFromSources,
+} from './services/workbench-services.js';
 import {
   fetchJsonWithTimeout,
   formatHttpError,
@@ -26,7 +39,7 @@ import { MemoryDetailDrawer } from './components/MemoryDetailDrawer.js';
 
 export { PDF_POLL_CONFIG };
 
-/** Configurable timing for live memory extraction -> update stages beside chat (set to 0 in unit tests). */
+/** Configurable timing for live memory recall -> update stages beside chat (set to 0 in unit tests). */
 export const TURN_ANIMATION_CONFIG = {
   recallDelayMs: 480,
   updateDelayMs: 560,
@@ -39,6 +52,7 @@ function buildLiveMemoryTrace(
   stage: TurnPipelineStage,
   turn: TurnExecutionResult,
   companies: CompanyOverview[],
+  errorMessage?: string,
 ): LiveMemoryTraceView {
   const companyNameOf = (cid: string) => companies.find((c) => c.company_id === cid)?.name ?? cid;
   const companyNames = turn.detected_company_ids.map(companyNameOf);
@@ -79,14 +93,13 @@ function buildLiveMemoryTrace(
     }
   }
 
-  const decision: LiveMemoryTraceView['decision'] =
+  // Preserve ALL 5 V1.3 update actions without coercing FLAG_DISPUTE / INVALIDATE into UPDATE
+  const decision: LiveTraceDecision =
     stage !== 'done'
       ? 'PENDING'
-      : capture?.action === 'ADD'
-        ? 'ADD'
-        : capture
-          ? 'UPDATE'
-          : 'SKIP';
+      : capture
+        ? capture.action
+        : 'SKIP';
 
   return {
     turn_id: turnId,
@@ -99,6 +112,7 @@ function buildLiveMemoryTrace(
     recalled_items: recalledItems,
     captures,
     event_id: turn.latest_event_id,
+    error_message: errorMessage ?? turn.assistant_message.error?.message,
   };
 }
 
@@ -112,8 +126,33 @@ function createEmptySession(seq: number): ChatSessionView {
   };
 }
 
-function App() {
-  const companies = useMemo(() => demoMemoryClient.listCompanies(), []);
+interface CompanyBundle {
+  profile: CompanyProfileView | null;
+  synthesis: CompanySynthesisView | null;
+  events: MemoryEventView[];
+  sources: SourceDocumentView[];
+}
+
+const EMPTY_BUNDLE: CompanyBundle = {
+  profile: null,
+  synthesis: null,
+  events: [],
+  sources: [],
+};
+
+export interface AppProps {
+  services?: WorkbenchServices | undefined;
+}
+
+function App({ services = defaultWorkbenchServices }: AppProps) {
+  const initialSnapshot = useMemo(() => services.getInitialSnapshot?.() ?? null, [services]);
+
+  const [companies, setCompanies] = useState<CompanyOverview[]>(
+    () => initialSnapshot?.companies ?? [],
+  );
+  const [companyCards, setCompanyCards] = useState<CompanyCardSummaryView[]>(
+    () => initialSnapshot?.companyCards ?? [],
+  );
   const [dataRevision, setDataRevision] = useState(0);
 
   // Dual-entry synergy: default 'chat' home + Enterprise Memory Library (defaults to Multi-Company Card Wall)
@@ -124,13 +163,18 @@ function App() {
 
   const [sessions, setSessions] = useState<ChatSessionView[]>(() => [
     createEmptySession(1),
-    ...demoMemoryClient.createPresetSessions(),
+    ...(initialSnapshot?.presetSessions ?? []),
   ]);
   const [activeSessionId, setActiveSessionId] = useState<string>('session-new-1');
+  const activeSessionIdRef = useRef<string>('session-new-1');
+  activeSessionIdRef.current = activeSessionId;
   const sessionSeqRef = useRef(2);
 
-  // Right Memory Panel starts collapsed on the ultra-minimal home screen; expands on click or auto-capture
-  const [panelMode, setPanelMode] = useState<PanelMode>('collapsed');
+  // Right Memory Panel is pinned open ('regular') on desktop by default so live memory changes appear in place;
+  // users can manually collapse/expand it anytime. Defaults to 'collapsed' on mobile narrow viewports.
+  const [panelMode, setPanelMode] = useState<PanelMode>(() =>
+    typeof window === 'undefined' || window.innerWidth > 860 ? 'regular' : 'collapsed',
+  );
   const [panelTab, setPanelTab] = useState<PanelTab>('activity');
   const [panelCompanyId, setPanelCompanyId] = useState<string | null>(null);
   const [asOf, setAsOf] = useState<string | null>(null);
@@ -138,7 +182,7 @@ function App() {
   const [highlightedMemoryIds, setHighlightedMemoryIds] = useState<string[]>([]);
   const [latestCaptures, setLatestCaptures] = useState<AutoMemoryCaptureView[]>([]);
   const [turnTracesBySession, setTurnTracesBySession] = useState<Record<string, LiveMemoryTraceView[]>>({});
-  const [isGeneratingTurn, setIsGeneratingTurn] = useState(false);
+  const [generatingSessions, setGeneratingSessions] = useState<Record<string, number>>({});
 
   const [activeEventId, setActiveEventId] = useState<string | null>(null);
   const [selectedSourceId, setSelectedSourceId] = useState<string>('');
@@ -147,6 +191,12 @@ function App() {
   const [selectedMemoryId, setSelectedMemoryId] = useState<string | null>(null);
   const [drawerCompanyId, setDrawerCompanyId] = useState<string | null>(null);
   const [versionIndex, setVersionIndex] = useState(0);
+
+  // Async query-loaded bundles
+  const [panelBundle, setPanelBundle] = useState<CompanyBundle>(EMPTY_BUNDLE);
+  const [libraryBundle, setLibraryBundle] = useState<CompanyBundle>(EMPTY_BUNDLE);
+  const [selectedRecord, setSelectedRecord] = useState<MemoryRecordView | null>(null);
+  const [drawerSources, setDrawerSources] = useState<SourceDocumentView[]>([]);
 
   // PDF upload & preview state (integrated from feature/pdf-upload-ui)
   const [preview, setPreview] = useState<LocalPreviewState | null>(null);
@@ -157,21 +207,169 @@ function App() {
   const pollRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
-  const turnTimersRef = useRef<number[]>([]);
-  const turnSeqRef = useRef(0);
 
-  const clearTurnTimers = () => {
-    for (const id of turnTimersRef.current) {
-      window.clearTimeout(id);
-    }
-    turnTimersRef.current = [];
+  // Per-turn independent timers & AbortControllers so sending Turn 2 never freezes Turn 1
+  const turnTimersMapRef = useRef<Map<number, number[]>>(new Map());
+  const turnAbortMapRef = useRef<Map<number, AbortController>>(new Map());
+  const turnSeqRef = useRef(0);
+  const sessionTurnCountRef = useRef<Record<string, number>>({});
+  const mountedRef = useRef(true);
+
+  const scheduleTurnTimer = (turnId: number, fn: () => void, delayMs: number) => {
+    const timerId = window.setTimeout(() => {
+      const list = turnTimersMapRef.current.get(turnId);
+      if (list) {
+        const remaining = list.filter((id) => id !== timerId);
+        if (remaining.length > 0) turnTimersMapRef.current.set(turnId, remaining);
+        else turnTimersMapRef.current.delete(turnId);
+      }
+      fn();
+    }, delayMs);
+    const existing = turnTimersMapRef.current.get(turnId) ?? [];
+    existing.push(timerId);
+    turnTimersMapRef.current.set(turnId, existing);
+    return timerId;
   };
+
+  const clearAllTurnWork = () => {
+    for (const ids of turnTimersMapRef.current.values()) {
+      for (const id of ids) window.clearTimeout(id);
+    }
+    turnTimersMapRef.current.clear();
+    for (const ctrl of turnAbortMapRef.current.values()) {
+      ctrl.abort();
+    }
+    turnAbortMapRef.current.clear();
+  };
+
+  // Async bootstrap if production services omit synchronous getInitialSnapshot
+  useEffect(() => {
+    if (initialSnapshot) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    void Promise.all([
+      services.query.listCompanies(controller.signal),
+      services.query.listCompanyCardSummaries(controller.signal),
+      services.agent.createPresetSessions(controller.signal),
+    ]).then(([compRes, cardsRes, sessRes]) => {
+      if (cancelled) return;
+      if (compRes.status === 'OK' && compRes.data) setCompanies(compRes.data);
+      if (cardsRes.status === 'OK' && cardsRes.data) setCompanyCards(cardsRes.data);
+      if (sessRes.status === 'OK' && sessRes.data) {
+        setSessions((prev) => {
+          const existingIds = new Set(prev.map((s) => s.id));
+          const added = sessRes.data!.filter((s) => !existingIds.has(s.id));
+          return [...prev, ...added];
+        });
+      }
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [services, initialSnapshot]);
+
+  // Refresh company card summaries whenever underlying memories mutate
+  useEffect(() => {
+    if (dataRevision === 0) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    void services.query.listCompanyCardSummaries(controller.signal).then((res) => {
+      if (!cancelled && res.status === 'OK' && res.data) {
+        setCompanyCards(res.data);
+      }
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [services, dataRevision]);
+
+  const loadCompanyBundle = useCallback(
+    async (
+      companyId: string,
+      cutoff: string | null,
+      signal: AbortSignal,
+    ): Promise<CompanyBundle> => {
+      const [profileRes, synthesisRes, eventsRes, sourcesRes] = await Promise.all([
+        services.query.getCompanyProfile(companyId, cutoff, signal),
+        services.query.getCompanySynthesis(companyId, cutoff, undefined, signal),
+        services.query.listMemoryEvents(companyId, cutoff, signal),
+        services.query.listSources(companyId, cutoff, signal),
+      ]);
+      return {
+        profile: profileRes.status === 'OK' ? (profileRes.data ?? null) : null,
+        synthesis: synthesisRes.status === 'OK' ? (synthesisRes.data ?? null) : null,
+        events: eventsRes.status === 'OK' ? (eventsRes.data ?? []) : [],
+        sources: sourcesRes.status === 'OK' ? (sourcesRes.data ?? []) : [],
+      };
+    },
+    [services],
+  );
+
+  // Load Right Panel company bundle asynchronously
+  useEffect(() => {
+    if (!panelCompanyId) {
+      setPanelBundle(EMPTY_BUNDLE);
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    void loadCompanyBundle(panelCompanyId, asOf, controller.signal).then((bundle) => {
+      if (!cancelled) setPanelBundle(bundle);
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [panelCompanyId, asOf, dataRevision, loadCompanyBundle]);
+
+  // Load Library company bundle asynchronously
+  useEffect(() => {
+    if (!libraryCompanyId) {
+      setLibraryBundle(EMPTY_BUNDLE);
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    void loadCompanyBundle(libraryCompanyId, asOf, controller.signal).then((bundle) => {
+      if (!cancelled) setLibraryBundle(bundle);
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [libraryCompanyId, asOf, dataRevision, loadCompanyBundle]);
+
+  // Load MemoryDetailDrawer record + as_of-filtered sources asynchronously
+  useEffect(() => {
+    if (!drawerCompanyId || !selectedMemoryId) {
+      setSelectedRecord(null);
+      setDrawerSources([]);
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    void Promise.all([
+      services.query.getMemoryRecord(drawerCompanyId, selectedMemoryId, asOf, controller.signal),
+      services.query.listSources(drawerCompanyId, asOf, controller.signal),
+    ]).then(([recRes, srcRes]) => {
+      if (cancelled) return;
+      setSelectedRecord(recRes.status === 'OK' ? (recRes.data ?? null) : null);
+      setDrawerSources(srcRes.status === 'OK' ? (srcRes.data ?? []) : []);
+    });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [services, drawerCompanyId, selectedMemoryId, asOf, dataRevision]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0]!,
     [sessions, activeSessionId],
   );
   const activeTurnTraces = turnTracesBySession[activeSession.id] ?? [];
+  const isGeneratingTurn = (generatingSessions[activeSession.id] ?? 0) > 0;
 
   const upsertSessionTrace = (sessionId: string, nextTrace: LiveMemoryTraceView) => {
     setTurnTracesBySession((prev) => {
@@ -184,66 +382,34 @@ function App() {
     });
   };
 
-  const activeCompanyForLibrary = libraryCompanyId;
-
-  const panelProfile = useMemo(
-    () => (panelCompanyId ? demoMemoryClient.getCompanyProfile(panelCompanyId, asOf) : null),
-    [panelCompanyId, asOf, dataRevision],
-  );
-  const panelSynthesis = useMemo(
-    () => (panelCompanyId ? demoMemoryClient.getCompanySynthesis(panelCompanyId, asOf) : null),
-    [panelCompanyId, asOf, dataRevision],
-  );
-  const panelEvents = useMemo(
-    () => (panelCompanyId ? demoMemoryClient.listMemoryEvents(panelCompanyId, asOf) : []),
-    [panelCompanyId, asOf, dataRevision],
-  );
-  const panelSources = useMemo(
-    () => (panelCompanyId ? demoMemoryClient.listSources(panelCompanyId, asOf) : []),
-    [panelCompanyId, asOf, dataRevision],
-  );
-
-  const libraryProfile = useMemo(
-    () => (activeCompanyForLibrary ? demoMemoryClient.getCompanyProfile(activeCompanyForLibrary, asOf) : null),
-    [activeCompanyForLibrary, asOf, dataRevision],
-  );
-  const librarySynthesis = useMemo(
-    () => (activeCompanyForLibrary ? demoMemoryClient.getCompanySynthesis(activeCompanyForLibrary, asOf) : null),
-    [activeCompanyForLibrary, asOf, dataRevision],
-  );
-  const libraryEvents = useMemo(
-    () => (activeCompanyForLibrary ? demoMemoryClient.listMemoryEvents(activeCompanyForLibrary, asOf) : []),
-    [activeCompanyForLibrary, asOf, dataRevision],
-  );
-  const librarySources = useMemo(
-    () => (activeCompanyForLibrary ? demoMemoryClient.listSources(activeCompanyForLibrary, asOf) : []),
-    [activeCompanyForLibrary, asOf, dataRevision],
-  );
-
-  const selectedRecord: MemoryRecordView | null = useMemo(() => {
-    if (!drawerCompanyId || !selectedMemoryId) return null;
-    return demoMemoryClient.getMemoryRecord(drawerCompanyId, selectedMemoryId, asOf) ?? null;
-  }, [drawerCompanyId, selectedMemoryId, asOf, dataRevision]);
-
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       requestIdRef.current += 1;
-      turnSeqRef.current += 1;
-      clearTurnTimers();
+      clearAllTurnWork();
       if (pollRef.current !== null) {
         window.clearTimeout(pollRef.current);
         pollRef.current = null;
       }
       abortRef.current?.abort();
       abortRef.current = null;
-    },
-    [],
-  );
+    };
+  }, []);
+
+  const bumpSessionGenerating = (sessionId: string, delta: 1 | -1) => {
+    setGeneratingSessions((prev) => {
+      const nextCount = Math.max(0, (prev[sessionId] ?? 0) + delta);
+      if (nextCount === 0) {
+        const copy = { ...prev };
+        delete copy[sessionId];
+        return copy;
+      }
+      return { ...prev, [sessionId]: nextCount };
+    });
+  };
 
   const handleNewChat = () => {
-    turnSeqRef.current += 1;
-    clearTurnTimers();
-    setIsGeneratingTurn(false);
     const next = createEmptySession(sessionSeqRef.current++);
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
@@ -265,9 +431,6 @@ function App() {
   };
 
   const handleSelectSession = (sessionId: string) => {
-    turnSeqRef.current += 1;
-    clearTurnTimers();
-    setIsGeneratingTurn(false);
     setWorkspaceMode('chat');
     setActiveSessionId(sessionId);
     setMobileNavOpen(false);
@@ -286,45 +449,115 @@ function App() {
     setNotice('');
   };
 
-  const handleSendMessage = (text: string) => {
-    clearTurnTimers();
-    const myTurnId = ++turnSeqRef.current;
+  const handleSendMessage = async (text: string) => {
     const targetSessionId = activeSession.id;
-    const turnNumber = Math.floor(activeSession.messages.length / 2) + 1;
-    const turn = demoMemoryClient.runAgentTurn({
-      text,
-      sessionCompanyIds: activeSession.mentioned_company_ids,
-      asOf,
-    });
+    const myTurnId = ++turnSeqRef.current;
 
-    const nextCaptures = turn.assistant_message.auto_captures ?? [];
-    const shouldAutoOpenDesktop = typeof window === 'undefined' || window.innerWidth > 860;
+    // Monotonic per-session turn number (immune to overlapping in-flight turns)
+    const priorTurnCount =
+      sessionTurnCountRef.current[targetSessionId] ??
+      Math.max(
+        (turnTracesBySession[targetSessionId] ?? []).length,
+        activeSession.messages.filter((m) => m.role === 'user').length,
+      );
+    const turnNumber = priorTurnCount + 1;
+    sessionTurnCountRef.current[targetSessionId] = turnNumber;
 
-    setDataRevision((r) => r + 1);
-    if (turn.focus_company_id) {
-      setPanelCompanyId(turn.focus_company_id);
-      setLibraryCompanyId(turn.focus_company_id);
-    }
-    if (shouldAutoOpenDesktop && panelMode === 'collapsed') {
-      setPanelMode('regular');
-    }
+    const controller = new AbortController();
+    turnAbortMapRef.current.set(myTurnId, controller);
 
     const { recallDelayMs, updateDelayMs } = TURN_ANIMATION_CONFIG;
+    const isSyncMode = recallDelayMs <= 0 && updateDelayMs <= 0;
+    const shouldAutoOpenDesktop = typeof window === 'undefined' || window.innerWidth > 860;
 
-    // Fast synchronous path (used in automated unit tests when delays are 0)
-    if (recallDelayMs <= 0 && updateDelayMs <= 0) {
-      setIsGeneratingTurn(false);
-      setPanelTab(
-        turn.assistant_message.answer_kind === 'company_synthesis' ? 'profile' : 'activity',
+    if (!isSyncMode) {
+      bumpSessionGenerating(targetSessionId, 1);
+    }
+
+    const res = await services.agent.runAgentTurn(
+      {
+        text,
+        sessionCompanyIds: activeSession.mentioned_company_ids,
+        asOf,
+      },
+      controller.signal,
+    );
+    turnAbortMapRef.current.delete(myTurnId);
+
+    if (!mountedRef.current || controller.signal.aborted) {
+      if (!isSyncMode && mountedRef.current) bumpSessionGenerating(targetSessionId, -1);
+      return;
+    }
+
+    if (res.status !== 'OK' || !res.data) {
+      if (!isSyncMode) bumpSessionGenerating(targetSessionId, -1);
+      const errMsg = res.error?.message ?? '对话执行失败，请稍后重试。';
+      const nowTime = new Date().toTimeString().slice(0, 5);
+      const fallbackTurn: TurnExecutionResult = {
+        user_message: { id: `msg-u-err-${myTurnId}`, role: 'user', timestamp: nowTime, text },
+        assistant_message: {
+          id: `msg-a-err-${myTurnId}`,
+          role: 'assistant',
+          timestamp: nowTime,
+          answer_kind: 'retrieval_error',
+          error: res.error,
+          text: `检索或执行服务返回异常：${errMsg}`,
+        },
+        detected_company_ids: [],
+        focus_company_id: null,
+        suggested_panel_tab: 'activity',
+        highlighted_memory_ids: [],
+      };
+      upsertSessionTrace(
+        targetSessionId,
+        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'error', fallbackTurn, companies, errMsg),
       );
-      setHighlightedMemoryIds(turn.highlighted_memory_ids);
-      setLatestCaptures(nextCaptures);
-      if (turn.latest_event_id) {
-        setActiveEventId(turn.latest_event_id);
+      setSessions((prev) =>
+        prev.map((sess) =>
+          sess.id === targetSessionId
+            ? {
+                ...sess,
+                updated_at: '刚刚',
+                messages: [...sess.messages, fallbackTurn.user_message, fallbackTurn.assistant_message],
+              }
+            : sess,
+        ),
+      );
+      setNotice(errMsg);
+      return;
+    }
+
+    const turn = res.data;
+    const nextCaptures = turn.assistant_message.auto_captures ?? [];
+    const isErrorTurn = turn.assistant_message.answer_kind === 'retrieval_error';
+    const terminalStage: TurnPipelineStage = isErrorTurn ? 'error' : 'done';
+
+    setDataRevision((r) => r + 1);
+    if (activeSessionIdRef.current === targetSessionId) {
+      if (turn.focus_company_id) {
+        setPanelCompanyId(turn.focus_company_id);
+        setLibraryCompanyId(turn.focus_company_id);
+      }
+      if (shouldAutoOpenDesktop && panelMode === 'collapsed') {
+        setPanelMode('regular');
+      }
+    }
+
+    // Fast path (used in automated unit tests when animation delays are 0)
+    if (isSyncMode) {
+      if (activeSessionIdRef.current === targetSessionId) {
+        setPanelTab(
+          turn.assistant_message.answer_kind === 'company_synthesis' ? 'profile' : 'activity',
+        );
+        setHighlightedMemoryIds(turn.highlighted_memory_ids);
+        setLatestCaptures(nextCaptures);
+        if (turn.latest_event_id) {
+          setActiveEventId(turn.latest_event_id);
+        }
       }
       upsertSessionTrace(
         targetSessionId,
-        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'done', turn, companies),
+        buildLiveMemoryTrace(myTurnId, turnNumber, text, terminalStage, turn, companies),
       );
       setSessions((prev) =>
         prev.map((sess) => {
@@ -350,12 +583,11 @@ function App() {
       return;
     }
 
-    // Live interactive two-phase pipeline:
-    // Stage 1 (T=0): Append user bubble + stagger-reveal concrete recalled memories in Right Panel
-    setIsGeneratingTurn(true);
-    setPanelTab('activity');
-    setHighlightedMemoryIds(turn.highlighted_memory_ids);
-    setLatestCaptures([]);
+    // Per-turn independent two-phase pipeline (sending Turn 2 while Turn 1 is updating NEVER cancels Turn 1!)
+    if (activeSessionIdRef.current === targetSessionId) {
+      setPanelTab('activity');
+      setHighlightedMemoryIds(turn.highlighted_memory_ids);
+    }
     upsertSessionTrace(
       targetSessionId,
       buildLiveMemoryTrace(myTurnId, turnNumber, text, 'recalling', turn, companies),
@@ -383,56 +615,80 @@ function App() {
       }),
     );
 
-    // Stage 2 (T=recallDelayMs): Reveal assistant reply + show extraction/update evaluating
-    const t1 = window.setTimeout(() => {
-      if (turnSeqRef.current !== myTurnId) return;
-      setIsGeneratingTurn(false);
-      upsertSessionTrace(
-        targetSessionId,
-        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'updating', turn, companies),
-      );
-      setSessions((prev) =>
-        prev.map((sess) =>
-          sess.id === targetSessionId
-            ? { ...sess, messages: [...sess.messages, turn.assistant_message] }
-            : sess,
-        ),
-      );
-
-      // Stage 3 (T=recallDelayMs+updateDelayMs): Reveal concrete Inline Diff card (UPDATE/ADD) or quiet SKIP
-      const t2 = window.setTimeout(() => {
-        if (turnSeqRef.current !== myTurnId) return;
-        setLatestCaptures(nextCaptures);
-        if (turn.latest_event_id) {
-          setActiveEventId(turn.latest_event_id);
-        }
+    // Stage 2 (T=recallDelayMs): Reveal assistant reply + unlock input + enter 'updating'
+    scheduleTurnTimer(
+      myTurnId,
+      () => {
+        if (!mountedRef.current) return;
+        bumpSessionGenerating(targetSessionId, -1);
         upsertSessionTrace(
           targetSessionId,
-          buildLiveMemoryTrace(myTurnId, turnNumber, text, 'done', turn, companies),
+          buildLiveMemoryTrace(
+            myTurnId,
+            turnNumber,
+            text,
+            isErrorTurn ? 'error' : 'updating',
+            turn,
+            companies,
+          ),
         );
-        if (turn.assistant_message.answer_kind === 'company_synthesis') {
-          setPanelTab('profile');
-        }
-      }, updateDelayMs);
-      turnTimersRef.current.push(t2);
-    }, recallDelayMs);
-    turnTimersRef.current.push(t1);
+        setSessions((prev) =>
+          prev.map((sess) =>
+            sess.id === targetSessionId
+              ? { ...sess, messages: [...sess.messages, turn.assistant_message] }
+              : sess,
+          ),
+        );
+
+        if (isErrorTurn) return;
+
+        // Stage 3 (T=recallDelayMs+updateDelayMs): Complete this turn independently into 'done'
+        scheduleTurnTimer(
+          myTurnId,
+          () => {
+            if (!mountedRef.current) return;
+            if (activeSessionIdRef.current === targetSessionId) {
+              setLatestCaptures(nextCaptures);
+              if (turn.latest_event_id) {
+                setActiveEventId(turn.latest_event_id);
+              }
+              if (turn.assistant_message.answer_kind === 'company_synthesis') {
+                setPanelTab('profile');
+              }
+            }
+            upsertSessionTrace(
+              targetSessionId,
+              buildLiveMemoryTrace(myTurnId, turnNumber, text, 'done', turn, companies),
+            );
+          },
+          updateDelayMs,
+        );
+      },
+      recallDelayMs,
+    );
   };
 
-  const handleQuickVerifyCapture = (capture: AutoMemoryCaptureView) => {
-    const rec = demoMemoryClient.getMemoryRecord(capture.company_id, capture.memory_id, null);
-    if (!rec) return;
-    const edited = demoMemoryClient.editMemoryVersion({
+  const handleQuickVerifyCapture = async (
+    capture: AutoMemoryCaptureView,
+    reviewNote: string,
+  ): Promise<string | null> => {
+    const res = await services.mutation.confirmMemoryVerification({
       company_id: capture.company_id,
       memory_id: capture.memory_id,
-      title: rec.current.title,
-      impression: rec.current.impression,
-      body: rec.current.body,
-      verification_status: 'verified',
-      change_reason: '研审员在右侧记忆动态卡一键确认核实（生成不可变核实版本）。',
+      expected_version: capture.to_version,
+      review_note: reviewNote,
+      reviewer_id: 'reviewer-local',
+      reviewer_label: '研审员（右侧动态卡复核确认）',
     });
+    if (res.status !== 'OK' || !res.data) {
+      const msg = res.error?.message ?? '人工核实提交失败，请检查版本或核验依据。';
+      setNotice(msg);
+      return msg;
+    }
+
+    const verified = res.data;
     setDataRevision((r) => r + 1);
-    setActiveEventId(edited.event.event_id);
+    setActiveEventId(verified.event.event_id);
     setTurnTracesBySession((prev) => {
       const next: Record<string, LiveMemoryTraceView[]> = {};
       for (const [sid, list] of Object.entries(prev)) {
@@ -442,7 +698,7 @@ function App() {
             c.event_id === capture.event_id
               ? {
                   ...c,
-                  to_version: edited.record.current.version,
+                  to_version: verified.record.current.version,
                   verification_status: 'verified',
                   after_verification: 'verified',
                   confirmed_verified: true,
@@ -454,21 +710,25 @@ function App() {
       return next;
     });
     setNotice(
-      `已人工确认核实 ${capture.memory_id}，生成不可变版本 v${edited.record.current.version}（已核实）。`,
+      `已依据人工核验记录确认核实 ${capture.memory_id}，生成不可变版本 v${verified.record.current.version}（${verified.event.subtype}）。`,
     );
+    return null;
   };
 
-  const handleStartChatForCompany = (companyName: string) => {
+  const handleStartChatForCompany = async (companyName: string) => {
     const next = createEmptySession(sessionSeqRef.current++);
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
     setWorkspaceMode('chat');
     const prompt = `请梳理「${companyName}」当前核心长期记忆与需要重点关注的风险或争议。`;
-    const turn = demoMemoryClient.runAgentTurn({
+    const res = await services.agent.runAgentTurn({
       text: prompt,
       sessionCompanyIds: [],
       asOf,
     });
+    if (!mountedRef.current || res.status !== 'OK' || !res.data) return;
+    const turn = res.data;
+    sessionTurnCountRef.current[next.id] = 1;
     setDataRevision((r) => r + 1);
     if (turn.focus_company_id) {
       setPanelCompanyId(turn.focus_company_id);
@@ -492,13 +752,22 @@ function App() {
   const handleOpenMemoryRecord = (record: MemoryRecordView, idx = 0) => {
     setDrawerCompanyId(record.company_id);
     setSelectedMemoryId(record.memory_id);
+    setSelectedRecord(record);
     setVersionIndex(idx);
   };
 
-  const handleOpenMemoryVersion = (companyId: string, memoryId: string, version: number) => {
+  const handleOpenCompanyMemory = async (companyId: string, memoryId: string) => {
+    const res = await services.query.getMemoryRecord(companyId, memoryId, asOf);
+    if (mountedRef.current && res.status === 'OK' && res.data) {
+      handleOpenMemoryRecord(res.data, 0);
+    }
+  };
+
+  const handleOpenMemoryVersion = async (companyId: string, memoryId: string, version: number) => {
     setDrawerCompanyId(companyId);
-    const rec = demoMemoryClient.getMemoryRecord(companyId, memoryId, asOf);
-    if (!rec) return;
+    const res = await services.query.getMemoryRecord(companyId, memoryId, asOf);
+    if (!mountedRef.current || res.status !== 'OK' || !res.data) return;
+    const rec = res.data;
     const idx = rec.versions.findIndex((snap) => snap.version === version);
     setSelectedMemoryId(rec.memory_id);
     setVersionIndex(idx >= 0 ? idx : 0);
@@ -519,19 +788,32 @@ function App() {
     }
   };
 
-  const handleSaveManualEdit = (input: ManualMemoryEditInput) => {
-    const edited = demoMemoryClient.editMemoryVersion(input);
+  const handleSaveManualEdit = async (input: ManualMemoryEditInput): Promise<string | null> => {
+    const res = await services.mutation.editMemoryVersion(input);
+    if (res.status !== 'OK' || !res.data) {
+      const msg = res.error?.message ?? '保存修订失败，请核对内容与版本。';
+      setNotice(msg);
+      return msg;
+    }
+    const edited = res.data;
+    setSelectedRecord(edited.record);
     setDataRevision((r) => r + 1);
     setVersionIndex(0);
     setActiveEventId(edited.event.event_id);
     setNotice(
-      `已保存为不可变新版本 ${edited.record.memory_id} / v${edited.record.current.version}（前端演示内存态，历史版本完整保留）。`,
+      `已保存为不可变新版本 ${edited.record.memory_id} / v${edited.record.current.version}（${edited.event.subtype}，历史版本完整保留）。`,
     );
+    return null;
   };
 
-  const handleExportProfile = (targetCompanyId: string | null) => {
+  const handleExportProfile = async (targetCompanyId: string | null) => {
     if (!targetCompanyId) return;
-    const { filename, content } = demoMemoryClient.buildProfileMarkdown(targetCompanyId, asOf);
+    const res = await services.query.buildProfileMarkdown(targetCompanyId, asOf);
+    if (res.status !== 'OK' || !res.data) {
+      setNotice(res.error?.message ?? '导出画像失败。');
+      return;
+    }
+    const { filename, content } = res.data;
     const url = URL.createObjectURL(new Blob([content], { type: 'text/markdown;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
@@ -541,9 +823,21 @@ function App() {
     setNotice(`演示画像 ${filename} 已导出，包含记忆版本、四维状态、来源锚点与信息缺口。`);
   };
 
+  const handleCancelPdfUpload = () => {
+    requestIdRef.current += 1;
+    if (pollRef.current !== null) {
+      window.clearTimeout(pollRef.current);
+      pollRef.current = null;
+    }
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setPdfUploading(false);
+    setNotice('已取消当前 PDF 上传与解析。');
+  };
+
   const handleFileUpload = async (file: File, fromChat = false) => {
     if (pdfUploading) {
-      setNotice('已有 PDF 正在解析中，请等待当前任务完成。');
+      setNotice('已有 PDF 正在解析中，请等待当前任务完成或先取消上传。');
       return;
     }
     if (/\.(md|txt)$/i.test(file.name)) {
@@ -551,8 +845,10 @@ function App() {
         setNotice('请选择不超过 1 MB 的 .txt 或 .md 文件。');
         return;
       }
+      const textReqId = ++requestIdRef.current;
       try {
         const text = await file.text();
+        if (!mountedRef.current || textReqId !== requestIdRef.current) return;
         setPreview({ name: file.name, text, origin: 'local' });
         if (workspaceMode === 'library') {
           setLibraryTab('sources');
@@ -564,7 +860,9 @@ function App() {
           setNotice(`已在右侧记忆面板打开本地预览：${file.name}（未写入正式记忆库）。`);
         }
       } catch {
-        setNotice('文件读取失败，请重新选择。');
+        if (mountedRef.current && textReqId === requestIdRef.current) {
+          setNotice('文件读取失败，请重新选择。');
+        }
       }
       return;
     }
@@ -602,6 +900,23 @@ function App() {
       }
     };
 
+    const loadMarkdownByPath = async (savedPath: string): Promise<string | null> => {
+      const { res: mdRes, data: mdData } = await fetchJsonWithTimeout(
+        `/api/pdf/markdown?path=${encodeURIComponent(savedPath)}`,
+        { method: 'GET' },
+        PDF_POLL_CONFIG.markdownTimeoutMs,
+        controller.signal,
+      );
+      if (reqId !== requestIdRef.current) return null;
+      if (!mdRes.ok || !mdData || typeof mdData.markdown !== 'string') {
+        const detail = typeof mdData?.detail === 'string' ? mdData.detail : undefined;
+        setNotice(formatHttpError(mdRes.status, detail));
+        setPdfUploading(false);
+        return null;
+      }
+      return mdData.markdown;
+    };
+
     try {
       const form = new FormData();
       form.append('file', file);
@@ -629,12 +944,19 @@ function App() {
       }
 
       if (data.cache_hit || data.status === 'reused') {
+        const savedPath = typeof data.markdown_rel_path === 'string' ? data.markdown_rel_path : undefined;
+        let mdText = typeof data.markdown === 'string' ? data.markdown : '';
+        if (!mdText && savedPath) {
+          const fetchedMd = await loadMarkdownByPath(savedPath);
+          if (fetchedMd === null) return;
+          mdText = fetchedMd;
+        }
         openPreviewResult(
           {
             name: String(data.source_pdf_name || file.name),
-            text: String(data.markdown || ''),
+            text: mdText,
             origin: 'reused',
-            savedPath: typeof data.markdown_rel_path === 'string' ? data.markdown_rel_path : undefined,
+            savedPath,
             meta: `${data.company_id} · ${data.pages} 页 · ${data.tier}/${data.ocr_mode}`,
           },
           String(data.message || '命中已有数据集，直接复用对应 Markdown（未重复解析）。'),
@@ -692,20 +1014,9 @@ function App() {
             const savedPath = typeof r.markdown_rel_path === 'string' ? r.markdown_rel_path : undefined;
             let mdText = typeof r.markdown === 'string' ? r.markdown : '';
             if (!mdText && savedPath) {
-              const { res: mdRes, data: mdData } = await fetchJsonWithTimeout(
-                `/api/pdf/markdown?path=${encodeURIComponent(savedPath)}`,
-                { method: 'GET' },
-                PDF_POLL_CONFIG.markdownTimeoutMs,
-                controller.signal,
-              );
-              if (reqId !== requestIdRef.current) return;
-              if (!mdRes.ok || !mdData || typeof mdData.markdown !== 'string') {
-                const detail = typeof mdData?.detail === 'string' ? mdData.detail : undefined;
-                setNotice(formatHttpError(mdRes.status, detail));
-                setPdfUploading(false);
-                return;
-              }
-              mdText = mdData.markdown;
+              const fetchedMd = await loadMarkdownByPath(savedPath);
+              if (fetchedMd === null) return;
+              mdText = fetchedMd;
             }
             openPreviewResult(
               {
@@ -800,10 +1111,11 @@ function App() {
             onClearNotice={() => setNotice('')}
             onOpenMobileNav={() => setMobileNavOpen(true)}
             onTogglePanel={() => setPanelMode((m) => (m === 'collapsed' ? 'regular' : 'collapsed'))}
-            onSendMessage={handleSendMessage}
+            onSendMessage={(text) => void handleSendMessage(text)}
             onUploadFileFromChat={(file) => handleFileUpload(file, true)}
+            onCancelPdfUpload={handleCancelPdfUpload}
             onOpenMemoryRecord={(rec) => handleOpenMemoryRecord(rec, 0)}
-            onOpenMemoryVersion={handleOpenMemoryVersion}
+            onOpenMemoryVersion={(cid, memId, ver) => void handleOpenMemoryVersion(cid, memId, ver)}
             onFocusCaptureEvent={(cid, eventId) => {
               setPanelCompanyId(cid);
               setActiveEventId(eventId);
@@ -813,17 +1125,17 @@ function App() {
           />
 
           <RightMemoryPanel
-            client={demoMemoryClient}
             mode={panelMode}
             activeTab={panelTab}
             companies={companies}
+            companyCards={companyCards}
             companyId={panelCompanyId}
             sessionCompanyIds={activeSession.mentioned_company_ids}
             asOf={asOf}
-            profile={panelProfile}
-            synthesis={panelSynthesis}
-            events={panelEvents}
-            sources={panelSources}
+            profile={panelBundle.profile}
+            synthesis={panelBundle.synthesis}
+            events={panelBundle.events}
+            sources={panelBundle.sources}
             highlightedMemoryIds={highlightedMemoryIds}
             latestCaptures={latestCaptures}
             turnTraces={activeTurnTraces}
@@ -850,15 +1162,12 @@ function App() {
               setSelectedMemoryId(null);
               setActiveEventId(null);
             }}
-            onExportProfile={() => handleExportProfile(panelCompanyId)}
+            onExportProfile={() => void handleExportProfile(panelCompanyId)}
             onQuickVerifyCapture={handleQuickVerifyCapture}
             onOpenMemory={handleOpenMemoryRecord}
-            onOpenCompanyMemory={(cid, memId) => {
-              const rec = demoMemoryClient.getMemoryRecord(cid, memId, asOf);
-              if (rec) handleOpenMemoryRecord(rec, 0);
-            }}
+            onOpenCompanyMemory={(cid, memId) => void handleOpenCompanyMemory(cid, memId)}
             onOpenMemoryVersion={(memId, ver) => {
-              if (panelCompanyId) handleOpenMemoryVersion(panelCompanyId, memId, ver);
+              if (panelCompanyId) void handleOpenMemoryVersion(panelCompanyId, memId, ver);
             }}
             onSelectEvent={setActiveEventId}
             onSelectSource={(sid) => {
@@ -868,6 +1177,7 @@ function App() {
             onSourceQueryChange={setSourceQuery}
             onUploadCompanyChange={setUploadCompanyId}
             onFileUpload={(file) => handleFileUpload(file, false)}
+            onCancelPdfUpload={handleCancelPdfUpload}
             onClosePreview={() => setPreview(null)}
             onOpenAnchor={(sid, anc) => {
               if (panelCompanyId) handleOpenAnchor(panelCompanyId, sid, anc);
@@ -881,15 +1191,16 @@ function App() {
         </>
       ) : (
         <MemoryLibraryWorkspace
-          client={demoMemoryClient}
+          queryService={services.query}
           companies={companies}
-          selectedCompanyId={activeCompanyForLibrary}
+          companyCards={companyCards}
+          selectedCompanyId={libraryCompanyId}
           activeTab={libraryTab}
           asOf={asOf}
-          profile={libraryProfile}
-          synthesis={librarySynthesis}
-          events={libraryEvents}
-          sources={librarySources}
+          profile={libraryBundle.profile}
+          synthesis={libraryBundle.synthesis}
+          events={libraryBundle.events}
+          sources={libraryBundle.sources}
           activeEventId={activeEventId}
           selectedSourceId={selectedSourceId}
           highlightedAnchor={highlightedAnchor}
@@ -913,12 +1224,13 @@ function App() {
             setSelectedMemoryId(null);
             setActiveEventId(null);
           }}
-          onExportProfile={() => handleExportProfile(activeCompanyForLibrary)}
-          onStartChatForCompany={handleStartChatForCompany}
+          onExportProfile={() => void handleExportProfile(libraryCompanyId)}
+          onStartChatForCompany={(name) => void handleStartChatForCompany(name)}
           onBackToChat={() => setWorkspaceMode('chat')}
           onOpenMemory={handleOpenMemoryRecord}
+          onOpenCompanyMemory={(cid, memId) => void handleOpenCompanyMemory(cid, memId)}
           onOpenMemoryVersion={(memId, ver) => {
-            if (activeCompanyForLibrary) handleOpenMemoryVersion(activeCompanyForLibrary, memId, ver);
+            if (libraryCompanyId) void handleOpenMemoryVersion(libraryCompanyId, memId, ver);
           }}
           onSelectEvent={setActiveEventId}
           onSelectSource={(sid) => {
@@ -928,25 +1240,26 @@ function App() {
           onSourceQueryChange={setSourceQuery}
           onUploadCompanyChange={setUploadCompanyId}
           onFileUpload={(file) => handleFileUpload(file, false)}
+          onCancelPdfUpload={handleCancelPdfUpload}
           onClosePreview={() => setPreview(null)}
           onOpenAnchor={(sid, anc) => {
-            if (activeCompanyForLibrary) handleOpenAnchor(activeCompanyForLibrary, sid, anc);
+            if (libraryCompanyId) handleOpenAnchor(libraryCompanyId, sid, anc);
           }}
         />
       )}
 
       {selectedRecord && drawerCompanyId && (
         <MemoryDetailDrawer
-          client={demoMemoryClient}
           companyId={drawerCompanyId}
           record={selectedRecord}
           versionIndex={versionIndex}
           asOf={asOf}
+          resolveAnchor={(anchor) => resolveAnchorFromSources(drawerSources, anchor)}
           onSelectVersion={setVersionIndex}
           onClose={() => setSelectedMemoryId(null)}
           onOpenAnchor={(sid, anc) => handleOpenAnchor(drawerCompanyId, sid, anc)}
           onCompareEvents={(memId) => {
-            const targetEvents = workspaceMode === 'library' ? libraryEvents : panelEvents;
+            const targetEvents = workspaceMode === 'library' ? libraryBundle.events : panelBundle.events;
             const matched = targetEvents.find((e) => e.memory_id === memId);
             if (matched) setActiveEventId(matched.event_id);
             setSelectedMemoryId(null);

@@ -1,6 +1,15 @@
+import { useEffect, useRef, useState } from 'react';
 import type { ChatSessionView } from '../services/chat-types.js';
 import type { CompanyOverview } from '../services/memory-client.js';
 import { BseEmblemIcon, CloseIcon, PlusIcon, SynthesisIcon } from './Icons.js';
+
+function readIsMobileViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.matchMedia === 'function') {
+    return window.matchMedia('(max-width: 860px)').matches;
+  }
+  return window.innerWidth <= 860;
+}
 
 export function LeftSessionSidebar({
   workspaceMode,
@@ -23,6 +32,53 @@ export function LeftSessionSidebar({
   onOpenLibrary: () => void;
   onSelectSession: (sessionId: string) => void;
 }) {
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(readIsMobileViewport);
+  const asideRef = useRef<HTMLElement>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+  const wasMobileOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (typeof window.matchMedia === 'function') {
+      const mql = window.matchMedia('(max-width: 860px)');
+      const onChange = () => setIsMobileViewport(mql.matches);
+      setIsMobileViewport(mql.matches);
+      mql.addEventListener?.('change', onChange);
+      return () => mql.removeEventListener?.('change', onChange);
+    }
+    const onResize = () => setIsMobileViewport(window.innerWidth <= 860);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const isHiddenMobile = isMobileViewport && !mobileOpen;
+
+  // Apply native inert property/attribute for both browser & jsdom keyboard accessibility
+  useEffect(() => {
+    const el = asideRef.current;
+    if (!el) return;
+    if (isHiddenMobile) {
+      el.setAttribute('inert', '');
+      (el as HTMLElement & { inert?: boolean }).inert = true;
+    } else {
+      el.removeAttribute('inert');
+      (el as HTMLElement & { inert?: boolean }).inert = false;
+    }
+  }, [isHiddenMobile]);
+
+  // Manage focus entry and restoration on mobile drawer open/close
+  useEffect(() => {
+    if (mobileOpen && !wasMobileOpenRef.current) {
+      previousFocusRef.current = document.activeElement as HTMLElement | null;
+      closeBtnRef.current?.focus();
+    } else if (!mobileOpen && wasMobileOpenRef.current) {
+      previousFocusRef.current?.focus();
+      previousFocusRef.current = null;
+    }
+    wasMobileOpenRef.current = mobileOpen;
+  }, [mobileOpen]);
+
   const companyNameOf = (id: string) => companies.find((c) => c.company_id === id)?.name ?? id;
 
   return (
@@ -35,8 +91,16 @@ export function LeftSessionSidebar({
         />
       )}
       <aside
+        ref={asideRef}
         className={`left-sidebar ${mobileOpen ? 'is-mobile-open' : ''}`}
         aria-label="对话会话侧栏"
+        aria-hidden={isHiddenMobile ? true : undefined}
+        onKeyDown={(event) => {
+          if (mobileOpen && event.key === 'Escape') {
+            event.stopPropagation();
+            onCloseMobile();
+          }
+        }}
       >
         <div className="left-brand">
           <div className="left-brand-identity">
@@ -46,6 +110,7 @@ export function LeftSessionSidebar({
             <span className="brand-title">北交所研审 Agent</span>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             className="mobile-close-btn"
             aria-label="关闭导航菜单"

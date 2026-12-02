@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from 'react';
 import type { ChatSessionView } from '../services/chat-types.js';
 import type { CompanyOverview, MemoryRecordView } from '../services/memory-client.js';
-import { isActiveRisk, TOPIC_MAP } from '../services/taxonomy.js';
+import { EVENT_ACTION_LABELS, isActiveRisk, TOPIC_MAP } from '../services/taxonomy.js';
 import {
   AttachIcon,
   BseEmblemIcon,
@@ -111,6 +111,7 @@ export function ChatWorkspace({
   onTogglePanel,
   onSendMessage,
   onUploadFileFromChat,
+  onCancelPdfUpload,
   onOpenMemoryRecord,
   onOpenMemoryVersion,
   onFocusCaptureEvent,
@@ -126,6 +127,7 @@ export function ChatWorkspace({
   onTogglePanel: () => void;
   onSendMessage: (text: string) => void;
   onUploadFileFromChat: (file: File) => Promise<void>;
+  onCancelPdfUpload: () => void;
   onOpenMemoryRecord: (record: MemoryRecordView) => void;
   onOpenMemoryVersion: (companyId: string, memoryId: string, version: number) => void;
   onFocusCaptureEvent: (companyId: string, eventId: string) => void;
@@ -140,7 +142,7 @@ export function ChatWorkspace({
 
   const submitDraft = () => {
     const trimmed = draft.trim();
-    if (!trimmed) return;
+    if (!trimmed || isGenerating) return;
     onSendMessage(trimmed);
     setDraft('');
   };
@@ -174,6 +176,11 @@ export function ChatWorkspace({
             <AttachIcon size={14} />
             <span>{pdfUploading ? '解析中…' : '上传 PDF / 文本'}</span>
           </button>
+          {pdfUploading && (
+            <button type="button" className="link-button" onClick={onCancelPdfUpload}>
+              取消上传
+            </button>
+          )}
           <input
             ref={chatFileRef}
             className="visually-hidden"
@@ -194,7 +201,7 @@ export function ChatWorkspace({
           type="button"
           className="send-btn"
           aria-label="发送消息"
-          disabled={!draft.trim()}
+          disabled={!draft.trim() || isGenerating}
           onClick={submitDraft}
         >
           <SendIcon size={15} />
@@ -289,6 +296,9 @@ export function ChatWorkspace({
                       {msg.role === 'assistant' && msg.answer_kind === 'memory_gap' && (
                         <span className="trace-badge is-fallback">长期记忆缺口</span>
                       )}
+                      {msg.role === 'assistant' && msg.answer_kind === 'retrieval_error' && (
+                        <span className="trace-badge is-error">检索服务异常（未归类为记忆缺口）</span>
+                      )}
 
                       <div className="msg-bubble">
                         {msg.role === 'assistant' ? renderFormattedAssistantText(msg.text) : msg.text}
@@ -306,7 +316,8 @@ export function ChatWorkspace({
                               <span className="inline-icon-label">
                                 <SparkleIcon size={13} />
                                 <span>
-                                  已自动更新记忆 · {cap.company_name}（{cap.memory_id} v{cap.to_version} · 待复核）
+                                  {EVENT_ACTION_LABELS[cap.action]} · {cap.company_name}（{cap.memory_id} v
+                                  {cap.to_version}）
                                 </span>
                               </span>
                               <span className="inline-icon-label">

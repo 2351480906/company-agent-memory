@@ -1,9 +1,18 @@
 /**
- * Frontend ViewModel & Client abstraction boundary.
- * Components only consume MemoryWorkbenchClient so a real AgentRuntime adapter
- * can replace DemoMemoryClient in the next phase without modifying page code.
+ * Frontend ViewModel & Replaceable Async Service Boundary.
+ * Components and App consume injected WorkbenchServices (query / mutation / agent)
+ * so a real production HTTP/AgentRuntime adapter can replace DemoMemoryClient
+ * without modifying App or component business logic.
  */
 
+import type {
+  AgentTurnRequest,
+  ChatSessionView,
+  ManualMemoryEditInput,
+  ManualMemoryEditResult,
+  ManualVerificationInput,
+  TurnExecutionResult,
+} from './chat-types.js';
 import type {
   EventAction,
   EventSubtype,
@@ -15,12 +24,49 @@ import type {
   VerificationStatus,
 } from './taxonomy.js';
 
+/** Matches V1.3 frozen reportPeriodSchema: YYYY | YYYYQ[1-4] | YYYYH[1-2] */
+export type ReportPeriod = `${number}` | `${number}Q${1 | 2 | 3 | 4}` | `${number}H${1 | 2}`;
+
+/** Matches V1.3 frozen resultStatuses in src/domain/primitives.ts */
+export type WorkbenchResultStatus =
+  | 'OK'
+  | 'NO_MATCH'
+  | 'PARTIAL'
+  | 'ERROR'
+  | 'INVALID_INPUT'
+  | 'FORBIDDEN'
+  | 'UNSUPPORTED_SUBJECT';
+
+export type WorkbenchErrorCode =
+  | 'INVALID_INPUT'
+  | 'FORBIDDEN'
+  | 'UNSUPPORTED_SUBJECT'
+  | 'NO_MATCH'
+  | 'VERSION_CONFLICT'
+  | 'IMMUTABLE_INVALIDATED'
+  | 'VALIDATION_FAILED'
+  | 'SOURCE_UNAVAILABLE'
+  | 'MODEL_UNAVAILABLE'
+  | 'INTERNAL_ERROR';
+
+export interface WorkbenchError {
+  code: WorkbenchErrorCode;
+  message: string;
+  retryable: boolean;
+}
+
+export interface ServiceResult<T> {
+  status: WorkbenchResultStatus;
+  data?: T | undefined;
+  error?: WorkbenchError | undefined;
+}
+
 export type SourceRefView =
   | { kind: 'document_chunk'; document_id: string; chunk_id: string }
   | { kind: 'context_message'; context_id: string; message_id: string };
 
 export interface AsOfPreset {
-  value: string | null; // null = current latest
+  value: string | null; // null = current latest; otherwise UTC ISO with millisecond precision (.000Z)
   label: string;
   description: string;
 }
@@ -34,7 +80,7 @@ export interface CompanyOverview {
   board_tag: string;
   summary: string;
   latest_cutoff_label: string;
-  report_periods: readonly string[];
+  report_periods: readonly ReportPeriod[];
   as_of_presets: readonly AsOfPreset[];
 }
 
@@ -46,7 +92,7 @@ export interface SourceSegmentView {
   section: string | null;
   role?: 'user' | 'assistant' | 'system' | 'tool';
   speaker_label?: string;
-  available_at: string;
+  available_at: string; // UTC ISO (.000Z)
   text: string;
 }
 
@@ -58,10 +104,15 @@ export interface SourceDocumentView {
   kind_label: string;
   title: string;
   published_at: string;
-  available_at: string;
-  report_period: string | null;
+  available_at: string; // UTC ISO (.000Z)
+  report_period: ReportPeriod | null;
   synthetic_note: string;
   segments: SourceSegmentView[];
+}
+
+export interface ResolvedAnchor {
+  source: SourceDocumentView;
+  segment: SourceSegmentView;
 }
 
 export interface CompetingHypothesisView {
@@ -82,9 +133,9 @@ export interface MemorySnapshotView {
   memory_id: string;
   company_id: string;
   version: number;
-  changed_at: string; // UTC ISO
-  created_at: string;
-  updated_at: string;
+  changed_at: string; // UTC ISO (.000Z)
+  created_at: string; // UTC ISO (.000Z)
+  updated_at: string; // UTC ISO (.000Z)
   memory_category: MemoryCategory;
   memory_type: MemoryType;
   topic_key: string;
@@ -99,7 +150,7 @@ export interface MemorySnapshotView {
   risk_status: RiskStatus | null;
   effective_from: string | null;
   effective_to: string | null;
-  report_periods: string[];
+  report_periods: ReportPeriod[];
   event_time: string | null;
   work_time: string | null;
   related_memory_ids: string[];
@@ -200,7 +251,7 @@ export interface CompanySynthesisView {
   query_text: string;
   is_derived_non_memory: true;
   disclaimer: string;
-  /** Concise 30–38 char complete 1-sentence summary for the Company Card Wall (zero truncation). */
+  /** Concise 1-sentence derived summary for the Company Card Wall (strictly derived from as_of memories). */
   card_stance: string;
   overall_stance: string;
   dimensions: SynthesisDimensionView[];
@@ -208,6 +259,12 @@ export interface CompanySynthesisView {
   information_gaps: string[];
   followup_directions: string[];
   source_memories: Array<{ memory_id: string; version: number }>;
+}
+
+export interface CompanyCardSummaryView {
+  company: CompanyOverview;
+  profile: CompanyProfileView;
+  synthesis: CompanySynthesisView;
 }
 
 export interface ResearchQueryInput {
@@ -221,7 +278,7 @@ export interface ResearchQueryInput {
   lifecycle_status: LifecycleStatus | 'all';
   tracking_status: TrackingStatus | 'all';
   risk_status: RiskStatus | 'all';
-  report_period: string; // 'all' or period
+  report_period: ReportPeriod | 'all';
 }
 
 export interface ResearchCitationView {
@@ -241,8 +298,9 @@ export interface ResearchQueryView {
   company_id: string;
   query_text: string;
   as_of: string | null;
-  status: 'OK' | 'NO_MATCH';
-  retrieval_status: 'OK' | 'NO_MATCH';
+  status: WorkbenchResultStatus;
+  retrieval_status: WorkbenchResultStatus;
+  error?: WorkbenchError | undefined;
   answer_kind?: 'long_term_memory' | 'source_evidence';
   answer?: string;
   hits: MemoryRecordView[];
@@ -250,6 +308,7 @@ export interface ResearchQueryView {
   diagnostics: string[];
 }
 
+/** Synchronous underlying client interface (implemented by DemoMemoryClient for deterministic tests). */
 export interface MemoryWorkbenchClient {
   readonly mode: 'demo' | 'production';
   listCompanies(): CompanyOverview[];
@@ -260,9 +319,90 @@ export interface MemoryWorkbenchClient {
   listMemoryEvents(companyId: string, asOf: string | null): MemoryEventView[];
   listSources(companyId: string, asOf: string | null): SourceDocumentView[];
   getMemoryRecord(companyId: string, memoryId: string, asOf: string | null): MemoryRecordView | undefined;
+  resolveAnchor(companyId: string, anchor: string, asOf: string | null): ResolvedAnchor | undefined;
+  buildProfileMarkdown(companyId: string, asOf: string | null): { filename: string; content: string };
+}
+
+/** Separated async read/query service boundary (ready for HTTP/RPC production adapter). */
+export interface MemoryQueryService {
+  listCompanies(signal?: AbortSignal): Promise<ServiceResult<CompanyOverview[]>>;
+  listCompanyCardSummaries(signal?: AbortSignal): Promise<ServiceResult<CompanyCardSummaryView[]>>;
+  getCompanyProfile(
+    companyId: string,
+    asOf: string | null,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<CompanyProfileView>>;
+  getCompanySynthesis(
+    companyId: string,
+    asOf: string | null,
+    queryText?: string,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<CompanySynthesisView>>;
+  searchMemories(input: ResearchQueryInput, signal?: AbortSignal): Promise<ResearchQueryView>;
+  listMemoryEvents(
+    companyId: string,
+    asOf: string | null,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<MemoryEventView[]>>;
+  listSources(
+    companyId: string,
+    asOf: string | null,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<SourceDocumentView[]>>;
+  getMemoryRecord(
+    companyId: string,
+    memoryId: string,
+    asOf: string | null,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<MemoryRecordView>>;
   resolveAnchor(
     companyId: string,
     anchor: string,
-  ): { source: SourceDocumentView; segment: SourceSegmentView } | undefined;
-  buildProfileMarkdown(companyId: string, asOf: string | null): { filename: string; content: string };
+    asOf: string | null,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<ResolvedAnchor>>;
+  buildProfileMarkdown(
+    companyId: string,
+    asOf: string | null,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<{ filename: string; content: string }>>;
+}
+
+/**
+ * Separated async mutation/approval service boundary.
+ * Requires expected_version optimistic concurrency; in production, state elevation
+ * routes through the trusted backend StateApprover rather than frontend client authority.
+ */
+export interface MemoryMutationService {
+  editMemoryVersion(
+    input: ManualMemoryEditInput,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<ManualMemoryEditResult>>;
+  confirmMemoryVerification(
+    input: ManualVerificationInput,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<ManualMemoryEditResult>>;
+}
+
+/** Separated async conversational Agent turn execution boundary. */
+export interface AgentConversationService {
+  createPresetSessions(signal?: AbortSignal): Promise<ServiceResult<ChatSessionView[]>>;
+  runAgentTurn(
+    request: AgentTurnRequest,
+    signal?: AbortSignal,
+  ): Promise<ServiceResult<TurnExecutionResult>>;
+}
+
+/** Top-level injectable service bundle consumed by App. */
+export interface WorkbenchServices {
+  readonly mode: 'demo' | 'production';
+  readonly query: MemoryQueryService;
+  readonly mutation: MemoryMutationService;
+  readonly agent: AgentConversationService;
+  /** Optional synchronous snapshot for zero-flicker demo/SSR bootstrap; production async adapters omit this. */
+  getInitialSnapshot?: () => {
+    companies: CompanyOverview[];
+    companyCards: CompanyCardSummaryView[];
+    presetSessions: ChatSessionView[];
+  };
 }

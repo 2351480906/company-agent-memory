@@ -1,13 +1,16 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
+  CompanyCardSummaryView,
   CompanyOverview,
   CompanyProfileView,
   CompanySynthesisView,
   MemoryEventView,
+  MemoryQueryService,
   MemoryRecordView,
-  MemoryWorkbenchClient,
+  ResearchQueryView,
   SourceDocumentView,
 } from '../services/memory-client.js';
+import { resolveAnchorFromSources } from '../services/workbench-services.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,
@@ -44,8 +47,9 @@ import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadge
 export type LibraryTab = 'profile' | 'evolution' | 'sources';
 
 export function MemoryLibraryWorkspace({
-  client,
+  queryService,
   companies,
+  companyCards,
   selectedCompanyId,
   activeTab,
   asOf,
@@ -70,17 +74,20 @@ export function MemoryLibraryWorkspace({
   onStartChatForCompany,
   onBackToChat,
   onOpenMemory,
+  onOpenCompanyMemory,
   onOpenMemoryVersion,
   onSelectEvent,
   onSelectSource,
   onSourceQueryChange,
   onUploadCompanyChange,
   onFileUpload,
+  onCancelPdfUpload,
   onClosePreview,
   onOpenAnchor,
 }: {
-  client: MemoryWorkbenchClient;
+  queryService: MemoryQueryService;
   companies: CompanyOverview[];
+  companyCards: CompanyCardSummaryView[];
   selectedCompanyId: string | null;
   activeTab: LibraryTab;
   asOf: string | null;
@@ -105,12 +112,14 @@ export function MemoryLibraryWorkspace({
   onStartChatForCompany: (companyName: string) => void;
   onBackToChat: () => void;
   onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void;
+  onOpenCompanyMemory: (companyId: string, memoryId: string) => void;
   onOpenMemoryVersion: (memoryId: string, version: number) => void;
   onSelectEvent: (eventId: string) => void;
   onSelectSource: (sourceId: string) => void;
   onSourceQueryChange: (val: string) => void;
   onUploadCompanyChange: (val: string) => void;
   onFileUpload: (file: File) => Promise<void>;
+  onCancelPdfUpload: () => void;
   onClosePreview: () => void;
   onOpenAnchor: (sourceId: string, anchor: string) => void;
 }) {
@@ -123,15 +132,50 @@ export function MemoryLibraryWorkspace({
   const [verificationFilter, setVerificationFilter] = useState<VerificationStatus | 'all'>('all');
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleStatus | 'all'>('active');
   const [actionFilter, setActionFilter] = useState<EventAction | 'ALL'>('ALL');
+  const [searchResult, setSearchResult] = useState<ResearchQueryView | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+
+  const hasCustomFilters =
+    memSearch.trim().length > 0 || verificationFilter !== 'all' || lifecycleFilter !== 'active';
+
+  useEffect(() => {
+    if (!selectedCompanyId || !hasCustomFilters) {
+      setSearchResult(null);
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    void queryService
+      .searchMemories(
+        {
+          company_id: selectedCompanyId,
+          query_text: memSearch,
+          as_of: asOf,
+          category: 'all',
+          topic_key: 'all',
+          verified_only: false,
+          verification_status: verificationFilter,
+          lifecycle_status: lifecycleFilter,
+          tracking_status: 'all',
+          risk_status: 'all',
+          report_period: 'all',
+        },
+        controller.signal,
+      )
+      .then((res) => {
+        if (!cancelled) setSearchResult(res);
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [queryService, selectedCompanyId, memSearch, asOf, verificationFilter, lifecycleFilter, hasCustomFilters, profile?.generated_at, profile?.total_snapshots]);
 
   // ============================================================================
   // LEVEL 1: Multi-Company Card Wall (Swiss-minimalist directory)
   // ============================================================================
   if (!selectedCompanyId || !profile || !synthesis) {
-    const companyCards = companies.map((comp) => {
-      const p = client.getCompanyProfile(comp.company_id, null);
-      const s = client.getCompanySynthesis(comp.company_id, null);
+    const decoratedCards = companyCards.map(({ company: comp, profile: p, synthesis: s }) => {
       const pendingCount = p.memories.filter(
         (m) => m.current.verification_status === 'pending' || m.current.verification_status === 'unverified',
       ).length;
@@ -139,8 +183,8 @@ export function MemoryLibraryWorkspace({
       return { comp, profile: p, synthesis: s, pendingCount, hasAlert };
     });
 
-    const alertTotal = companyCards.filter((item) => item.hasAlert).length;
-    const filteredCards = companyCards.filter(({ comp, hasAlert }) => {
+    const alertTotal = decoratedCards.filter((item) => item.hasAlert).length;
+    const filteredCards = decoratedCards.filter(({ comp, hasAlert }) => {
       if (onlyAlerts && !hasAlert) return false;
       if (!companyQuery.trim()) return true;
       const q = companyQuery.trim().toLowerCase();
@@ -246,6 +290,10 @@ export function MemoryLibraryWorkspace({
                     </div>
                   </div>
 
+                  <div className="wall-card-synth-meta">
+                    <span className="wall-synth-badge">综合观察 · 派生分析（非正式记忆）</span>
+                    <span className="wall-synth-refs">引用 {s.source_memories.length} 条记忆</span>
+                  </div>
                   <p className="wall-card-summary">{s.card_stance}</p>
 
                   <div className="wall-card-foot">
@@ -291,19 +339,14 @@ export function MemoryLibraryWorkspace({
   // ============================================================================
   // LEVEL 2: Focused Single-Company Detail View (inline 6th-category 综合观察)
   // ============================================================================
-  const searchRes = client.searchMemories({
-    company_id: selectedCompanyId,
-    query_text: memSearch,
-    as_of: asOf,
-    category: 'all',
-    topic_key: 'all',
-    verified_only: false,
-    verification_status: verificationFilter,
-    lifecycle_status: lifecycleFilter,
-    tracking_status: 'all',
-    risk_status: 'all',
-    report_period: 'all',
-  });
+  const displayedMemories = hasCustomFilters ? (searchResult?.hits ?? []) : profile.memories;
+  const searchError =
+    hasCustomFilters &&
+    searchResult &&
+    searchResult.status !== 'OK' &&
+    searchResult.status !== 'NO_MATCH'
+      ? searchResult.error?.message ?? `检索异常（${searchResult.status}）`
+      : null;
 
   const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
   const visibleEvents =
@@ -482,8 +525,14 @@ export function MemoryLibraryWorkspace({
                 </div>
               )}
 
+              {searchError && (
+                <div className="edit-warning" role="alert">
+                  {searchError}
+                </div>
+              )}
+
               {MEMORY_CATEGORIES.map((cat) => {
-                const items = searchRes.hits
+                const items = displayedMemories
                   .filter((m) => m.current.memory_category === cat.key)
                   .sort(
                     (a, b) =>
@@ -511,7 +560,7 @@ export function MemoryLibraryWorkspace({
                 );
               })}
 
-              {searchRes.hits.length === 0 && (
+              {!searchError && displayedMemories.length === 0 && (
                 <div className="panel-card empty-state">
                   <b>暂无匹配记忆</b>
                 </div>
@@ -605,10 +654,7 @@ export function MemoryLibraryWorkspace({
                       <button
                         type="button"
                         className="link-button"
-                        onClick={() => {
-                          const rec = client.getMemoryRecord(selectedCompanyId, currentEvent.memory_id, asOf);
-                          if (rec) onOpenMemory(rec, 0);
-                        }}
+                        onClick={() => onOpenCompanyMemory(selectedCompanyId, currentEvent.memory_id)}
                       >
                         <span>打开详情</span>
                         <ChevronRightIcon size={13} />
@@ -646,7 +692,7 @@ export function MemoryLibraryWorkspace({
                               <b className="compare-title">{side.label}</b>
                               <p className="hypothesis-copy">{side.stance}</p>
                               {side.anchors.map((anc) => {
-                                const resolved = client.resolveAnchor(selectedCompanyId, anc);
+                                const resolved = resolveAnchorFromSources(sources, anc);
                                 if (!resolved) return null;
                                 return (
                                   <button
@@ -702,6 +748,11 @@ export function MemoryLibraryWorkspace({
                   <UploadIcon size={14} />
                   <span>{pdfUploading ? '解析中…' : '上传 PDF / 预览文本'}</span>
                 </button>
+                {pdfUploading && (
+                  <button type="button" className="link-button" onClick={onCancelPdfUpload}>
+                    取消上传
+                  </button>
+                )}
                 <input
                   ref={fileRef}
                   className="visually-hidden"
@@ -759,10 +810,14 @@ export function MemoryLibraryWorkspace({
                       type="button"
                       key={doc.id}
                       className={`history-button ${activeSource?.id === doc.id ? 'is-selected' : ''}`}
+                      title={doc.synthetic_note || undefined}
                       onClick={() => onSelectSource(doc.id)}
                     >
                       <div className="drawer-section-head">
-                        <b>{doc.title}</b>
+                        <b>
+                          {doc.synthetic_note ? '【虚构材料】' : ''}
+                          {doc.title}
+                        </b>
                         <small>{doc.kind_label}</small>
                       </div>
                       <small className="muted-copy">
@@ -774,7 +829,15 @@ export function MemoryLibraryWorkspace({
 
                 {activeSource && (
                   <section className="panel-card detail-stack">
-                    <h2 className="source-doc-title">{activeSource.title}</h2>
+                    <div>
+                      <h2 className="source-doc-title">
+                        {activeSource.synthetic_note ? '【虚构材料】' : ''}
+                        {activeSource.title}
+                      </h2>
+                      {activeSource.synthetic_note && (
+                        <small className="muted-copy">{activeSource.synthetic_note}</small>
+                      )}
+                    </div>
                     {activeSource.segments.map((seg) => (
                       <article
                         key={seg.anchor}
