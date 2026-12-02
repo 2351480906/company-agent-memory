@@ -35,6 +35,11 @@ const invalid = (): WorkbenchHttpHandlerResponse => ({ status: 400, data: { stat
 const invalidCompany = (): WorkbenchHttpHandlerResponse => ({ status: 400, data: { status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: '请在问题中明确写出一个已授权企业名称。' } } });
 const forbidden = (): WorkbenchHttpHandlerResponse => ({ status: 403, data: { status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: 'Company access denied' } } });
 
+function decodePathSegment(value: string): string | null {
+  try { return decodeURIComponent(value); }
+  catch { return null; }
+}
+
 function resolveCompanyFromTrustedDirectory(text: string, companies: WorkbenchHostConfig['managed_companies']): string | null {
   const normalizedText = text.toLocaleLowerCase();
   const matches = companies.filter((company) => [company.company_name, ...company.aliases]
@@ -74,7 +79,8 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
     }
     const companyPath = request.pathname.match(/^\/api\/companies\/([^/]+)\/(profile|synthesis|search|memories\/([^/]+)|sources\/resolve)$/);
     if (!companyPath) return { status: 404, data: { error: { code: 'NOT_FOUND', message: 'Workbench route not found' } } };
-    const companyId = decodeURIComponent(companyPath[1]!);
+    const companyId = decodePathSegment(companyPath[1]!);
+    if (companyId === null) return invalid();
     if (!c.idSchema.safeParse(companyId).success || !authorized.has(companyId) || !managed.has(companyId)) {
       return forbidden();
     }
@@ -96,8 +102,9 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
       if (!parsed.success) return invalid();
       return { status: 200, data: await runtime.ask({ request_id, subject, query_text: parsed.data.text, explicit_conditions: parsed.data.explicit_conditions, as_of: parsed.data.as_of, read_scope: parsed.data.read_scope }) };
     }
-    if (request.method === 'GET' && companyPath[2] === 'memories') {
-      const memoryId = decodeURIComponent(companyPath[3]!);
+    if (request.method === 'GET' && companyPath[2]!.startsWith('memories/')) {
+      const memoryId = decodePathSegment(companyPath[3]!);
+      if (memoryId === null) return invalid();
       const params = new URLSearchParams(request.search);
       const versionRaw = params.get('version');
       const version = versionRaw === null ? undefined : Number(versionRaw);

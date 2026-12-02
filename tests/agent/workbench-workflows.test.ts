@@ -89,4 +89,23 @@ describe('trusted Agent workbench routes', () => {
     expect(result.status).toBe(200);
     expect(runtime.resolveSources).toHaveBeenCalledWith(expect.objectContaining({ source_refs: [ref], subject: { type: 'company', id: 'company-1' } }));
   });
+
+  it('returns INVALID_INPUT for malformed encoded company or Memory path segments', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const company = await handler({ method: 'GET', pathname: '/api/companies/%ZZ/profile', search: '', body: undefined, signal: new AbortController().signal });
+    const memory = await handler({ method: 'GET', pathname: '/api/companies/company-1/memories/%ZZ', search: '', body: undefined, signal: new AbortController().signal });
+    expect(company).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(memory).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(runtime.getCompanyProfile).not.toHaveBeenCalled();
+    expect(runtime.inspectMemory).not.toHaveBeenCalled();
+  });
+
+  it('routes a valid Memory path to the trusted inspection service', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const result = await handler({ method: 'GET', pathname: '/api/companies/company-1/memories/mem-1', search: '?version=2', body: undefined, signal: new AbortController().signal });
+    expect(result.status).toBe(200);
+    expect(runtime.inspectMemory).toHaveBeenCalledWith(expect.objectContaining({ subject: { type: 'company', id: 'company-1' }, memory_id: 'mem-1', version: 2 }));
+  });
 });
