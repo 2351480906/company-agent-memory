@@ -1831,9 +1831,12 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const r01AfterReset = within(within(rightPanel).getByLabelText('来源详情')).getByText('R01').closest('article');
     expect(r01AfterReset?.className).not.toContain('highlighted');
 
-    // 2. While filtered to 对话来源 on 旭阳新材, Agent auto-switches focus to 星澜光电装备 (0 context sources, 2 docs) -> filter MUST reset to 全部!
+    // 2. While filtered to 对话来源 with non-empty sourceQuery on 旭阳新材, Agent auto-switches focus to 星澜光电装备 -> filter & query MUST reset!
+    await user.type(within(rightPanel).getByLabelText('筛选来源'), '人工穿透');
+    expect((within(rightPanel).getByLabelText('筛选来源') as HTMLInputElement).value).toBe('人工穿透');
     await sendChat(user, '星澜光电装备的核心业务和订单如何？');
     await user.click(await within(rightPanel).findByRole('tab', { name: /^出处/ }));
+    expect((within(rightPanel).getByLabelText('筛选来源') as HTMLInputElement).value).toBe('');
     expect(within(rightPanel).getByRole('button', { name: '全部 (2)' }).getAttribute('aria-pressed')).toBe('true');
     expect(within(rightPanel).queryByText('暂无对话来源记录')).toBeNull();
     expect(within(rightPanel).getByLabelText('来源详情')).toBeTruthy();
@@ -2007,9 +2010,11 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(rightPanel).getByRole('alert').textContent).toContain('检测到 1 条未识别类型的来源记录');
     expect(within(rightPanel).queryByText('非法未映射来源')).toBeNull();
 
-    // Document with published_at: null shows 发布时间未注明 & 系统收录于 (never 生效于!)
+    // Document with published_at: null shows non-duplicated 发布时间未注明, 收录时间, and 系统收录于 (never 生效于!)
     const docDetail = within(rightPanel).getByLabelText('来源详情');
-    expect(within(docDetail).getByText('发布时间：发布时间未注明')).toBeTruthy();
+    expect(within(docDetail).getByText('发布时间未注明')).toBeTruthy();
+    expect(within(docDetail).queryByText(/发布时间：发布时间未注明/)).toBeNull();
+    expect(within(docDetail).getByText('收录时间：2026-03-10')).toBeTruthy();
     expect(within(docDetail).getByText('系统收录于 2026-03-10')).toBeTruthy();
     expect(within(docDetail).queryByText(/生效于/)).toBeNull();
 

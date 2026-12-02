@@ -248,16 +248,17 @@ function buildContextTrustBanner(segments: SourceSegmentView[]): string {
 }
 
 export function formatSourceListDate(doc: SourceDocumentView, asOf: string | null): string {
+  const availableLabel = formatUtcDateLabel(doc.available_at, '时间未注明');
   if (doc.source_kind === 'context') {
-    return `收录 ${formatUtcDateLabel(doc.available_at, '时间未注明')}`;
+    return `收录 ${availableLabel}`;
   }
   if (doc.published_at && isTimestampAtOrBefore(doc.published_at, asOf)) {
     return `发布 ${formatUtcDateLabel(doc.published_at)}`;
   }
   if (doc.published_at === null) {
-    return '发布时间未注明';
+    return `发布时间未注明 · 收录 ${availableLabel}`;
   }
-  return `收录 ${formatUtcDateLabel(doc.available_at, '时间未注明')}`;
+  return `收录 ${availableLabel}`;
 }
 
 export function SourceDetailCard({
@@ -273,8 +274,8 @@ export function SourceDetailCard({
   const availableDate = formatUtcDateLabel(source.available_at, '时间未注明');
   const showPublishedAt =
     source.published_at !== null && isTimestampAtOrBefore(source.published_at, asOf);
-  const publishedDate = showPublishedAt
-    ? formatUtcDateLabel(source.published_at)
+  const publishedDateLabel = showPublishedAt
+    ? `发布时间：${formatUtcDateLabel(source.published_at)}`
     : source.published_at === null
       ? '发布时间未注明'
       : null;
@@ -299,17 +300,17 @@ export function SourceDetailCard({
               <small className="muted-copy" title={source.available_at}>
                 收录时间：{availableDate}
               </small>
-              {showPublishedAt && publishedDate && (
+              {showPublishedAt && publishedDateLabel && (
                 <small className="muted-copy" title={source.published_at ?? undefined}>
-                  发布时间：{publishedDate}
+                  {publishedDateLabel}
                 </small>
               )}
             </>
           ) : (
             <>
-              {publishedDate && (
+              {publishedDateLabel && (
                 <small className="muted-copy" title={source.published_at ?? undefined}>
-                  发布时间：{publishedDate}
+                  {publishedDateLabel}
                 </small>
               )}
               <small className="muted-copy" title={source.available_at}>
