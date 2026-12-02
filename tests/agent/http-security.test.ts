@@ -7,6 +7,7 @@ const allowed = {
   authorization: 'Bearer test-token',
   method: 'POST',
   contentType: 'application/json',
+  secFetchSite: 'same-origin',
 };
 const policy = { allowedHost: '127.0.0.1:4318', allowedOrigin: 'http://127.0.0.1:5173', token: 'test-token' };
 
@@ -19,9 +20,17 @@ describe('workbench HTTP request guard', () => {
     ['wrong Host', { host: 'localhost:4318' }],
     ['wrong Origin', { origin: 'http://evil.example' }],
     ['null Origin', { origin: 'null' }],
-    ['missing Origin', { origin: undefined }],
+    ['missing Origin on a write', { origin: undefined }],
   ])('rejects %s before business handling', (_label, override) => {
     expect(validateWorkbenchRequestHeaders({ ...allowed, ...override }, policy)).toEqual({ ok: false, status: 403 });
+  });
+
+  it('accepts a same-origin browser GET without Origin when Fetch Metadata says same-origin', () => {
+    expect(validateWorkbenchRequestHeaders({ ...allowed, method: 'GET', origin: undefined, contentType: undefined }, policy)).toEqual({ ok: true });
+  });
+
+  it.each(['cross-site', 'same-site', undefined])('rejects a GET without Origin when Fetch Metadata is %s', (secFetchSite) => {
+    expect(validateWorkbenchRequestHeaders({ ...allowed, method: 'GET', origin: undefined, contentType: undefined, secFetchSite }, policy)).toEqual({ ok: false, status: 403 });
   });
 
   it.each([

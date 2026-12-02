@@ -1,44 +1,125 @@
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { AgentRuntime } from '../../src/agent/runtime.js';
 import { createWorkbenchHttpServer } from '../../src/agent/http-server.js';
 import { createWorkbenchRouteHandler } from '../../src/agent/workbench-workflows.js';
 import { openStorageDatabase } from '../../src/storage/database.js';
+import { SourceStorage } from '../../src/storage/source-store.js';
 import { createHttpWorkbenchServices } from '../../web/src/services/http-workbench-services.js';
 import { temporaryDirectory } from '../storage/temp-dir.js';
 
 const closers: Array<() => Promise<void> | void> = [];
 afterEach(async () => { await Promise.all(closers.splice(0).map((close) => close())); });
 
-it('connects the production HTTP adapter through local auth and preserves retrieval NO_MATCH', async () => {
+const embeddingProvider = { descriptor: { model: 'Qwen/Qwen3-Embedding-0.6B' as const, revision: 'controlled', runtime: 'test', dimensions: 2, document_recipe: 'qwen3-document-plain-v1' as const, query_recipe: 'qwen3-query-instruct-v1' as const }, async embed(texts: readonly string[]) { return texts.map(() => [1, 0]); } };
+
+async function openHttp(root: string, auth: { principal_id: string; actor_type: 'human'; authorized_company_ids: string[]; capabilities: ('read' | 'write')[] }, runtime: AgentRuntime, maxContextChars?: number) {
+  const config = { root, auth, allow_model_outbound: true, managed_companies: [{ company_id: 'cmp_e2e', company_name: '联调虚构企业', aliases: [] }] };
+  const origin = 'http://127.0.0.1:5173';
+  const routes = {
+    ask: (request: Parameters<AgentRuntime['ask']>[0]) => runtime.ask({ ...request, ...(maxContextChars ? { max_context_chars: maxContextChars } : {}) }),
+    getCompanyProfile: (request: Parameters<AgentRuntime['getCompanyProfile']>[0]) => runtime.getCompanyProfile(request),
+    generateCompanySynthesis: (request: Parameters<AgentRuntime['generateCompanySynthesis']>[0]) => runtime.generateCompanySynthesis(request),
+    inspectMemory: (request: Parameters<AgentRuntime['inspectMemory']>[0]) => runtime.inspectMemory(request),
+    resolveSources: (request: Parameters<AgentRuntime['resolveSources']>[0]) => runtime.resolveSources(request),
+  };
+  const server = await createWorkbenchHttpServer({ allowedOrigin: origin, maxBodyBytes: 1_048_576, port: 0, handler: createWorkbenchRouteHandler(routes, config) });
+  closers.push(() => server.close());
+  const browserFetch: typeof fetch = (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, server.origin);
+    const headers = new Headers(init.headers);
+    headers.set('Sec-Fetch-Site', 'same-origin');
+    if (init.method?.toUpperCase() !== 'GET') headers.set('Origin', origin);
+    return fetch(url, { ...init, headers });
+  };
+  return createHttpWorkbenchServices({ fetch: browserFetch });
+}
+
+it('connects a first-turn browser query to real versioned Memory and preserves history, citations, and read-only behavior', async () => {
   const root = await temporaryDirectory('workbench-e2e-');
   const db = openStorageDatabase(join(root, 'memory.db'));
   db.exec("INSERT INTO companies VALUES('cmp_e2e','联调虚构企业','[]','2026','2026')");
   db.close();
-  const auth = { principal_id: 'local_operator', actor_type: 'human' as const, authorized_company_ids: ['cmp_e2e'], capabilities: ['read' as const] };
-  const runtime = await AgentRuntime.open({ root, auth, allowModelOutbound: true, chatProvider: { model: 'controlled-test-only', async complete() { throw new Error('must not call after complete no-match'); } } });
+  const auth = { principal_id: 'local_operator', actor_type: 'human' as const, authorized_company_ids: ['cmp_e2e'], capabilities: ['read' as const, 'write' as const] };
+  const runtime = await AgentRuntime.open({ root, auth, allowModelOutbound: true, embeddingProvider, chatProvider: { model: 'controlled-test-only', async complete(request) {
+    const prompt = request.messages.at(-1)?.content ?? '';
+    const match = /document_id: ([A-Za-z0-9_-]+), chunk_id: ([A-Za-z0-9_-]+)/.exec(prompt);
+    if (prompt.includes('【来源清单（')) {
+      if (!match) throw new Error('Expected trusted document source');
+      return JSON.stringify({ company_profile: [{ topic_key: 'main_business', title: '主营业务', body_markdown: '主营精密部件[S1]。', source_refs: [{ source_type: 'document_chunk', document_id: match[1], chunk_id: match[2] }], time_info: null }], financial_characteristics: null, major_event: null, tracking_issue: null, review_record: null });
+    }
+    if (prompt.includes('候选记忆')) {
+      if (!match) throw new Error('Expected trusted document source');
+      return JSON.stringify({ decision_status: 'decided', action: 'ADD', subtype: null, target_memory_id: null, reason: '初始记录', evidence_refs: [{ source_type: 'document_chunk', document_id: match[1], chunk_id: match[2] }], proposed_patch: null, suggested_related_memory_ids: [] });
+    }
+    return '联调虚构企业主营精密部件[C1]。';
+  } } });
   closers.push(() => runtime.close());
-  const config = { root, auth, allow_model_outbound: true, managed_companies: [{ company_id: 'cmp_e2e', company_name: '联调虚构企业', aliases: [] }] };
-  const origin = 'http://127.0.0.1:5173';
-  const server = await createWorkbenchHttpServer({ allowedOrigin: origin, maxBodyBytes: 1_048_576, port: 0, handler: createWorkbenchRouteHandler(runtime, config) });
-  closers.push(() => server.close());
-  const localFetch: typeof fetch = (input, init) => {
-    const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, server.origin);
-    const headers = new Headers(init?.headers);
-    headers.set('Origin', origin);
-    return fetch(url, { ...init, headers });
-  };
-  const sessionResponse = await localFetch('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  expect(sessionResponse.status).toBe(200);
-  const services = createHttpWorkbenchServices({ fetch: localFetch });
-  const companies = await services.query.listCompanies();
-  expect(companies.status).toBe('OK');
-  expect(companies.data?.[0]?.company_id).toBe('cmp_e2e');
-  const result = await services.query.searchMemories({
-    company_id: 'cmp_e2e', query_text: '不存在的主题', as_of: null, category: 'all', topic_key: 'all',
-    verified_only: false, verification_status: 'all', lifecycle_status: 'all', tracking_status: 'all', risk_status: 'all', report_period: 'all',
+  const content = Buffer.from('【synthetic】主营精密部件。');
+  const seeded = await runtime.ingestDocument({ request_id: 'req_seed_e2e', source_operation_id: 'op_seed_e2e', subject: { type: 'company', id: 'cmp_e2e' }, file: { filename: 'business.md', content, sha256: createHash('sha256').update(content).digest('hex') }, metadata: { document_type: 'basic_info', published_at: null, report_period: null } });
+  expect(seeded.candidates[0]?.status).toBe('committed');
+  const seedRef = seeded.source_refs[0];
+  if (!seedRef || seedRef.type !== 'document_chunk') throw new Error('Expected a document chunk source reference');
+  const services = await openHttp(root, auth, runtime);
+  const directory = await services.query.listCompanies();
+  expect(directory.data?.[0]?.company_id).toBe('cmp_e2e');
+
+  // The first turn has no session company ID. The trusted one-company directory resolves it deterministically.
+  const firstTurn = await services.agent.runAgentTurn({ text: '联调虚构企业主营业务是什么？', sessionCompanyIds: [], asOf: null });
+  expect(firstTurn.status).toBe('OK');
+  expect(firstTurn.data?.detected_company_ids).toEqual(['cmp_e2e']);
+  expect(firstTurn.data?.assistant_message).toMatchObject({ answer_kind: 'long_term_memory', result_status: 'OK' });
+  expect(firstTurn.data?.assistant_message.citations?.[0]).toMatchObject({
+    company_id: 'cmp_e2e', source_kind: 'long_term_memory', memory_id: seeded.candidates[0]?.memory_id,
+    version: 1, source_ref: { kind: 'document_chunk', document_id: seedRef.document_id, chunk_id: seedRef.chunk_id },
   });
-  expect(result.status).toBe('NO_MATCH');
-  expect(result.retrieval_status).toBe('NO_MATCH');
-  expect(result.hits).toEqual([]);
+
+  const past = await services.agent.runAgentTurn({ text: '联调虚构企业主营业务是什么？', sessionCompanyIds: [], asOf: '2020-01-01T00:00:00.000Z' });
+  expect(past.status).toBe('NO_MATCH');
+  expect(past.data?.assistant_message).toMatchObject({ result_status: 'NO_MATCH', retrieval_status: 'NO_MATCH' });
+
+  const partialServices = await openHttp(root, auth, runtime, 1);
+  const partial = await partialServices.agent.runAgentTurn({ text: '联调虚构企业主营业务是什么？', sessionCompanyIds: [], asOf: null });
+  expect(partial.status).toBe('PARTIAL');
+  expect(partial.data?.assistant_message).toMatchObject({ result_status: 'PARTIAL', retrieval_status: 'OK' });
+
+  const denied = await services.agent.runAgentTurn({ text: '跨企业查询', sessionCompanyIds: ['cmp_other'], asOf: null });
+  expect(denied.status).toBe('FORBIDDEN');
+  const after = openStorageDatabase(join(root, 'memory.db'));
+  expect(after.prepare('SELECT COUNT(*) AS n FROM memory_events').get()?.n).toBe(1);
+  after.close();
+});
+
+it('returns source fallback as evidence while preserving its underlying NO_MATCH retrieval status', async () => {
+  const root = await temporaryDirectory('workbench-source-e2e-');
+  const db = openStorageDatabase(join(root, 'memory.db'));
+  db.exec("INSERT INTO companies VALUES('cmp_e2e','联调虚构企业','[]','2026','2026')");
+  db.close();
+  const auth = { principal_id: 'local_operator', actor_type: 'human' as const, authorized_company_ids: ['cmp_e2e'], capabilities: ['read' as const, 'write' as const] };
+  const storage = await SourceStorage.open(root, openStorageDatabase(join(root, 'memory.db')), { embeddingProvider });
+  const bytes = Buffer.from('【synthetic】2024年营业收入20亿元。');
+  const source = await storage.ingestDocument({ request_id: 'req_source_e2e', subject: { type: 'company', id: 'cmp_e2e' }, auth, operation_id: 'op_source_e2e', file: { filename: 'annual.md', content: bytes, sha256: createHash('sha256').update(bytes).digest('hex') }, metadata: { document_type: 'annual_report', published_at: '2025-03-01T00:00:00.000Z', report_period: '2024' } });
+  expect(source.status).toBe('OK');
+  storage.close();
+  let answerCalls = 0;
+  const runtime = await AgentRuntime.open({ root, auth: { ...auth, capabilities: ['read'] }, allowModelOutbound: true, chatProvider: { model: 'controlled-test-only', async complete(request) {
+    answerCalls++;
+    const prompt = request.messages.at(-1)?.content ?? '';
+    const citation = /\[(C\d+)\] 资料证据/.exec(prompt)?.[1];
+    if (!citation) throw new Error('Expected source evidence citation');
+    return `原始资料记载主营业务收入20亿元[${citation}]，该内容不是正式长期记忆。`;
+  } } });
+  closers.push(() => runtime.close());
+  const services = await openHttp(root, { ...auth, capabilities: ['read'] }, runtime);
+  const turn = await services.agent.runAgentTurn({ text: '营业收入是多少？', sessionCompanyIds: [], asOf: null });
+  expect(turn.status).toBe('OK');
+  expect(turn.data?.assistant_message).toMatchObject({ answer_kind: 'source_evidence', retrieval_status: 'NO_MATCH', result_status: 'OK' });
+  expect(turn.data?.assistant_message.citations?.[0]).toMatchObject({ company_id: 'cmp_e2e', source_kind: 'source_evidence', source_ref: { kind: 'document_chunk' } });
+  expect(turn.data?.assistant_message.citations?.[0]).not.toHaveProperty('memory_id');
+  expect(answerCalls).toBe(1);
+  const afterResearch = openStorageDatabase(join(root, 'memory.db'));
+  expect(afterResearch.prepare('SELECT COUNT(*) AS n FROM memories').get()?.n).toBe(0);
+  expect(afterResearch.prepare('SELECT COUNT(*) AS n FROM memory_events').get()?.n).toBe(0);
+  afterResearch.close();
 });

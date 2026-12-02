@@ -6,6 +6,7 @@ export interface WorkbenchRequestHeaders {
   authorization: string | undefined;
   method: string;
   contentType: string | undefined;
+  secFetchSite: string | undefined;
 }
 
 export interface WorkbenchRequestPolicy {
@@ -27,11 +28,15 @@ export function validateWorkbenchRequestHeaders(
   headers: WorkbenchRequestHeaders,
   policy: WorkbenchRequestPolicy,
 ): WorkbenchRequestHeaderResult {
-  if (headers.host !== policy.allowedHost || headers.origin !== policy.allowedOrigin) {
+  if (headers.host !== policy.allowedHost) {
+    return { ok: false, status: 403 };
+  }
+  const method = headers.method.toUpperCase();
+  if (headers.origin !== undefined ? headers.origin !== policy.allowedOrigin : method !== 'GET' || headers.secFetchSite !== 'same-origin') {
     return { ok: false, status: 403 };
   }
   if (!tokenMatches(headers.authorization, policy.token)) return { ok: false, status: 401 };
-  if (['POST', 'PUT', 'PATCH'].includes(headers.method.toUpperCase())) {
+  if (['POST', 'PUT', 'PATCH'].includes(method)) {
     const mediaType = headers.contentType?.split(';', 1)[0]?.trim().toLowerCase();
     if (mediaType !== 'application/json') return { ok: false, status: 415 };
   }

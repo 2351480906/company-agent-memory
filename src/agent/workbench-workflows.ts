@@ -14,7 +14,7 @@ type RuntimeRoutes = {
 };
 
 const turnSchema = z.object({
-  company_ids: z.array(c.idSchema).min(1).max(6),
+  company_ids: z.array(c.idSchema).max(1).default([]),
   text: z.string().trim().min(1).max(20_000),
   as_of: c.utcSchema.nullable(),
   read_scope: z.enum(['focused', 'profile', 'history']).default('focused'),
@@ -32,6 +32,17 @@ const sourceResolveSchema = z.object({ source_refs: z.array(c.sourceRefSchema).m
 const requestId = () => `req_${randomUUID().replaceAll('-', '')}`;
 const companySubject = (companyId: string) => ({ type: 'company' as const, id: companyId });
 const invalid = (): WorkbenchHttpHandlerResponse => ({ status: 400, data: { status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: 'Invalid workbench request' } } });
+const invalidCompany = (): WorkbenchHttpHandlerResponse => ({ status: 400, data: { status: 'INVALID_INPUT', error: { code: 'INVALID_INPUT', message: '请在问题中明确写出一个已授权企业名称。' } } });
+const forbidden = (): WorkbenchHttpHandlerResponse => ({ status: 403, data: { status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: 'Company access denied' } } });
+
+function resolveCompanyFromTrustedDirectory(text: string, companies: WorkbenchHostConfig['managed_companies']): string | null {
+  const normalizedText = text.toLocaleLowerCase();
+  const matches = companies.filter((company) => [company.company_name, ...company.aliases]
+    .some((label) => label.trim() && normalizedText.includes(label.trim().toLocaleLowerCase())));
+  if (matches.length === 1) return matches[0]!.company_id;
+  if (matches.length === 0 && companies.length === 1) return companies[0]!.company_id;
+  return null;
+}
 
 export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: WorkbenchHostConfig) {
   const authorized = new Set(config.auth.authorized_company_ids);
@@ -40,26 +51,24 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
   return async (request: WorkbenchHttpHandlerRequest): Promise<WorkbenchHttpHandlerResponse> => {
     if (request.signal.aborted) return { status: 499, data: { status: 'ERROR', error: { code: 'INTERNAL_ERROR', message: 'Request cancelled' } } };
     if (request.method === 'GET' && request.pathname === '/api/companies') {
+      if (!config.auth.capabilities.includes('read')) return forbidden();
       return { status: 200, data: config.managed_companies.filter((company) => authorized.has(company.company_id)) };
     }
     if (request.method === 'POST' && request.pathname === '/api/agent/turn') {
       const parsed = turnSchema.safeParse(request.body);
       if (!parsed.success) return invalid();
-      if (parsed.data.company_ids.some((id) => !authorized.has(id) || !managed.has(id))) {
-        return { status: 403, data: { status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: 'Company access denied' } } };
-      }
+      const companyId = parsed.data.company_ids[0] ?? resolveCompanyFromTrustedDirectory(parsed.data.text, config.managed_companies);
+      if (!companyId) return invalidCompany();
+      if (!authorized.has(companyId) || !managed.has(companyId)) return forbidden();
       const results = [];
-      for (const companyId of parsed.data.company_ids) {
-        if (request.signal.aborted) break;
-        results.push(await runtime.ask({
-          request_id: requestId(),
-          subject: companySubject(companyId),
-          query_text: parsed.data.text,
-          explicit_conditions: parsed.data.explicit_conditions,
-          as_of: parsed.data.as_of,
-          read_scope: parsed.data.read_scope,
-        }));
-      }
+      if (!request.signal.aborted) results.push(await runtime.ask({
+        request_id: requestId(),
+        subject: companySubject(companyId),
+        query_text: parsed.data.text,
+        explicit_conditions: parsed.data.explicit_conditions,
+        as_of: parsed.data.as_of,
+        read_scope: parsed.data.read_scope,
+      }));
       if (request.signal.aborted) return { status: 499, data: { status: 'ERROR', error: { code: 'INTERNAL_ERROR', message: 'Request cancelled' } } };
       return { status: 200, data: { results } };
     }
@@ -67,7 +76,7 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
     if (!companyPath) return { status: 404, data: { error: { code: 'NOT_FOUND', message: 'Workbench route not found' } } };
     const companyId = decodeURIComponent(companyPath[1]!);
     if (!c.idSchema.safeParse(companyId).success || !authorized.has(companyId) || !managed.has(companyId)) {
-      return { status: 403, data: { status: 'FORBIDDEN', error: { code: 'FORBIDDEN', message: 'Company access denied' } } };
+      return forbidden();
     }
     const subject = companySubject(companyId);
     const request_id = requestId();
@@ -97,7 +106,7 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
       const result = await runtime.inspectMemory({ request_id, subject, memory_id: memoryId, ...(version ? { version } : {}), ...(asOf !== null ? { as_of: asOf } : {}) });
       return { status: 200, data: result };
     }
-    if (request.method === 'POST' && companyPath[2] === 'sources') {
+    if (request.method === 'POST' && companyPath[2] === 'sources/resolve') {
       const parsed = sourceResolveSchema.safeParse(request.body);
       if (!parsed.success) return invalid();
       return { status: 200, data: await runtime.resolveSources({ request_id, subject, ...parsed.data }) };

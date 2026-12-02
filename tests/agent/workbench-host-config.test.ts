@@ -1,8 +1,10 @@
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
 import { parseWorkbenchHostConfig } from '../../src/agent/workbench-host.js';
 
 const valid = {
-  root: 'C:\\workspace\\memory',
+  root: join(tmpdir(), 'workbench-memory'),
   auth: { principal_id: 'operator-1', actor_type: 'human', authorized_company_ids: ['company-1'], capabilities: ['read'] },
   managed_companies: [{ company_id: 'company-1', company_name: '测试企业', aliases: [] }],
 };

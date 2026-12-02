@@ -105,6 +105,8 @@ export function ChatWorkspace({
   panelOpen,
   isGenerating = false,
   pdfUploading,
+  attachmentsSupported = true,
+  readOnlyResearch = false,
   notice,
   onClearNotice,
   onOpenMobileNav,
@@ -121,6 +123,8 @@ export function ChatWorkspace({
   panelOpen: boolean;
   isGenerating?: boolean;
   pdfUploading: boolean;
+  attachmentsSupported?: boolean;
+  readOnlyResearch?: boolean;
   notice: string;
   onClearNotice: () => void;
   onOpenMobileNav: () => void;
@@ -154,7 +158,7 @@ export function ChatWorkspace({
       <textarea
         className="chat-textarea"
         aria-label="向企业研审 Agent 提问或输入新调研信息"
-        placeholder="输入企业问题，或直接补充调研信息（自动沉淀记忆）…"
+        placeholder={readOnlyResearch ? '输入已授权企业名称和问题（只读研究，不自动沉淀记忆）…' : '输入企业问题，或直接补充调研信息（自动沉淀记忆）…'}
         rows={2}
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
@@ -166,7 +170,7 @@ export function ChatWorkspace({
         }}
       />
       <div className="chat-input-bar">
-        <div className="chat-input-tools">
+        {attachmentsSupported && <div className="chat-input-tools">
           <button
             type="button"
             className="attach-btn"
@@ -195,7 +199,7 @@ export function ChatWorkspace({
               await onUploadFileFromChat(file);
             }}
           />
-        </div>
+        </div>}
 
         <button
           type="button"
@@ -256,21 +260,23 @@ export function ChatWorkspace({
           </div>
           <h1>今天想研审哪家企业？</h1>
           <div className="welcome-input-wrap">{renderInputBox()}</div>
-          <div className="welcome-suggestions" aria-label="快捷示例提问">
-            {HOME_SUGGESTIONS.map((item) => (
-              <button
-                type="button"
-                key={item.label}
-                className="welcome-suggestion-pill"
-                disabled={isGenerating}
-                onClick={() => {
-                  if (!isGenerating) onSendMessage(item.prompt);
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
+          {!readOnlyResearch && (
+            <div className="welcome-suggestions" aria-label="快捷示例提问">
+              {HOME_SUGGESTIONS.map((item) => (
+                <button
+                  type="button"
+                  key={item.label}
+                  className="welcome-suggestion-pill"
+                  disabled={isGenerating}
+                  onClick={() => {
+                    if (!isGenerating) onSendMessage(item.prompt);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       ) : (
         <>
@@ -304,6 +310,15 @@ export function ChatWorkspace({
                       {msg.role === 'assistant' && msg.answer_kind === 'retrieval_error' && (
                         <span className="trace-badge is-error">检索服务异常（未归类为记忆缺口）</span>
                       )}
+                      {msg.role === 'assistant' && msg.answer_kind === 'source_evidence' && (
+                        <span className="trace-badge is-fallback" title="来自原始资料或用户研究记录，不是正式长期记忆">原始资料证据（非长期记忆）</span>
+                      )}
+                      {msg.role === 'assistant' && msg.result_status === 'NO_MATCH' && (
+                        <span className="trace-badge is-fallback" role="status">未找到匹配内容</span>
+                      )}
+                      {msg.role === 'assistant' && msg.result_status === 'PARTIAL' && (
+                        <span className="trace-badge is-fallback" role="status">部分结果</span>
+                      )}
                       {msg.role === 'assistant' &&
                         msg.answer_kind !== 'retrieval_error' &&
                         msg.partial_warnings &&
@@ -316,6 +331,22 @@ export function ChatWorkspace({
                       <div className="msg-bubble">
                         {msg.role === 'assistant' ? renderFormattedAssistantText(msg.text) : msg.text}
                       </div>
+
+                      {msg.role === 'assistant' && msg.citations && msg.citations.length > 0 && (
+                        <div className="badge-row" aria-label="回答引用">
+                          {msg.citations.map((citation) => (
+                            <span className="memory-ref-chip" key={`${msg.id}-${citation.company_id}-${citation.citation_id}`} title={citation.excerpt}>
+                              {companyShortOf(citation.company_id)} · {citation.citation_id} · {citation.source_kind === 'long_term_memory'
+                                ? `长期记忆 ${citation.memory_id}@v${citation.version}`
+                                : '原始资料证据'} · {citation.source_ref?.kind === 'document_chunk'
+                                  ? `${citation.source_ref.document_id}/${citation.source_ref.chunk_id}`
+                                  : citation.source_ref?.kind === 'context_message'
+                                    ? `${citation.source_ref.context_id}/${citation.source_ref.message_id}`
+                                    : citation.source_title}
+                            </span>
+                          ))}
+                        </div>
+                      )}
 
                       {msg.role === 'assistant' &&
                         msg.partial_warnings &&
