@@ -1,0 +1,122 @@
+import { useState } from 'react';
+import type { CompanySynthesisView, SynthesisCitationRef } from '../services/memory-client.js';
+import { TOPIC_MAP, VERIFICATION_LABELS } from '../services/taxonomy.js';
+import { ChevronDownIcon, ChevronUpIcon, SynthesisIcon } from './Icons.js';
+
+function citationChipTone(ref: SynthesisCitationRef): string {
+  if (ref.verification_status === 'disputed') return 'is-disputed';
+  if (ref.risk_status === 'identified' || ref.risk_status === 'under_review') return 'is-risk';
+  if (ref.verification_status === 'pending') return 'is-pending';
+  if (ref.verification_status === 'unverified') return 'is-unverified';
+  return '';
+}
+
+function citationLabel(ref: SynthesisCitationRef): string {
+  const topic = TOPIC_MAP[ref.topic_key]?.label ?? ref.topic_key;
+  return `${topic} · ${ref.memory_id}@v${ref.version}`;
+}
+
+/**
+ * Inline 6th-category Company Synthesis block placed directly under the company title.
+ * Preserves V1.3 non-memory boundary, distinct semantic citation tones, and actionable analyst takeaways.
+ */
+export function InlineSynthesisBlock({
+  synthesis,
+  compact = false,
+  onOpenMemoryVersion,
+}: {
+  synthesis: CompanySynthesisView;
+  compact?: boolean;
+  onOpenMemoryVersion: (memoryId: string, version: number) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+
+  const uniqueCautions = Array.from(
+    new Map(synthesis.caution_memories.map((ref) => [`${ref.memory_id}@v${ref.version}`, ref])).values(),
+  );
+
+  return (
+    <div className={`inline-synth ${compact ? 'is-compact' : ''}`} aria-label="第六类综合观察">
+      <div className="inline-synth-meta">
+        <span className="inline-synth-tag" title={synthesis.disclaimer}>
+          <SynthesisIcon size={12} />
+          <span>综合观察</span>
+        </span>
+        <button
+          type="button"
+          className="inline-synth-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <span>{expanded ? '收起依据' : `引用依据 (${synthesis.source_memories.length} 条)`}</span>
+          {expanded ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
+        </button>
+      </div>
+
+      <p className="inline-synth-text">{synthesis.overall_stance}</p>
+
+      {expanded && (
+        <div className="inline-synth-drawer">
+          <div className="inline-synth-note">
+            基于以下引用记忆实时汇总生成：
+          </div>
+
+          {uniqueCautions.length > 0 && (
+            <div className="badge-row" role="alert">
+              <span className="inline-synth-caution-label">重点核验引用</span>
+              {uniqueCautions.map((ref) => (
+                <button
+                  type="button"
+                  key={`syn-caution-${ref.memory_id}@v${ref.version}`}
+                  className={`memory-ref-chip ${citationChipTone(ref)}`}
+                  onClick={() => onOpenMemoryVersion(ref.memory_id, ref.version)}
+                >
+                  {citationLabel(ref)}（{VERIFICATION_LABELS[ref.verification_status]}）
+                </button>
+              ))}
+            </div>
+          )}
+
+          <div className={compact ? 'inline-synth-dims-stack' : 'inline-synth-dims-grid'}>
+            {synthesis.dimensions.map((dim) => {
+              const uniqueDimRefs = Array.from(
+                new Map(dim.citations.map((ref) => [`${ref.memory_id}@v${ref.version}`, ref])).values(),
+              );
+              return (
+                <div key={dim.key} className="inline-synth-dim">
+                  <b>{dim.title}</b>
+                  <p>{dim.summary}</p>
+                  {uniqueDimRefs.length > 0 && (
+                    <div className="badge-row">
+                      {uniqueDimRefs.map((ref) => (
+                        <button
+                          type="button"
+                          key={`syn-${dim.key}-${ref.memory_id}@v${ref.version}`}
+                          className={`memory-ref-chip ${citationChipTone(ref)}`}
+                          onClick={() => onOpenMemoryVersion(ref.memory_id, ref.version)}
+                        >
+                          {citationLabel(ref)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {synthesis.followup_directions.length > 0 && (
+            <div className="inline-synth-followups">
+              <b>建议后续核查重点</b>
+              <ul>
+                {synthesis.followup_directions.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

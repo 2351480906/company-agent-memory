@@ -1,0 +1,171 @@
+:root {
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --font-mono: 'JetBrains Mono', 'SF Mono', 'Cascadia Code', Consolas, monospace;
+
+  /* 北交所·藏青宣纸 (BSE Deep Navy on Warm Rice-Paper Palette) */
+  --bg-app: #fcfcfa;
+  --bg-canvas: #f7f7f4;
+  --bg-sidebar: #f2f3ef;
+  --bg-panel: #f8f8f5;
+  --bg-surface: #ffffff;
+  --bg-subtle: #eceee9;
+  --bg-hover: #e5e8e2;
+
+  --border-hairline: #e6e8e2;
+  --border-light: #d9dde4;
+  --border-strong: #c0cad8;
+
+  /* Fountain-Pen Navy Ink Hierarchy */
+  --text-primary: #102036;
+  --text-secondary: #3d5169;
+  --text-muted: #61748d;
+  --text-faint: #7b8ba1;
+
+  /* Signature BSE Deep Navy + Quiet Ice-Mist Accent */
+  --accent-ink: #14325c;
+  --accent-ink-hover: #0d2547;
+  --accent-slate: #1f4f8a;
+  --accent-slate-soft: #edf3fa;
+  --accent-slate-border: #c5d6ea;
+
+  /* Alias bindings */
+  --bse-blue: var(--accent-ink);
+  --bse-blue-hover: var(--accent-ink-hover);
+  --bse-blue-soft: var(--accent-slate-soft);
+  --bse-blue-border: var(--accent-slate-border);
+  --bse-navy: var(--accent-ink);
+  --bse-crimson: #b2343a;
+  --bse-crimson-soft: #fdf4f4;
+  --bse-crimson-border: #efd3d5;
+
+  /* Restrained Semantic Statuses */
+  --st-verified-fg: #246a4d;
+  --st-verified-bg: #f0f8f4;
+  --st-verified-bd: #cbe4d7;
+
+  --st-pending-fg: #8f621b;
+  --st-pending-bg: #fbf6ec;
+  --st-pending-bd: #ebdcb9;
+
+  --st-unverified-fg: #52647a;
+  --st-unverified-bg: #f1f4f8;
+  --st-unverified-bd: #d5dfe9;
+
+  --st-disputed-fg: #b8531e;
+  --st-disputed-bg: #fdf6f0;
+  --st-disputed-bd: #f0d5c2;
+
+  --st-invalid-fg: #6b7f98;
+  --st-invalid-bg: #f1f4f8;
+  --st-invalid-bd: #d9e3ee;
+
+  --st-tracking-fg: #1f4f8a;
+  --st-tracking-bg: #edf3fa;
+  --st-tracking-bd: #c5d6ea;
+
+  --st-risk-fg: #a82e34;
+  --st-risk-bg: #fcf2f3;
+  --st-risk-bd: #ecc9cc;
+
+  /* 6th Category (company_synthesis) Quiet Analytical Distinction */
+  --synth-accent: #384e7d;
+  --synth-bg: #f2f5fb;
+  --synth-surface: #f7f9fd;
+  --synth-border: #cfd9ec;
+  --synth-text: #22345a;
+
+  /* Memory Gap & Auto-Capture Subtle Accents */
+  --fallback-fg: #8f621b;
+  --fallback-bg: #fbf6ec;
+  --fallback-bd: #ebdcb9;
+
+  --capture-fg: #1f5e52;
+  --capture-bg: #eff8f6;
+  --capture-bd: #c6e3dc;
+
+  /* 8px Harmonic Radii & Navy-Tinted Diffused Shadows */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+
+  --shadow-xs: 0 1px 2px rgba(16, 32, 54, 0.04);
+  --shadow-sm: 0 2px 10px rgba(20, 50, 92, 0.055), 0 1px 2px rgba(16, 32, 54, 0.03);
+  --shadow-md: 0 10px 26px rgba(20, 50, 92, 0.085), 0 2px 6px rgba(16, 32, 54, 0.035);
+  --shadow-float: 0 8px 28px rgba(20, 50, 92, 0.075), 0 1px 3px rgba(16, 32, 54, 0.04);
+  --shadow-drawer: -12px 0 36px rgba(16, 32, 54, 0.12);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--text-primary);
+  background: var(--bg-app);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+  outline: 2px solid var(--accent-slate);
+  outline-offset: 2px;
+}
+
+/* Subtle refined scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(62, 82, 107, 0.22);
+  border-radius: 99px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(62, 82, 107, 0.4);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
