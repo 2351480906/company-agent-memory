@@ -7,9 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import * as c from '../domain/contracts.js';
 import { PiDeepSeekChatProvider } from '../providers/pi-deepseek-chat.js';
-import { QwenHttpEmbeddingProvider } from '../providers/qwen-http.js';
 import { resolveDataPath } from '../storage/paths.js';
 import { openStorageDatabase } from '../storage/database.js';
+import { createEmbeddingProvider } from './embedding-config.js';
 import { AgentRuntime } from './runtime.js';
 
 const hostConfigSchema = z.object({
@@ -98,7 +98,10 @@ export async function main(args: string[]): Promise<void> {
   }
   const key = process.env.DEEPSEEK_API_KEY;
   const chatProvider = config.allow_model_outbound && key ? new PiDeepSeekChatProvider({ apiKey: key, ...(config.deepseek_model ? { model: config.deepseek_model } : {}) }) : null;
-  const embeddingProvider = config.allow_model_outbound && config.qwen ? new QwenHttpEmbeddingProvider(config.qwen) : undefined;
+  const embeddingProvider = createEmbeddingProvider({
+    allow_model_outbound: config.allow_model_outbound,
+    ...(config.qwen ? { qwen: config.qwen } : {}),
+  });
   const companyNames = config.managed_companies
     ? Object.fromEntries(config.managed_companies.map(item => [item.company_id, item.company_name]))
     : undefined;

@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { DashScopeEmbeddingProvider } from '../../src/providers/dashscope-embedding.js';
 import { QwenHttpEmbeddingProvider } from '../../src/providers/qwen-http.js';
 import { openStorageDatabase } from '../../src/storage/database.js';
 import { SourceStorage } from '../../src/storage/source-store.js';
@@ -10,15 +11,19 @@ const endpoint = process.env.QWEN_EMBEDDING_ENDPOINT;
 const revision = process.env.QWEN_EMBEDDING_REVISION;
 const dimensions = process.env.QWEN_EMBEDDING_DIMENSIONS;
 const runtime = process.env.QWEN_EMBEDDING_RUNTIME;
-const configured = Boolean(endpoint && revision && dimensions && runtime);
-if (!configured) console.info('[qwen-live] skipped: set QWEN_EMBEDDING_ENDPOINT, QWEN_EMBEDDING_REVISION, QWEN_EMBEDDING_DIMENSIONS and QWEN_EMBEDDING_RUNTIME to run the real local/private model smoke test');
+const model = process.env.QWEN_EMBEDDING_MODEL;
+const dashscope = model === 'text-embedding-v4';
+const apiKey = process.env.QWEN_EMBEDDING_API_KEY;
+const explicitLiveOptIn = process.env.RUN_LIVE_LLM_TEST === '1';
+if (explicitLiveOptIn && model !== undefined && !dashscope) throw new Error('Unsupported QWEN_EMBEDDING_MODEL for the live smoke test');
+const configured = Boolean(explicitLiveOptIn && endpoint && revision && dimensions && runtime && (!dashscope || apiKey));
+if (!configured) console.info('[qwen-live] skipped: set RUN_LIVE_LLM_TEST=1 and configure endpoint, revision, dimensions and runtime; DashScope also requires QWEN_EMBEDDING_MODEL=text-embedding-v4 and QWEN_EMBEDDING_API_KEY');
 
 describe('explicit live Qwen embedding smoke test', () => {
   it.skipIf(!configured)('persists a real model response bound to the published Memory', async () => {
-    const provider = new QwenHttpEmbeddingProvider({
-      endpoint: endpoint!, revision: revision!, runtime: runtime!, dimensions: Number(dimensions),
-      ...(process.env.QWEN_EMBEDDING_API_KEY ? { apiKey: process.env.QWEN_EMBEDDING_API_KEY } : {}),
-    });
+    const provider = dashscope
+      ? new DashScopeEmbeddingProvider({ endpoint: endpoint!, model: 'text-embedding-v4', revision: revision!, runtime: runtime!, dimensions: Number(dimensions), apiKey: apiKey! })
+      : new QwenHttpEmbeddingProvider({ endpoint: endpoint!, revision: revision!, runtime: runtime!, dimensions: Number(dimensions), ...(apiKey ? { apiKey } : {}) });
     const root = await temporaryDirectory('qwen-live-storage-');
     const db = openStorageDatabase(join(root, 'memory.db'));
     const store = await SourceStorage.open(root, db, { embeddingProvider: provider });

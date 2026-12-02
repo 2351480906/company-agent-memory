@@ -1,5 +1,5 @@
 export interface EmbeddingDescriptor {
-  readonly model: 'Qwen/Qwen3-Embedding-0.6B';
+  readonly model: 'Qwen/Qwen3-Embedding-0.6B' | 'text-embedding-v4';
   readonly revision: string;
   readonly runtime: string;
   readonly dimensions: number;

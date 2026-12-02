@@ -151,9 +151,28 @@ Memory FTS/向量绑定 company、memory_id、version、content_hash、input_has
 - rebuildIndexes 需要 rebuild_indexes capability，按单企业 scope=fts/embeddings/all 检查并修复。共享 FTS integrity-check 失败、权威文件/来源损坏或跨企业绑定异常时停止相应修复，不从索引覆盖正文。孤立派生行只报告并排除，不擅自清理未知归属。
 - 新迁移 007 隔离旧无绑定 FTS/向量并建立完整绑定列；001–006 未修改。索引重建及稍后完成不改变 Markdown 字节、版本、正式事件、snapshot_json、发布时间或历史 as_of。
 
-真实 Provider 使用 Node 内置 HTTP/HTTPS 直连（agent:false），仅允许显式本机/私网 HTTP(S) 地址，拒绝公共端点、URL 凭据及重定向，并校验模型、revision、维度、响应 index 和有限非零向量。本阶段无新增依赖。通过 `SourceStorage.open(root, db, { embeddingProvider })` 注入；open 不自动联网，网络调用不置于 SQL 事务或 Writer 最终发布临界区。
+本机/私网 `Qwen/Qwen3-Embedding-0.6B` Provider 使用 Node 内置 HTTP/HTTPS 直连（agent:false），拒绝公网端点、URL 凭据及重定向。独立 DashScope Provider 仅允许 `https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings`，使用可信进程环境中的 API Key，通过 `allow_model_outbound=true` 明确启用，拒绝重定向，并校验响应模型、index、维度和非零向量。两者均校验并绑定模型、revision、runtime、维度和输入 recipe；本阶段无新增依赖。通过 `SourceStorage.open(root, db, { embeddingProvider })` 注入；open 不自动联网，网络调用不置于 SQL 事务或 Writer 最终发布临界区。
 
-真实模型烟测为 tests/providers/qwen-live.test.ts，只有同时设置 `QWEN_EMBEDDING_ENDPOINT`、`QWEN_EMBEDDING_REVISION`、`QWEN_EMBEDDING_DIMENSIONS`、`QWEN_EMBEDDING_RUNTIME` 才执行；可选 `QWEN_EMBEDDING_API_KEY` 不得提交。测试发送固定非敏感虚构样例并验证真实响应落盘及版本/模型绑定。本次环境未配置该服务，烟测明确跳过，HTTP 夹具和 ControlledProvider 仅证明适配/故障逻辑，不能记为真实模型验收。
+真实模型烟测 `tests/providers/qwen-live.test.ts` 需要显式 `RUN_LIVE_LLM_TEST=1`。DashScope 配置 `QWEN_EMBEDDING_MODEL=text-embedding-v4`、endpoint、revision、dimensions、runtime 以及未提交的 `QWEN_EMBEDDING_API_KEY`；请求只发送固定非敏感虚构样例，并验证真实响应落盘及版本/模型绑定。`QWEN_EMBEDDING_REVISION=text-embedding-v4` 是托管服务别名的宿主声明，不是不可变权重哈希；云服务若在不改变别名的情况下更新权重，当前 API 无法证明或检测该变化，因此不可将它描述为不可变模型制品。向量会按 model/revision/runtime/dimensions 分别绑定，切换模型会使旧索引不可复用。未显式启用或缺配置时烟测跳过；HTTP 夹具和 ControlledProvider 仅证明适配/故障逻辑，不能记为真实模型验收。阿里云文档说明 `text-embedding-v4` 支持 1024 维，原 DashScope 域名仍可用；密钥和 endpoint 应按可信本机环境管理。
+
+PowerShell 本机配置示例（不要保存到仓库或提交 `.env`）：
+
+```powershell
+$env:QWEN_EMBEDDING_MODEL = "text-embedding-v4"
+$env:QWEN_EMBEDDING_ENDPOINT = "https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings"
+$env:QWEN_EMBEDDING_REVISION = "text-embedding-v4"
+$env:QWEN_EMBEDDING_DIMENSIONS = "1024"
+$env:QWEN_EMBEDDING_RUNTIME = "dashscope"
+$secureKey = Read-Host "DashScope API Key" -AsSecureString
+$keyPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($secureKey)
+try { $env:QWEN_EMBEDDING_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($keyPointer) }
+finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($keyPointer) }
+$env:RUN_LIVE_LLM_TEST = "1"
+pnpm exec vitest run tests/providers/qwen-live.test.ts --maxWorkers=1
+Remove-Item Env:RUN_LIVE_LLM_TEST
+```
+
+同事在自己的 Windows 账户和仓库工作区中运行真实模型烟测时，不要把 Key 写入脚本、仓库文件或聊天记录。首次在仓库根目录执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\run-live-model-smoke.ps1" -SetupSecrets`，按提示输入自己的 DeepSeek 和 DashScope Key；脚本通过 Windows DPAPI 将凭据加密保存在当前用户的 `%LOCALAPPDATA%\CompanyAgentMemory`。之后执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\run-live-model-smoke.ps1"` 即可一键运行四项真实模型烟测。加密文件按 Windows 用户保护，不能在不同账户或设备间共享；每位同事必须自行获得并配置有权限使用的 Key。该命令会调用云端模型并可能产生费用，测试使用固定合成样例，不发送企业资料。
 
 本次完整工程验证：typecheck、build、git diff --check 通过；16 个测试文件中 15 个通过、1 个真实模型文件按配置跳过，共 207 项通过、1 项跳过。独立审阅发现的向量孤立/跨企业错绑报告、orphan-only 状态、失败检查计数及 live 烟测 SQL 均已补充回归并修复；未知派生行仍只报告、不删除。冻结 src/domain、REQUIREMENTS.md 与迁移 001–006 相对 PR #3 基线 diff 为空，main 未修改，Storage stash 仍为原 `storage-wip-before-demo-ui`。以上不是 T01–T21 或真实模型服务验收。
 
@@ -272,7 +291,7 @@ Agent 不提供跨多候选原子事务或任务持久化日志；可信宿主�
 
 `researchSession` 保存普通研究提问和 AI 回答为 Context，但普通提问不作为独立企业事实证据；即使显式交给 Extraction 处理，也只作为辅助上下文，只有可信 `independent_refs` 明确包含自身的人工 Context 才能被候选直接引用。只有可信宿主配置 `allowHumanFeedbackExtraction`、请求明确 `extract_human_feedback: true` 且提供独立 `human_feedback` 人工记录时才处理反馈。可信宿主必须安全持久保存完整原请求（含查询条件、会话及消息 ID、时间、反馈内容和来源）、原回答、`answer_kind`、完整有序引用映射和原始 Context 回执；重放时传入原 `recovery` 回执。运行时将 `answer_kind` 及每项 citation ID、来源类型、Memory/version、SourceRef 和证据绑定到可信 Context 操作回执，恢复时精确核验；缺少该绑定的旧会话记录保守拒绝恢复。显式恢复需要写权限，权限不足时不会退回重新生成回答。已记录操作不重新调用模型或自动重提取；缺失原回执返回 `recovery_required`，与已记录内容冲突返回错误。回执含敏感正文，不得写入普通日志。尚无跨进程整批任务日志；只读身份可研究，但不保存对话。
 
-Pi Agent SDK 使用 `@earendil-works/pi-agent-core` 与 `pi-ai` 的 DeepSeek 模型适配器。模型回合的工具列表为空，所有 Storage、Retrieval、权限和 Writer 调用均留在确定性 TypeScript 运行时。宿主必须明确设置 `allowModelOutbound` 并提供 `DEEPSEEK_API_KEY`；默认不向外发送企业资料。Qwen Embedding 仍是独立的本机或私网 Provider，必须单独配置。未配置模型、真实 DeepSeek 烟测和完整业务验收不得视为通过。
+Pi Agent SDK 使用 `@earendil-works/pi-agent-core` 与 `pi-ai` 的 DeepSeek 模型适配器。模型回合的工具列表为空，所有 Storage、Retrieval、权限和 Writer 调用均留在确定性 TypeScript 运行时。宿主必须明确设置 `allow_model_outbound=true` 并提供 `DEEPSEEK_API_KEY`；默认不向外发送企业资料。Qwen Embedding 可单独使用本机/私网 Provider 或明确选择 DashScope 云端 `text-embedding-v4`；云端 API Key 由进程环境提供，且仍受同一个可信外发许可控制。未配置模型、真实模型烟测和完整业务验收不得视为通过。
 
 最小本地 CLI：`pnpm agent <command> <company_id> ...`，支持 `init-company`、`ingest`、`append-context`、`ask`、`inspect-memory`、`resolve-source`、`rebuild-indexes`。运行进程需由可信本地宿主设置绝对路径 `COMPANY_AGENT_HOST_CONFIG`，该 JSON 文件和数据根目录 `inbox/` 均由可信本地操作员管理，包含 `root`、`auth`、`allow_model_outbound`、可选 `deepseek_model`、`qwen` 以及用于 `init-company` 的 `managed_companies`。CLI 参数不构造授权身份；`init-company` 仅注册配置中预置的企业；`ingest` 在读取 `inbox/` 字节前校验公司、读写权限和文件参数。本地 CLI 未提供操作系统级多用户隔离，不能直接暴露给非可信用户。不要将宿主配置、API Key、真实资料或运行数据提交到仓库。
 
