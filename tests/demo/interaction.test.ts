@@ -125,9 +125,12 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(inlineSynth).getByText('综合观察')).toBeTruthy();
     expect(within(inlineSynth).getByText(/2025 年研发费用 5,420 万（占营收 11\.8%），专项审计印证/)).toBeTruthy();
 
-    // Expand inline synthesis provenance disclosure
+    // Expand inline synthesis provenance disclosure (crisp UI copy while preserving V1.3 disclaimer tooltip)
+    const synthTag = within(inlineSynth).getByText('综合观察').closest('.inline-synth-tag');
+    expect(synthTag?.getAttribute('title')).toContain('非正式长期记忆');
+    expect(synthTag?.getAttribute('title')).toContain('不写入正式记忆库');
     await user.click(within(inlineSynth).getByRole('button', { name: /引用依据/ }));
-    expect(within(inlineSynth).getByText(/不直接写入正式记忆库/)).toBeTruthy();
+    expect(within(inlineSynth).getByText(/基于以下引用记忆实时汇总生成/)).toBeTruthy();
 
     expect(within(library).getAllByText(/新签 1\.15 亿元半导体封测视觉检测设备框架订单/).length).toBeGreaterThanOrEqual(1);
 
@@ -928,9 +931,22 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await user.click(openMenuBtn);
     expect(sidebar.getAttribute('aria-hidden')).toBeNull();
     expect(sidebar.hasAttribute('inert')).toBe(false);
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: '关闭导航菜单' }));
+    const closeMenuBtn = screen.getByRole('button', { name: '关闭导航菜单' });
+    expect(document.activeElement).toBe(closeMenuBtn);
 
-    await user.click(screen.getByRole('button', { name: '关闭导航菜单' }));
+    // N-10: Tab / Shift+Tab wraps focus strictly within the open mobile drawer
+    const focusables = Array.from(
+      sidebar.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex="0"]',
+      ),
+    );
+    const lastFocusable = focusables[focusables.length - 1]!;
+    await user.keyboard('{Shift>}{Tab}{/Shift}');
+    expect(document.activeElement).toBe(lastFocusable);
+    await user.keyboard('{Tab}');
+    expect(document.activeElement).toBe(closeMenuBtn);
+
+    await user.click(closeMenuBtn);
     expect(sidebar.getAttribute('aria-hidden')).toBe('true');
     expect(sidebar.hasAttribute('inert')).toBe(true);
     expect(document.activeElement).toBe(openMenuBtn);
@@ -1113,5 +1129,248 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(
       ((within(rightPanel).getByLabelText('记忆面板切换企业')) as HTMLSelectElement).value,
     ).toBe('COMP-XINGLAN');
+  });
+
+  // ============================================================================
+  // PR #17 Round-3 Rectification Regression Tests (Blocker-01, Major-01..03)
+  // ============================================================================
+
+  it('invalidates in-flight latest-cutoff detail AND Agent requests when switching to historical as_of (Round-3 Blocker-01)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let resolveDelayedDetail: (() => void) | null = null;
+    let resolveDelayedAgent: (() => void) | null = null;
+    let agentAborted = false;
+
+    const servicesWithSlowLatest: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getMemoryRecord: async (companyId, memoryId, asOf, signal) => {
+          if (memoryId === 'MEM-008' && asOf === null) {
+            await new Promise<void>((resolve) => {
+              resolveDelayedDetail = resolve;
+            });
+          }
+          return base.query.getMemoryRecord(companyId, memoryId, asOf, signal);
+        },
+      },
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req, signal) => {
+          if (req.text.includes('延迟最新问询') && req.asOf === null) {
+            signal?.addEventListener('abort', () => {
+              agentAborted = true;
+            });
+            await new Promise<void>((resolve) => {
+              resolveDelayedAgent = resolve;
+            });
+          }
+          return base.agent.runAgentTurn(req, signal);
+        },
+      },
+    };
+
+    render(createElement(App, { services: servicesWithSlowLatest }));
+
+    // 1. Trigger a delayed latest-cutoff detail lookup via Live Trace chip, then switch as_of BEFORE it resolves
+    await sendChat(user, '对比旭阳新材的营收与客户集中度');
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    const liveCard = await within(rightPanel).findByLabelText('实时记忆动态');
+    await user.click(within(liveCard).getByRole('button', { name: /集中度与依赖/ }));
+    expect(resolveDelayedDetail).not.toBeNull();
+
+    await user.selectOptions(within(rightPanel).getByLabelText('全局历史时间点'), '2025-10-01T23:59:59.000Z');
+    expect(await within(rightPanel).findByText(/历史快照回放（截至 2025-10-01）/)).toBeTruthy();
+
+    // Release delayed latest-cutoff detail lookup -> MUST NOT open stale latest dialog in historical view!
+    resolveDelayedDetail!();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByRole('dialog')).toBeNull();
+
+    // 2. Switch back to latest, send a delayed latest-cutoff Agent turn, then switch to historical as_of mid-flight
+    await user.selectOptions(within(rightPanel).getByLabelText('全局历史时间点'), '');
+    await waitFor(() => expect(within(rightPanel).queryByText(/历史快照回放/)).toBeNull());
+
+    await sendChat(user, '延迟最新问询：旭阳新材问询函进展如何？');
+    await waitFor(() => expect(resolveDelayedAgent).not.toBeNull());
+
+    await user.selectOptions(within(rightPanel).getByLabelText('全局历史时间点'), '2025-10-01T23:59:59.000Z');
+    expect(await within(rightPanel).findByText(/历史快照回放（截至 2025-10-01）/)).toBeTruthy();
+    expect(agentAborted).toBe(true);
+
+    // Release the stale latest-cutoff Agent promise -> MUST NOT append latest inquiry into historical session!
+    resolveDelayedAgent!();
+    await new Promise((r) => setTimeout(r, 20));
+    const thread = screen.getByLabelText('对话消息记录');
+    expect(within(thread).queryByText(/延迟最新问询/)).toBeNull();
+    expect(within(thread).queryByText(/一年以上应收账款/)).toBeNull();
+  });
+
+  it('resets tracking_status when switching edit_intent away from status_change in MemoryDetailDrawer (Round-3 Major-01)', async () => {
+    const user = userEvent.setup();
+    render(createElement(App));
+    const rightPanel = await openRightPanel(user);
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+    await user.click(await within(rightPanel).findByRole('button', { name: /监管关注与问询.*应收账龄/ }));
+
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '修订 / 核验' }));
+
+    // Select status_change and change tracking_status from waiting -> completed
+    await user.selectOptions(within(dialog).getByLabelText('编辑修订类型'), 'status_change');
+    await user.selectOptions(within(dialog).getByLabelText('编辑跟踪状态'), 'completed');
+    // Switch edit_intent BACK to refine -> tracking_status MUST reset so audit subtype & status never diverge!
+    await user.selectOptions(within(dialog).getByLabelText('编辑修订类型'), 'refine');
+    await user.click(within(dialog).getByRole('button', { name: /保存为 v3/ }));
+
+    expect(await within(dialog).findByText('v3 · 当前最新')).toBeTruthy();
+    const updated = demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-010', null)!;
+    expect(updated.current.tracking_status).toBe('waiting');
+    const latestEvent = demoMemoryClient.listMemoryEvents('COMP-XUYANG', null)[0]!;
+    expect(latestEvent.subtype).toBe('refine');
+  });
+
+  it('drives production Agent stages solely via onStage without demo timer overwrite and tolerates partial stage payloads (Round-3 Major-02)', async () => {
+    const user = userEvent.setup();
+    // Explicitly enable non-zero Demo animation delays to prove Production mode ignores them!
+    TURN_ANIMATION_CONFIG.recallDelayMs = 480;
+    TURN_ANIMATION_CONFIG.updateDelayMs = 560;
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let emitUpdatingStage: (() => void) | null = null;
+    let finishTurn: (() => void) | null = null;
+
+    const prodServices: WorkbenchServices = {
+      ...base,
+      mode: 'production',
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req) => {
+          // Stage 1: Partial payload intentionally omitting detected_company_ids & user_message!
+          req.onStage?.('recalling', {
+            focus_company_id: 'COMP-XUYANG',
+            assistant_message: {
+              id: 'a-partial-1',
+              role: 'assistant',
+              timestamp: '10:00',
+              text: '',
+            },
+          });
+          await new Promise<void>((resolve) => {
+            emitUpdatingStage = resolve;
+          });
+          // Stage 2: Stage-only callback (partial === undefined)
+          req.onStage?.('updating');
+          await new Promise<void>((resolve) => {
+            finishTurn = resolve;
+          });
+          return base.agent.runAgentTurn(req);
+        },
+      },
+    };
+
+    render(createElement(App, { services: prodServices }));
+    await sendChat(user, '旭阳新材毛利率如何？');
+
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    const liveCard = await within(rightPanel).findByLabelText('实时记忆动态');
+    expect(within(liveCard).getByText('召回记忆中')).toBeTruthy();
+
+    // Advance to 'updating' via stage-only onStage callback
+    emitUpdatingStage!();
+    expect(await within(liveCard).findByText('评估更新中')).toBeTruthy();
+
+    // Resolve turn -> immediately finalizes to 'done' ('本轮无更新') without reverting back to '召回记忆中'
+    finishTurn!();
+    expect(await within(liveCard).findByText('本轮无更新')).toBeTruthy();
+    expect(within(liveCard).queryByText('召回记忆中')).toBeNull();
+    expect(within(liveCard).queryByText('评估更新中')).toBeNull();
+  });
+
+  it('preserves profile when synthesis rejects, shows warning in empty fallback, propagates PARTIAL in startChat & manual edit (Round-3 Major-03)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let failProfileToo = false;
+
+    const faultTolerantServices: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getCompanyProfile: async (companyId, asOf, signal) => {
+          if (failProfileToo && companyId === 'COMP-QINGHE') {
+            return {
+              status: 'ERROR',
+              error: { code: 'INTERNAL_ERROR', message: '清禾画像库临时不可用', retryable: true },
+            };
+          }
+          return base.query.getCompanyProfile(companyId, asOf, signal);
+        },
+        getCompanySynthesis: async (companyId, asOf, q, signal) => {
+          if (companyId === 'COMP-XUYANG') {
+            throw new Error('综合观察生成服务超时');
+          }
+          return base.query.getCompanySynthesis(companyId, asOf, q, signal);
+        },
+      },
+      mutation: {
+        ...base.mutation,
+        editMemoryVersion: async (input, signal) => {
+          const ok = await base.mutation.editMemoryVersion(input, signal);
+          if (ok.status === 'OK' && ok.data) {
+            return {
+              status: 'PARTIAL',
+              data: ok.data,
+              error: { code: 'MODEL_UNAVAILABLE', message: '写入已发布，向量索引待同步恢复', retryable: true },
+            };
+          }
+          return ok;
+        },
+      },
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (req, signal) => {
+          const ok = await base.agent.runAgentTurn(req, signal);
+          if (ok.status === 'OK' && ok.data && req.text.includes('星澜光电装备')) {
+            return {
+              status: 'PARTIAL',
+              data: ok.data,
+              error: { code: 'MODEL_UNAVAILABLE', message: '部分检索通道降级，结果可能不完整', retryable: true },
+            };
+          }
+          return ok;
+        },
+      },
+    };
+
+    render(createElement(App, { services: faultTolerantServices }));
+
+    // 1. Synthesis rejects via Promise.reject -> Right Panel STILL renders 旭阳新材 formal memories + warning!
+    const rightPanel = await openRightPanel(user);
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+    expect((await within(rightPanel).findAllByText(/主营改性复合新材与树脂基材/)).length).toBeGreaterThanOrEqual(1);
+    expect(within(rightPanel).getByText(/综合观察请求失败（综合观察生成服务超时）/)).toBeTruthy();
+
+    // 2. Manual edit returning PARTIAL with committed data MUST succeed (close editor + show v3 + partial notice)
+    await user.click(within(rightPanel).getByRole('button', { name: /主营业务.*改性复合新材与树脂基材/ }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '修订 / 核验' }));
+    await user.click(within(dialog).getByRole('button', { name: /保存为 v3/ }));
+    expect(await within(dialog).findByText('v3 · 当前最新')).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: /保存为 v4/ })).toBeNull();
+    expect(screen.getByText(/向量索引待同步恢复/)).toBeTruthy();
+    await user.click(within(dialog).getByRole('button', { name: '关闭记忆详情' }));
+
+    // 3. Profile fails -> Empty fallback branch MUST still display partialWarning (not silent empty state!)
+    failProfileToo = true;
+    await user.selectOptions(within(rightPanel).getByLabelText('记忆面板切换企业'), 'COMP-QINGHE');
+    expect(await within(rightPanel).findByText(/企业画像加载异常（清禾画像库临时不可用）/)).toBeTruthy();
+
+    // 4. handleStartChatForCompany receiving PARTIAL MUST preserve warning in chat & trace
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /星澜光电装备/ }));
+    await user.click(await within(library).findByRole('button', { name: '发起对话' }));
+    const thread = await screen.findByLabelText('对话消息记录');
+    expect(await within(thread).findByText(/部分检索通道降级，结果可能不完整/)).toBeTruthy();
   });
 });

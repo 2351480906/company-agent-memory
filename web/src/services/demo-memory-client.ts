@@ -51,6 +51,7 @@ import {
 import {
   escapeMarkdownInline,
   formatMarkdownBlockquote,
+  formatMarkdownMemoryBody,
   isTimestampAtOrBefore,
   isValidReportPeriod,
   validateMemoryEditContent,
@@ -464,7 +465,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         document_type: 'research_record',
         kind_label: '对话记录',
         title: '当前演示会话自动沉淀上下文',
-        published_at: '2026-04-15',
+        published_at: nowIso,
         available_at: nowIso,
         report_period: null,
         synthetic_note: '当前浏览器会话输入并自动沉淀的虚构演示记录（刷新页面后重置）。',
@@ -710,6 +711,11 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
           '「状态推进」仅适用于持续跟踪/风险事项且跟踪状态或风险状态实际发生变更的场景。',
         );
       }
+    } else if (trackingOrRiskChanged) {
+      throw new WorkbenchDomainError(
+        'VALIDATION_FAILED',
+        '跟踪状态或风险状态发生变更时，修订类型必须选择「跟踪或风险状态推进」。',
+      );
     }
     const subtype = intent;
 
@@ -1320,7 +1326,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
             snap.risk_status ? `风险:${RISK_LABELS[snap.risk_status]}` : null,
           ].filter(Boolean);
           const anchors = snap.source_refs.map((ref) => ref.anchor).join('、');
-          const safeBody = snap.body.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+          const safeBody = formatMarkdownMemoryBody(snap.body);
           lines.push(
             `### ${topic.label} · ${escapeMarkdownInline(snap.title)}\n${safeBody}\n\n${snap.memory_id} / v${snap.version} · ${statusParts.join(' · ')}\n来源锚点：${anchors}`,
           );

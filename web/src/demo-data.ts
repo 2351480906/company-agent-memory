@@ -5,6 +5,7 @@
 
 import { demoMemoryClient } from './services/demo-memory-client.js';
 import { V13_TOPICS, TOPIC_MAP, VERIFICATION_LABELS } from './services/taxonomy.js';
+import { formatUtcDateLabel } from './services/validation.js';
 
 const DEFAULT_COMPANY = 'COMP-XUYANG';
 
@@ -41,7 +42,7 @@ export const sources: Source[] = demoMemoryClient.listSources(DEFAULT_COMPANY, n
   id: doc.id,
   title: doc.title,
   kind: doc.kind_label,
-  date: doc.published_at,
+  date: formatUtcDateLabel(doc.published_at),
   sections: doc.segments.map((seg) => ({ anchor: seg.anchor, title: seg.title, text: seg.text })),
 }));
 
@@ -69,7 +70,7 @@ export function sourceFor(anchor: string) {
       id: resolved.source.id,
       title: resolved.source.title,
       kind: resolved.source.kind_label,
-      date: resolved.source.published_at,
+      date: formatUtcDateLabel(resolved.source.published_at),
       sections: resolved.source.segments.map((seg) => ({ anchor: seg.anchor, title: seg.title, text: seg.text })),
     },
     section: {

@@ -103,7 +103,8 @@ export interface SourceDocumentView {
   document_type: string;
   kind_label: string;
   title: string;
-  published_at: string;
+  /** UTC ISO (.000Z) or null, aligned with V1.3 src/domain/operations.ts utcSchema.nullable(). */
+  published_at: string | null;
   available_at: string; // UTC ISO (.000Z)
   report_period: ReportPeriod | null;
   synthetic_note: string;

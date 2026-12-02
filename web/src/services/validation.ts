@@ -17,6 +17,14 @@ export function isValidUtcMillis(value: string): boolean {
 }
 
 /**
+ * Formats a V1.3 UTC millisecond timestamp (or null) into a concise YYYY-MM-DD display label.
+ */
+export function formatUtcDateLabel(utcIso: string | null | undefined, fallback = '发布时间未注明'): string {
+  if (!utcIso || !isValidUtcMillis(utcIso)) return fallback;
+  return utcIso.slice(0, 10);
+}
+
+/**
  * Compares two ISO timestamps by parsed epoch milliseconds (never raw string lexicographical order).
  * Returns false if either timestamp cannot be parsed.
  */
@@ -35,6 +43,31 @@ export function escapeMarkdownInline(text: string): string {
   return text
     .replace(/[\r\n]+/g, ' ')
     .replace(/([\\`*_{}[\]()#+\-!|<>])/g, '\\$1');
+}
+
+/**
+ * Sanitizes plain-text memory bodies for safe Markdown profile export:
+ * escapes HTML angle brackets and neutralizes line-leading Markdown block structures
+ * (ATX headings, thematic breaks / Setext underlines, fenced code blocks) while keeping
+ * normal prose and [Sn] source citations readable.
+ */
+export function formatMarkdownMemoryBody(body: string): string {
+  const htmlSafe = body.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return htmlSafe
+    .split(/\r?\n/)
+    .map((line) => {
+      if (/^\s{0,3}#{1,6}(?:\s|$)/.test(line)) {
+        return line.replace(/^(\s{0,3})(#+)/, '$1\\$2');
+      }
+      if (/^\s{0,3}(?:([-*_])(?:\s*\1){2,}|={2,})\s*$/.test(line)) {
+        return line.replace(/^(\s{0,3})([-*_=])/, '$1\\$2');
+      }
+      if (/^\s{0,3}(?:`{3,}|~{3,})/.test(line)) {
+        return line.replace(/^(\s{0,3})([`~])/, '$1\\$2');
+      }
+      return line;
+    })
+    .join('\n');
 }
 
 /**

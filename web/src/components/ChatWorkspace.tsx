@@ -314,6 +314,14 @@ export function ChatWorkspace({
                         {msg.role === 'assistant' ? renderFormattedAssistantText(msg.text) : msg.text}
                       </div>
 
+                      {msg.role === 'assistant' &&
+                        msg.partial_warnings &&
+                        msg.partial_warnings.length > 0 && (
+                          <div className="edit-warning" role="status">
+                            {msg.partial_warnings.join('；')}
+                          </div>
+                        )}
+
                       {msg.auto_captures && msg.auto_captures.length > 0 && (
                         <div className="capture-stack">
                           {msg.auto_captures.map((cap) => (

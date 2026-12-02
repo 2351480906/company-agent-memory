@@ -58,7 +58,7 @@ export function InlineSynthesisBlock({
       {expanded && (
         <div className="inline-synth-drawer">
           <div className="inline-synth-note">
-            基于以下引用记忆按需生成，不直接写入正式记忆库。
+            基于以下引用记忆实时汇总生成：
           </div>
 
           {uniqueCautions.length > 0 && (

@@ -11,6 +11,7 @@ import type {
   SourceDocumentView,
 } from '../services/memory-client.js';
 import { resolveAnchorFromSources } from '../services/workbench-services.js';
+import { formatUtcDateLabel } from '../services/validation.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,
@@ -242,7 +243,7 @@ export function MemoryLibraryWorkspace({
   // ============================================================================
   // LEVEL 1: Multi-Company Card Wall (Swiss-minimalist directory)
   // ============================================================================
-  if (!selectedCompanyId || !profile || !synthesis) {
+  if (!selectedCompanyId || !profile) {
     const decoratedCards = companyCards.map(({ company: comp, profile: p, synthesis: s }) => {
       const pendingCount = p.memories.filter(
         (m) => m.current.verification_status === 'pending' || m.current.verification_status === 'unverified',
@@ -287,6 +288,12 @@ export function MemoryLibraryWorkspace({
             <button type="button" className="icon-dismiss-btn" aria-label="关闭提示" onClick={onClearNotice}>
               <CloseIcon size={14} />
             </button>
+          </div>
+        )}
+
+        {partialWarning && (
+          <div className="action-notice" role="alert">
+            <span>{partialWarning}</span>
           </div>
         )}
 
@@ -510,10 +517,16 @@ export function MemoryLibraryWorkspace({
               </div>
             </div>
 
-            <InlineSynthesisBlock
-              synthesis={synthesis}
-              onOpenMemoryVersion={onOpenMemoryVersion}
-            />
+            {synthesis ? (
+              <InlineSynthesisBlock
+                synthesis={synthesis}
+                onOpenMemoryVersion={onOpenMemoryVersion}
+              />
+            ) : (
+              <div className="edit-warning" role="status">
+                综合观察暂未加载完成，以下展示已成功返回的企业正式记忆。
+              </div>
+            )}
           </section>
 
           {asOf && (
@@ -894,8 +907,8 @@ export function MemoryLibraryWorkspace({
                         </b>
                         <small>{doc.kind_label}</small>
                       </div>
-                      <small className="muted-copy">
-                        {doc.published_at} · {doc.segments.length} 段
+                      <small className="muted-copy" title={doc.published_at ?? undefined}>
+                        {formatUtcDateLabel(doc.published_at)} · {doc.segments.length} 段
                       </small>
                     </button>
                   ))}

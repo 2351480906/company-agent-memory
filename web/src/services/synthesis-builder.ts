@@ -220,10 +220,10 @@ export function buildCompanySynthesisFromProfile(params: {
 
   const alertClauses: string[] = [];
   for (const s of disputedSnaps.slice(0, 2)) {
-    alertClauses.push(`${TOPIC_MAP[s.topic_key]?.label ?? s.topic_key}存在争议（${snapSummary(s)}）`);
+    alertClauses.push(`${TOPIC_MAP[s.topic_key]?.label ?? s.topic_key}存在争议：${snapSummary(s)}`);
   }
   for (const s of nonRiskTrackSnaps.slice(0, 1)) {
-    alertClauses.push(`${snapSummary(s)}（${TRACKING_LABELS[s.tracking_status ?? 'unknown']}）`);
+    alertClauses.push(snapSummary(s));
   }
   for (const s of activeRiskSnaps.slice(0, 2)) {
     alertClauses.push(`风险跟踪：${snapSummary(s)}`);
@@ -234,9 +234,7 @@ export function buildCompanySynthesisFromProfile(params: {
   for (const s of unverifiedOrPendingSnaps
     .filter((item) => item.memory_type !== 'risk')
     .slice(0, 2)) {
-    const summaryText = snapSummary(s);
-    const verLabel = VERIFICATION_LABELS[s.verification_status];
-    alertClauses.push(summaryText.includes(verLabel) ? summaryText : `${summaryText}（${verLabel}）`);
+    alertClauses.push(snapSummary(s));
   }
 
   if (alertClauses.length > 0) {
@@ -271,7 +269,7 @@ export function buildCompanySynthesisFromProfile(params: {
   } else if (unclassifiedRiskSnaps[0]) {
     cardParts.push(`${snapSummary(unclassifiedRiskSnaps[0])}（风险状态待补充）`);
   } else if (unverifiedOrPendingSnaps[0]) {
-    cardParts.push(`${snapSummary(unverifiedOrPendingSnaps[0])}（待核实）`);
+    cardParts.push(snapSummary(unverifiedOrPendingSnaps[0]));
   } else if (closedRiskSnaps[0]) {
     cardParts.push('历史合规线索复测闭环');
   } else if (profileSnaps[1]) {

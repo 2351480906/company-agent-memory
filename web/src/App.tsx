@@ -16,6 +16,7 @@ import type {
   CompanySynthesisView,
   MemoryEventView,
   MemoryRecordView,
+  ServiceResult,
   SourceDocumentView,
   WorkbenchServices,
 } from './services/memory-client.js';
@@ -50,17 +51,24 @@ function buildLiveMemoryTrace(
   turnNumber: number,
   userQuery: string,
   stage: TurnPipelineStage,
-  turn: TurnExecutionResult,
+  turn: Partial<TurnExecutionResult> | undefined,
   companies: CompanyOverview[],
   errorMessage?: string,
+  previousTrace?: LiveMemoryTraceView,
 ): LiveMemoryTraceView {
   const companyNameOf = (cid: string) => companies.find((c) => c.company_id === cid)?.name ?? cid;
-  const companyNames = turn.detected_company_ids.map(companyNameOf);
-  const captures = turn.assistant_message.auto_captures ?? [];
+  const companyNames = Array.isArray(turn?.detected_company_ids)
+    ? turn.detected_company_ids.map(companyNameOf)
+    : (previousTrace?.company_names ?? []);
+  const captures =
+    turn?.assistant_message?.auto_captures !== undefined
+      ? turn.assistant_message.auto_captures
+      : (previousTrace?.captures ?? []);
   const capture = captures[0];
 
-  const recalledItems: LiveRecalledItemView[] = [];
-  if (turn.assistant_message.recalled_memories?.length) {
+  let recalledItems: LiveRecalledItemView[];
+  if (turn?.assistant_message?.recalled_memories?.length) {
+    recalledItems = [];
     for (const rec of turn.assistant_message.recalled_memories) {
       // During a capture UPDATE turn, show the recalled pre-update version (v(N-1)) in the recall list
       const isCapturedTarget = capture && capture.memory_id === rec.memory_id && capture.from_version;
@@ -77,7 +85,8 @@ function buildLiveMemoryTrace(
         is_active_risk: isActiveRisk(snap.memory_type, snap.risk_status),
       });
     }
-  } else if (turn.assistant_message.synthesis_refs?.length) {
+  } else if (turn?.assistant_message?.synthesis_refs?.length) {
+    recalledItems = [];
     for (const ref of turn.assistant_message.synthesis_refs) {
       recalledItems.push({
         company_id: ref.company_id,
@@ -91,6 +100,8 @@ function buildLiveMemoryTrace(
         is_active_risk: ref.risk_status === 'identified' || ref.risk_status === 'under_review',
       });
     }
+  } else {
+    recalledItems = previousTrace?.recalled_items ?? [];
   }
 
   // Preserve ALL 5 V1.3 update actions without coercing FLAG_DISPUTE / INVALIDATE into UPDATE
@@ -107,14 +118,40 @@ function buildLiveMemoryTrace(
     user_query: userQuery.length > 28 ? `${userQuery.slice(0, 28)}…` : userQuery,
     stage,
     decision,
-    answer_kind: turn.assistant_message.answer_kind,
+    answer_kind: turn?.assistant_message?.answer_kind ?? previousTrace?.answer_kind,
     company_names: companyNames,
     recalled_items: recalledItems,
     captures,
-    event_id: turn.latest_event_id,
-    partial_warnings: turn.assistant_message.partial_warnings,
-    error_message: errorMessage ?? turn.assistant_message.error?.message,
+    event_id: turn?.latest_event_id ?? previousTrace?.event_id,
+    partial_warnings: turn?.assistant_message?.partial_warnings ?? previousTrace?.partial_warnings,
+    error_message: errorMessage ?? turn?.assistant_message?.error?.message ?? previousTrace?.error_message,
   };
+}
+
+function mergeTurnEnvelopeWarning(res: ServiceResult<TurnExecutionResult>): {
+  turn: TurnExecutionResult;
+  envelopeWarning: string | null;
+} {
+  const rawTurn = res.data!;
+  const envelopeWarning =
+    res.status === 'PARTIAL'
+      ? res.error?.message ?? '部分检索通道或服务降级，当前结果可能不完整。'
+      : null;
+  const mergedPartialWarnings = [
+    ...(rawTurn.assistant_message.partial_warnings ?? []),
+    ...(envelopeWarning ? [envelopeWarning] : []),
+  ];
+  const turn: TurnExecutionResult =
+    mergedPartialWarnings.length > 0
+      ? {
+          ...rawTurn,
+          assistant_message: {
+            ...rawTurn.assistant_message,
+            partial_warnings: mergedPartialWarnings,
+          },
+        }
+      : rawTurn;
+  return { turn, envelopeWarning };
 }
 
 function createEmptySession(seq: number): ChatSessionView {
@@ -197,6 +234,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const [panelTab, setPanelTab] = useState<PanelTab>('activity');
   const [panelCompanyId, setPanelCompanyId] = useState<string | null>(null);
   const [asOf, setAsOf] = useState<string | null>(null);
+  const asOfRef = useRef<string | null>(null);
+  asOfRef.current = asOf;
+  // Monotonic epoch incremented on any as_of / company context switch to invalidate in-flight Agent & drawer queries (Blocker-01)
+  const queryContextEpochRef = useRef(0);
 
   const [highlightedMemoryIds, setHighlightedMemoryIds] = useState<string[]>([]);
   const [latestCaptures, setLatestCaptures] = useState<AutoMemoryCaptureView[]>([]);
@@ -226,8 +267,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const pollRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const requestIdRef = useRef(0);
-  // Independent sequence guard for async drawer memory lookups (Major-04)
+  // Independent sequence guard & abort controller for async drawer memory lookups (Blocker-01, Major-04)
   const drawerRequestIdRef = useRef(0);
+  const drawerAbortRef = useRef<AbortController | null>(null);
 
   // Per-turn independent timers & AbortControllers so sending Turn 2 never freezes Turn 1
   const turnTimersMapRef = useRef<Map<number, number[]>>(new Map());
@@ -328,38 +370,59 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       cutoff: string | null,
       signal: AbortSignal,
     ): Promise<CompanyBundle> => {
-      const [profileRes, synthesisRes, eventsRes, sourcesRes] = await Promise.all([
-        services.query.getCompanyProfile(companyId, cutoff, signal),
-        services.query.getCompanySynthesis(companyId, cutoff, undefined, signal),
-        services.query.listMemoryEvents(companyId, cutoff, signal),
-        services.query.listSources(companyId, cutoff, signal),
-      ]);
+      // Major-03: Use Promise.allSettled so one rejected query never drops the other 3 fulfilled queries
+      const [profileSettled, synthesisSettled, eventsSettled, sourcesSettled] =
+        await Promise.allSettled([
+          services.query.getCompanyProfile(companyId, cutoff, signal),
+          services.query.getCompanySynthesis(companyId, cutoff, undefined, signal),
+          services.query.listMemoryEvents(companyId, cutoff, signal),
+          services.query.listSources(companyId, cutoff, signal),
+        ]);
 
-      // Major-03: Preserve valid data on BOTH OK and PARTIAL, and collect explicit warnings
-      const warnings: string[] = [];
-      for (const [label, res] of [
-        ['企业画像', profileRes],
-        ['综合观察', synthesisRes],
-        ['版本演进', eventsRes],
-        ['原始出处', sourcesRes],
-      ] as const) {
-        if (res.status === 'PARTIAL') {
-          warnings.push(`${label}仅部分返回（${res.error?.message ?? '部分通道降级'}）`);
-        } else if (res.status !== 'OK' && res.status !== 'NO_MATCH') {
-          warnings.push(`${label}加载异常（${res.error?.message ?? res.status}）`);
-        }
+      if (signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
       }
 
-      const usable = (status: string) => status === 'OK' || status === 'PARTIAL';
+      const warnings: string[] = [];
+      const extractResult = <T,>(
+        label: string,
+        settled: PromiseSettledResult<ServiceResult<T>>,
+      ): T | null => {
+        if (settled.status === 'rejected') {
+          if (!isAbortError(settled.reason)) {
+            const msg = settled.reason instanceof Error ? settled.reason.message : '网络或服务请求异常';
+            warnings.push(`${label}请求失败（${msg}）`);
+          }
+          return null;
+        }
+        const res = settled.value;
+        if (res.status === 'PARTIAL') {
+          warnings.push(`${label}仅部分返回（${res.error?.message ?? '部分通道降级'}）`);
+          return res.data ?? null;
+        }
+        if (res.status === 'OK') {
+          return res.data ?? null;
+        }
+        if (res.status !== 'NO_MATCH') {
+          warnings.push(`${label}加载异常（${res.error?.message ?? res.status}）`);
+        }
+        return null;
+      };
+
+      const profile = extractResult('企业画像', profileSettled);
+      const synthesis = extractResult('综合观察', synthesisSettled);
+      const events = extractResult('版本演进', eventsSettled) ?? [];
+      const sources = extractResult('原始出处', sourcesSettled) ?? [];
+
       return {
         companyId,
         asOf: cutoff,
         loading: false,
         partialWarning: warnings.length > 0 ? warnings.join('；') : null,
-        profile: usable(profileRes.status) ? (profileRes.data ?? null) : null,
-        synthesis: usable(synthesisRes.status) ? (synthesisRes.data ?? null) : null,
-        events: usable(eventsRes.status) ? (eventsRes.data ?? []) : [],
-        sources: usable(sourcesRes.status) ? (sourcesRes.data ?? []) : [],
+        profile,
+        synthesis,
+        events,
+        sources,
       };
     },
     [services],
@@ -428,7 +491,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     };
   }, [workspaceMode, libraryCompanyId, asOf, dataRevision, loadCompanyBundle]);
 
-  // Load MemoryDetailDrawer record + as_of-filtered sources asynchronously with sequence guard (Major-04)
+  // Load MemoryDetailDrawer record + as_of-filtered sources asynchronously with context & sequence guard (Blocker-01, Major-04)
   useEffect(() => {
     if (!drawerCompanyId || !selectedMemoryId) {
       setSelectedRecord(null);
@@ -437,25 +500,42 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     }
     const controller = new AbortController();
     const reqId = drawerRequestIdRef.current;
+    const effectAsOf = asOf;
+    const effectEpoch = queryContextEpochRef.current;
     let cancelled = false;
-    void Promise.all([
-      services.query.getMemoryRecord(drawerCompanyId, selectedMemoryId, asOf, controller.signal),
-      services.query.listSources(drawerCompanyId, asOf, controller.signal),
-    ])
-      .then(([recRes, srcRes]) => {
-        if (cancelled || reqId !== drawerRequestIdRef.current) return;
+    void Promise.allSettled([
+      services.query.getMemoryRecord(drawerCompanyId, selectedMemoryId, effectAsOf, controller.signal),
+      services.query.listSources(drawerCompanyId, effectAsOf, controller.signal),
+    ]).then(([recSettled, srcSettled]) => {
+      if (
+        cancelled ||
+        reqId !== drawerRequestIdRef.current ||
+        queryContextEpochRef.current !== effectEpoch ||
+        asOfRef.current !== effectAsOf
+      ) {
+        return;
+      }
+      if (recSettled.status === 'fulfilled') {
+        const recRes = recSettled.value;
         setSelectedRecord(
           recRes.status === 'OK' || recRes.status === 'PARTIAL' ? (recRes.data ?? null) : null,
         );
+      } else if (!isAbortError(recSettled.reason)) {
+        setNotice(
+          recSettled.reason instanceof Error
+            ? `记忆详情加载失败：${recSettled.reason.message}`
+            : '记忆详情加载失败。',
+        );
+      }
+      if (srcSettled.status === 'fulfilled') {
+        const srcRes = srcSettled.value;
         setDrawerSources(
           srcRes.status === 'OK' || srcRes.status === 'PARTIAL' ? (srcRes.data ?? []) : [],
         );
-      })
-      .catch((err) => {
-        if (!cancelled && !isAbortError(err) && reqId === drawerRequestIdRef.current) {
-          setNotice(err instanceof Error ? `记忆详情加载失败：${err.message}` : '记忆详情加载失败。');
-        }
-      });
+      } else if (!isAbortError(srcSettled.reason)) {
+        setDrawerSources([]);
+      }
+    });
     return () => {
       cancelled = true;
       controller.abort();
@@ -486,15 +566,73 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const safeLibrarySources = libraryMatches && !libraryBundle.loading ? libraryBundle.sources : [];
   const safeLibraryWarning = libraryMatches ? libraryBundle.partialWarning : null;
 
-  const upsertSessionTrace = (sessionId: string, nextTrace: LiveMemoryTraceView) => {
+  const upsertSessionTrace = (
+    sessionId: string,
+    turnId: number,
+    nextOrUpdater: LiveMemoryTraceView | ((prev: LiveMemoryTraceView | undefined) => LiveMemoryTraceView),
+  ) => {
     setTurnTracesBySession((prev) => {
       const list = prev[sessionId] ?? [];
-      const exists = list.some((t) => t.turn_id === nextTrace.turn_id);
-      const updated = exists
-        ? list.map((t) => (t.turn_id === nextTrace.turn_id ? nextTrace : t))
+      const existing = list.find((t) => t.turn_id === turnId);
+      const nextTrace =
+        typeof nextOrUpdater === 'function' ? nextOrUpdater(existing) : nextOrUpdater;
+      const updated = existing
+        ? list.map((t) => (t.turn_id === turnId ? nextTrace : t))
         : [nextTrace, ...list];
       return { ...prev, [sessionId]: updated };
     });
+  };
+
+  // Blocker-01: Unified context invalidation on as_of or company switch
+  const invalidateDrawerRequests = () => {
+    drawerRequestIdRef.current += 1;
+    drawerAbortRef.current?.abort();
+    drawerAbortRef.current = null;
+  };
+
+  const cancelInFlightTurnsForContextSwitch = () => {
+    clearAllTurnWork();
+    setGeneratingSessions({});
+    setTurnTracesBySession((prev) => {
+      let changed = false;
+      const next: Record<string, LiveMemoryTraceView[]> = {};
+      for (const [sid, list] of Object.entries(prev)) {
+        next[sid] = list.map((trace) => {
+          if (trace.stage === 'recalling' || trace.stage === 'updating') {
+            changed = true;
+            return {
+              ...trace,
+              stage: 'cancelled' as const,
+              decision: 'PENDING' as const,
+              error_message: '历史时点已切换，原查询已取消。',
+            };
+          }
+          return trace;
+        });
+      }
+      return changed ? next : prev;
+    });
+  };
+
+  const applyAsOfChange = (
+    nextAsOf: string | null,
+    opts?: { forceBumpEpoch?: boolean; keepDrawer?: boolean },
+  ) => {
+    const asOfChanged = nextAsOf !== asOfRef.current;
+    if (!opts?.keepDrawer) {
+      invalidateDrawerRequests();
+      setSelectedMemoryId(null);
+      setSelectedRecord(null);
+      setActiveEventId(null);
+    }
+    if (asOfChanged || opts?.forceBumpEpoch) {
+      queryContextEpochRef.current += 1;
+    }
+    if (asOfChanged) {
+      asOfRef.current = nextAsOf;
+      setAsOf(nextAsOf);
+      cancelInFlightTurnsForContextSwitch();
+    }
   };
 
   useEffect(() => {
@@ -502,7 +640,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     return () => {
       mountedRef.current = false;
       requestIdRef.current += 1;
-      drawerRequestIdRef.current += 1;
+      queryContextEpochRef.current += 1;
+      invalidateDrawerRequests();
       clearAllTurnWork();
       if (pollRef.current !== null) {
         window.clearTimeout(pollRef.current);
@@ -540,7 +679,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const handleOpenLibrary = (targetCompanyId: string | null = null, nextTab?: LibraryTab) => {
     setLibraryCompanyId(targetCompanyId);
     if (nextTab) setLibraryTab(nextTab);
-    setAsOf(null);
+    applyAsOfChange(null, { forceBumpEpoch: true });
     setWorkspaceMode('library');
     setNotice('');
     setMobileNavOpen(false);
@@ -568,6 +707,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const handleSendMessage = async (text: string) => {
     const targetSessionId = activeSession.id;
     const myTurnId = ++turnSeqRef.current;
+    const requestAsOf = asOfRef.current;
+    const requestEpoch = queryContextEpochRef.current;
 
     // Monotonic per-session turn number (immune to overlapping in-flight turns)
     const priorTurnCount =
@@ -582,20 +723,41 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     const controller = new AbortController();
     turnAbortMapRef.current.set(myTurnId, controller);
 
+    const isStaleContext = () =>
+      !mountedRef.current ||
+      controller.signal.aborted ||
+      queryContextEpochRef.current !== requestEpoch ||
+      asOfRef.current !== requestAsOf;
+
     const { recallDelayMs, updateDelayMs } = TURN_ANIMATION_CONFIG;
-    const isSyncMode = recallDelayMs <= 0 && updateDelayMs <= 0;
+    const isProductionMode = services.mode === 'production';
+    const useDemoAnimation = !isProductionMode && (recallDelayMs > 0 || updateDelayMs > 0);
     const shouldAutoOpenDesktop = typeof window === 'undefined' || window.innerWidth > 860;
 
     // Guarantee generating counter decrements at most once regardless of throw/abort/success (Major-05)
-    let generatingReleased = isSyncMode;
+    const shouldTrackGenerating = isProductionMode || useDemoAnimation;
+    let generatingReleased = !shouldTrackGenerating;
     const releaseGeneratingOnce = () => {
       if (generatingReleased) return;
       generatingReleased = true;
       if (mountedRef.current) bumpSessionGenerating(targetSessionId, -1);
     };
 
-    if (!isSyncMode) {
+    if (shouldTrackGenerating) {
       bumpSessionGenerating(targetSessionId, 1);
+    }
+
+    // Major-02: In production mode, onStage is the sole stage driver (never overwritten by demo timers)
+    if (isProductionMode) {
+      if (activeSessionIdRef.current === targetSessionId) {
+        setPanelTab('activity');
+        if (shouldAutoOpenDesktop && panelMode === 'collapsed') {
+          setPanelMode('regular');
+        }
+      }
+      upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
+        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'recalling', undefined, companies, undefined, prev),
+      );
     }
 
     let handedOffToTimer = false;
@@ -604,32 +766,39 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         {
           text,
           sessionCompanyIds: activeSession.mentioned_company_ids,
-          asOf,
-          // N-07: Wire stage callback so real streaming/multi-step Agent adapters drive UI stages directly
-          onStage:
-            services.mode === 'production'
-              ? (stage, partial) => {
-                  if (!mountedRef.current || controller.signal.aborted) return;
-                  if (partial?.user_message && partial?.assistant_message) {
-                    upsertSessionTrace(
-                      targetSessionId,
-                      buildLiveMemoryTrace(
-                        myTurnId,
-                        turnNumber,
-                        text,
-                        stage,
-                        partial as TurnExecutionResult,
-                        companies,
-                      ),
-                    );
+          asOf: requestAsOf,
+          // Major-02: Wire stage callback so real streaming/multi-step Agent adapters drive UI stages directly
+          onStage: isProductionMode
+            ? (stage, partial) => {
+                if (isStaleContext()) return;
+                if (activeSessionIdRef.current === targetSessionId) {
+                  if (partial?.focus_company_id) {
+                    setPanelCompanyId(partial.focus_company_id);
+                    setLibraryCompanyId(partial.focus_company_id);
+                  }
+                  if (Array.isArray(partial?.highlighted_memory_ids)) {
+                    setHighlightedMemoryIds(partial.highlighted_memory_ids);
                   }
                 }
-              : undefined,
+                upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
+                  buildLiveMemoryTrace(
+                    myTurnId,
+                    turnNumber,
+                    text,
+                    stage,
+                    partial,
+                    companies,
+                    undefined,
+                    prev,
+                  ),
+                );
+              }
+            : undefined,
         },
         controller.signal,
       );
 
-      if (!mountedRef.current || controller.signal.aborted) {
+      if (isStaleContext()) {
         return;
       }
 
@@ -653,9 +822,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           suggested_panel_tab: 'activity',
           highlighted_memory_ids: [],
         };
-        upsertSessionTrace(
-          targetSessionId,
-          buildLiveMemoryTrace(myTurnId, turnNumber, text, 'error', fallbackTurn, companies, errMsg),
+        upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
+          buildLiveMemoryTrace(myTurnId, turnNumber, text, 'error', fallbackTurn, companies, errMsg, prev),
         );
         setSessions((prev) =>
           prev.map((sess) =>
@@ -672,26 +840,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         return;
       }
 
-      const rawTurn = res.data;
-      const envelopeWarning =
-        res.status === 'PARTIAL'
-          ? res.error?.message ?? '部分检索通道或服务降级，当前结果可能不完整。'
-          : null;
-      const mergedPartialWarnings = [
-        ...(rawTurn.assistant_message.partial_warnings ?? []),
-        ...(envelopeWarning ? [envelopeWarning] : []),
-      ];
-      const turn: TurnExecutionResult =
-        mergedPartialWarnings.length > 0
-          ? {
-              ...rawTurn,
-              assistant_message: {
-                ...rawTurn.assistant_message,
-                partial_warnings: mergedPartialWarnings,
-              },
-            }
-          : rawTurn;
-
+      const { turn, envelopeWarning } = mergeTurnEnvelopeWarning(res);
       if (envelopeWarning) {
         setNotice(`部分结果提示：${envelopeWarning}`);
       }
@@ -711,8 +860,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         }
       }
 
-      // Fast path (used in automated unit tests when animation delays are 0)
-      if (isSyncMode) {
+      // Direct finalize path: ALWAYS used in production mode (no demo timer overwrite!) and in zero-delay demo tests
+      if (isProductionMode || !useDemoAnimation) {
         if (activeSessionIdRef.current === targetSessionId) {
           setPanelTab(
             turn.assistant_message.answer_kind === 'company_synthesis' ? 'profile' : 'activity',
@@ -723,9 +872,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             setActiveEventId(turn.latest_event_id);
           }
         }
-        upsertSessionTrace(
-          targetSessionId,
-          buildLiveMemoryTrace(myTurnId, turnNumber, text, terminalStage, turn, companies),
+        upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
+          buildLiveMemoryTrace(myTurnId, turnNumber, text, terminalStage, turn, companies, undefined, prev),
         );
         setSessions((prev) =>
           prev.map((sess) => {
@@ -751,14 +899,13 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         return;
       }
 
-      // Per-turn independent two-phase pipeline (sending Turn 2 while Turn 1 is updating NEVER cancels Turn 1!)
+      // Demo-only two-phase timer animation (sending Turn 2 while Turn 1 is updating NEVER cancels Turn 1!)
       if (activeSessionIdRef.current === targetSessionId) {
         setPanelTab('activity');
         setHighlightedMemoryIds(turn.highlighted_memory_ids);
       }
-      upsertSessionTrace(
-        targetSessionId,
-        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'recalling', turn, companies),
+      upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
+        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'recalling', turn, companies, undefined, prev),
       );
 
       setSessions((prev) =>
@@ -788,10 +935,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       scheduleTurnTimer(
         myTurnId,
         () => {
-          if (!mountedRef.current) return;
+          if (isStaleContext()) {
+            releaseGeneratingOnce();
+            return;
+          }
           releaseGeneratingOnce();
-          upsertSessionTrace(
-            targetSessionId,
+          upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
             buildLiveMemoryTrace(
               myTurnId,
               turnNumber,
@@ -799,6 +948,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
               isErrorTurn ? 'error' : 'updating',
               turn,
               companies,
+              undefined,
+              prev,
             ),
           );
           setSessions((prev) =>
@@ -815,7 +966,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           scheduleTurnTimer(
             myTurnId,
             () => {
-              if (!mountedRef.current) return;
+              if (isStaleContext()) return;
               if (activeSessionIdRef.current === targetSessionId) {
                 setLatestCaptures(nextCaptures);
                 if (turn.latest_event_id) {
@@ -825,9 +976,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
                   setPanelTab('profile');
                 }
               }
-              upsertSessionTrace(
-                targetSessionId,
-                buildLiveMemoryTrace(myTurnId, turnNumber, text, 'done', turn, companies),
+              upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
+                buildLiveMemoryTrace(myTurnId, turnNumber, text, 'done', turn, companies, undefined, prev),
               );
             },
             updateDelayMs,
@@ -837,20 +987,25 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       );
     } catch (err) {
       if (!mountedRef.current) return;
-      if (isAbortError(err)) {
-        const nowTime = new Date().toTimeString().slice(0, 5);
-        const cancelledTurn: TurnExecutionResult = {
-          user_message: { id: `msg-u-cancel-${myTurnId}`, role: 'user', timestamp: nowTime, text },
-          assistant_message: { id: `msg-a-cancel-${myTurnId}`, role: 'assistant', timestamp: nowTime, text: '本次对话请求已取消。' },
-          detected_company_ids: [],
-          focus_company_id: null,
-          suggested_panel_tab: 'activity',
-          highlighted_memory_ids: [],
-        };
-        upsertSessionTrace(
-          targetSessionId,
-          buildLiveMemoryTrace(myTurnId, turnNumber, text, 'cancelled', cancelledTurn, companies),
-        );
+      if (
+        isAbortError(err) ||
+        queryContextEpochRef.current !== requestEpoch ||
+        asOfRef.current !== requestAsOf
+      ) {
+        if (isProductionMode) {
+          upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
+            buildLiveMemoryTrace(
+              myTurnId,
+              turnNumber,
+              text,
+              'cancelled',
+              undefined,
+              companies,
+              '历史时点已切换或请求已取消。',
+              prev,
+            ),
+          );
+        }
         return;
       }
       const errMsg = err instanceof Error ? err.message : '网络或服务连接异常，请稍后重试。';
@@ -870,9 +1025,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         suggested_panel_tab: 'activity',
         highlighted_memory_ids: [],
       };
-      upsertSessionTrace(
-        targetSessionId,
-        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'error', errorTurn, companies, errMsg),
+      upsertSessionTrace(targetSessionId, myTurnId, (prev) =>
+        buildLiveMemoryTrace(myTurnId, turnNumber, text, 'error', errorTurn, companies, errMsg, prev),
       );
       setSessions((prev) =>
         prev.map((sess) =>
@@ -908,7 +1062,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         reviewer_label: '研审员（右侧动态卡复核确认）',
       });
       if (!mountedRef.current) return null;
-      if (res.status !== 'OK' || !res.data) {
+      // Major-03: In V1.3, commit returning PARTIAL with valid data means the write succeeded (e.g. indexes_pending)
+      if ((res.status !== 'OK' && res.status !== 'PARTIAL') || !res.data) {
         const msg = res.error?.message ?? '人工核实提交失败，请检查版本或核验依据。';
         setNotice(msg);
         return msg;
@@ -938,8 +1093,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         return next;
       });
       const subtypeLabel = EVENT_SUBTYPE_LABELS[verified.event.subtype];
+      const partialSuffix =
+        res.status === 'PARTIAL'
+          ? ` 提示：${res.error?.message ?? '部分索引待同步恢复。'}`
+          : '';
       setNotice(
-        `已依据人工核验记录确认核实 ${capture.memory_id}，生成不可变版本 v${verified.record.current.version}（${subtypeLabel}）。`,
+        `已依据人工核验记录确认核实 ${capture.memory_id}，生成不可变版本 v${verified.record.current.version}（${subtypeLabel}）。${partialSuffix}`,
       );
       return null;
     } catch (err) {
@@ -951,24 +1110,52 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
 
   const handleStartChatForCompany = async (companyName: string) => {
     const next = createEmptySession(sessionSeqRef.current++);
+    const myTurnId = ++turnSeqRef.current;
+    const requestAsOf = asOfRef.current;
+    const requestEpoch = queryContextEpochRef.current;
+    const controller = new AbortController();
+    turnAbortMapRef.current.set(myTurnId, controller);
+
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
     activeSessionIdRef.current = next.id;
     setWorkspaceMode('chat');
     const prompt = `请梳理「${companyName}」当前核心长期记忆与需要重点关注的风险或争议。`;
     try {
-      const res = await services.agent.runAgentTurn({
-        text: prompt,
-        sessionCompanyIds: [],
-        asOf,
-      });
-      if (!mountedRef.current || (res.status !== 'OK' && res.status !== 'PARTIAL') || !res.data) {
-        if (mountedRef.current && res.error?.message) setNotice(res.error.message);
+      const res = await services.agent.runAgentTurn(
+        {
+          text: prompt,
+          sessionCompanyIds: [],
+          asOf: requestAsOf,
+        },
+        controller.signal,
+      );
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        queryContextEpochRef.current !== requestEpoch ||
+        asOfRef.current !== requestAsOf
+      ) {
         return;
       }
-      const turn = res.data;
+      if ((res.status !== 'OK' && res.status !== 'PARTIAL') || !res.data) {
+        if (res.error?.message) setNotice(res.error.message);
+        return;
+      }
+      // Major-03: Unify PARTIAL envelope warning merging with handleSendMessage
+      const { turn, envelopeWarning } = mergeTurnEnvelopeWarning(res);
+      if (envelopeWarning) {
+        setNotice(`部分结果提示：${envelopeWarning}`);
+      }
       sessionTurnCountRef.current[next.id] = 1;
       setDataRevision((r) => r + 1);
+      const terminalStage: TurnPipelineStage =
+        turn.assistant_message.answer_kind === 'retrieval_error' ? 'error' : 'done';
+      upsertSessionTrace(
+        next.id,
+        myTurnId,
+        buildLiveMemoryTrace(myTurnId, 1, prompt, terminalStage, turn, companies),
+      );
       // Major-04: Only steal global right-panel focus if this session is still the active session!
       if (activeSessionIdRef.current === next.id) {
         if (turn.focus_company_id) {
@@ -990,14 +1177,21 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         ),
       );
     } catch (err) {
-      if (mountedRef.current && !isAbortError(err)) {
+      if (
+        mountedRef.current &&
+        !isAbortError(err) &&
+        queryContextEpochRef.current === requestEpoch &&
+        asOfRef.current === requestAsOf
+      ) {
         setNotice(err instanceof Error ? `启动专项对话失败：${err.message}` : '启动专项对话失败。');
       }
+    } finally {
+      turnAbortMapRef.current.delete(myTurnId);
     }
   };
 
   const handleOpenMemoryRecord = (record: MemoryRecordView, idx = 0) => {
-    drawerRequestIdRef.current += 1;
+    invalidateDrawerRequests();
     setDrawerCompanyId(record.company_id);
     setSelectedMemoryId(record.memory_id);
     setSelectedRecord(record);
@@ -1005,30 +1199,65 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   };
 
   const handleOpenCompanyMemory = async (companyId: string, memoryId: string) => {
-    const reqId = ++drawerRequestIdRef.current;
+    invalidateDrawerRequests();
+    const reqId = drawerRequestIdRef.current;
+    const requestAsOf = asOfRef.current;
+    const requestEpoch = queryContextEpochRef.current;
+    const controller = new AbortController();
+    drawerAbortRef.current = controller;
     try {
-      const res = await services.query.getMemoryRecord(companyId, memoryId, asOf);
-      if (!mountedRef.current || reqId !== drawerRequestIdRef.current) return;
+      const res = await services.query.getMemoryRecord(companyId, memoryId, requestAsOf, controller.signal);
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        reqId !== drawerRequestIdRef.current ||
+        queryContextEpochRef.current !== requestEpoch ||
+        asOfRef.current !== requestAsOf
+      ) {
+        return;
+      }
       if ((res.status === 'OK' || res.status === 'PARTIAL') && res.data) {
         setDrawerCompanyId(res.data.company_id);
         setSelectedMemoryId(res.data.memory_id);
         setSelectedRecord(res.data);
         setVersionIndex(0);
+        if (res.status === 'PARTIAL' && res.error?.message) {
+          setNotice(`部分结果提示：${res.error.message}`);
+        }
       } else if (res.error?.message) {
         setNotice(res.error.message);
       }
     } catch (err) {
-      if (mountedRef.current && reqId === drawerRequestIdRef.current && !isAbortError(err)) {
+      if (
+        mountedRef.current &&
+        reqId === drawerRequestIdRef.current &&
+        queryContextEpochRef.current === requestEpoch &&
+        asOfRef.current === requestAsOf &&
+        !isAbortError(err)
+      ) {
         setNotice(err instanceof Error ? `读取记忆详情失败：${err.message}` : '读取记忆详情失败。');
       }
     }
   };
 
   const handleOpenMemoryVersion = async (companyId: string, memoryId: string, version: number) => {
-    const reqId = ++drawerRequestIdRef.current;
+    invalidateDrawerRequests();
+    const reqId = drawerRequestIdRef.current;
+    const requestAsOf = asOfRef.current;
+    const requestEpoch = queryContextEpochRef.current;
+    const controller = new AbortController();
+    drawerAbortRef.current = controller;
     try {
-      const res = await services.query.getMemoryRecord(companyId, memoryId, asOf);
-      if (!mountedRef.current || reqId !== drawerRequestIdRef.current) return;
+      const res = await services.query.getMemoryRecord(companyId, memoryId, requestAsOf, controller.signal);
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        reqId !== drawerRequestIdRef.current ||
+        queryContextEpochRef.current !== requestEpoch ||
+        asOfRef.current !== requestAsOf
+      ) {
+        return;
+      }
       if ((res.status === 'OK' || res.status === 'PARTIAL') && res.data) {
         const rec = res.data;
         const idx = rec.versions.findIndex((snap) => snap.version === version);
@@ -1036,18 +1265,27 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         setSelectedMemoryId(rec.memory_id);
         setSelectedRecord(rec);
         setVersionIndex(idx >= 0 ? idx : 0);
+        if (res.status === 'PARTIAL' && res.error?.message) {
+          setNotice(`部分结果提示：${res.error.message}`);
+        }
       } else if (res.error?.message) {
         setNotice(res.error.message);
       }
     } catch (err) {
-      if (mountedRef.current && reqId === drawerRequestIdRef.current && !isAbortError(err)) {
+      if (
+        mountedRef.current &&
+        reqId === drawerRequestIdRef.current &&
+        queryContextEpochRef.current === requestEpoch &&
+        asOfRef.current === requestAsOf &&
+        !isAbortError(err)
+      ) {
         setNotice(err instanceof Error ? `读取历史版本失败：${err.message}` : '读取历史版本失败。');
       }
     }
   };
 
   const handleOpenAnchor = (companyId: string, sourceId: string, anchor: string) => {
-    drawerRequestIdRef.current += 1;
+    invalidateDrawerRequests();
     setSelectedSourceId(sourceId);
     setHighlightedAnchor(anchor);
     setSourceQuery('');
@@ -1067,7 +1305,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     try {
       const res = await services.mutation.editMemoryVersion(input);
       if (!mountedRef.current) return null;
-      if (res.status !== 'OK' || !res.data) {
+      // Major-03: Accept committed PARTIAL responses carrying valid record/event data (e.g. indexes_pending)
+      if ((res.status !== 'OK' && res.status !== 'PARTIAL') || !res.data) {
         const msg = res.error?.message ?? '保存修订失败，请核对内容与版本。';
         setNotice(msg);
         return msg;
@@ -1078,8 +1317,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       setVersionIndex(0);
       setActiveEventId(edited.event.event_id);
       const subtypeLabel = EVENT_SUBTYPE_LABELS[edited.event.subtype];
+      const partialSuffix =
+        res.status === 'PARTIAL'
+          ? ` 提示：${res.error?.message ?? '部分索引待同步恢复。'}`
+          : '';
       setNotice(
-        `已保存为不可变新版本 ${edited.record.memory_id} / v${edited.record.current.version}（${subtypeLabel}，历史版本完整保留）。`,
+        `已保存为不可变新版本 ${edited.record.memory_id} / v${edited.record.current.version}（${subtypeLabel}，历史版本完整保留）。${partialSuffix}`,
       );
       return null;
     } catch (err) {
@@ -1443,18 +1686,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             onSelectCompany={(nextId) => {
               setPanelCompanyId(nextId);
               if (nextId) setLibraryCompanyId(nextId);
-              setAsOf(null);
-              setSelectedMemoryId(null);
-              setSelectedRecord(null);
-              setActiveEventId(null);
+              applyAsOfChange(null, { forceBumpEpoch: true });
               setSelectedSourceId('');
               setHighlightedAnchor(null);
             }}
             onChangeAsOf={(nextAsOf) => {
-              setAsOf(nextAsOf);
-              setSelectedMemoryId(null);
-              setSelectedRecord(null);
-              setActiveEventId(null);
+              applyAsOfChange(nextAsOf, { forceBumpEpoch: true });
             }}
             onExportProfile={() => void handleExportProfile(panelCompanyId)}
             onQuickVerifyCapture={handleQuickVerifyCapture}
@@ -1509,17 +1746,13 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           onOpenMobileNav={() => setMobileNavOpen(true)}
           onSelectCompany={(cid) => {
             setLibraryCompanyId(cid);
-            setAsOf(null);
-            setActiveEventId(null);
+            applyAsOfChange(null, { forceBumpEpoch: true });
             setSelectedSourceId('');
             setHighlightedAnchor(null);
           }}
           onChangeTab={setLibraryTab}
           onChangeAsOf={(nextAsOf) => {
-            setAsOf(nextAsOf);
-            setSelectedMemoryId(null);
-            setSelectedRecord(null);
-            setActiveEventId(null);
+            applyAsOfChange(nextAsOf, { forceBumpEpoch: true });
           }}
           onExportProfile={() => void handleExportProfile(libraryCompanyId)}
           onStartChatForCompany={(name) => void handleStartChatForCompany(name)}
@@ -1554,7 +1787,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           resolveAnchor={(anchor) => resolveAnchorFromSources(drawerSources, anchor)}
           onSelectVersion={setVersionIndex}
           onClose={() => {
-            drawerRequestIdRef.current += 1;
+            invalidateDrawerRequests();
             setSelectedMemoryId(null);
             setSelectedRecord(null);
           }}
@@ -1563,7 +1796,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             const targetEvents = workspaceMode === 'library' ? safeLibraryEvents : safePanelEvents;
             const matched = targetEvents.find((e) => e.memory_id === memId);
             if (matched) setActiveEventId(matched.event_id);
-            drawerRequestIdRef.current += 1;
+            invalidateDrawerRequests();
             setSelectedMemoryId(null);
             setSelectedRecord(null);
             if (workspaceMode === 'library') {

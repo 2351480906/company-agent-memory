@@ -200,6 +200,22 @@ export function MemoryDetailDrawer({
                   setEditWarning('执行「口径纠错」必须填写至少 4 字的可靠更正依据说明。');
                   return;
                 }
+                const submittedTrackingStatus =
+                  viewed.memory_category === 'tracking_issue' && editIntent === 'status_change'
+                    ? editTrackingStatus
+                    : viewed.tracking_status;
+                const submittedRiskStatus =
+                  viewed.memory_type === 'risk' && editIntent === 'status_change'
+                    ? editRiskStatus
+                    : viewed.risk_status;
+                if (
+                  editIntent === 'status_change' &&
+                  submittedTrackingStatus === viewed.tracking_status &&
+                  submittedRiskStatus === viewed.risk_status
+                ) {
+                  setEditWarning('选择「跟踪或风险状态推进」时，跟踪状态或风险状态须至少有一项发生实际变更。');
+                  return;
+                }
                 setEditWarning('');
                 setSaving(true);
                 try {
@@ -212,8 +228,8 @@ export function MemoryDetailDrawer({
                     impression: editImpression,
                     body: editBody,
                     verification_status: editStatus,
-                    tracking_status: viewed.memory_category === 'tracking_issue' ? editTrackingStatus : viewed.tracking_status,
-                    risk_status: viewed.memory_type === 'risk' ? editRiskStatus : viewed.risk_status,
+                    tracking_status: submittedTrackingStatus,
+                    risk_status: submittedRiskStatus,
                     change_reason: trimmedReason || '人工审阅补充与完善并生成不可变新版本',
                   });
                   if (errMsg) {
@@ -239,7 +255,12 @@ export function MemoryDetailDrawer({
                   aria-label="编辑修订类型"
                   value={editIntent}
                   onChange={(e) => {
-                    setEditIntent(e.target.value as ManualEditIntent);
+                    const nextIntent = e.target.value as ManualEditIntent;
+                    setEditIntent(nextIntent);
+                    if (nextIntent !== 'status_change') {
+                      setEditTrackingStatus(viewed.tracking_status);
+                      setEditRiskStatus(viewed.risk_status);
+                    }
                     setEditWarning('');
                   }}
                 >

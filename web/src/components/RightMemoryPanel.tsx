@@ -223,8 +223,8 @@ export function RightMemoryPanel({
     );
   }
 
-  // Empty / Live Waiting Mode (before any company is selected or triggered in conversation)
-  if (!companyId || !profile || !synthesis) {
+  // Empty / Live Waiting Mode (before any company is selected or when profile failed to load)
+  if (!companyId || !profile) {
     const matchingCards = companyCards.filter(({ company: comp }) => {
       if (!companySearch.trim()) return true;
       const q = companySearch.trim().toLowerCase();
@@ -270,6 +270,11 @@ export function RightMemoryPanel({
         </div>
 
         <div className="panel-scroll">
+          {partialWarning && (
+            <div className="edit-warning" role="alert">
+              {partialWarning}
+            </div>
+          )}
           {turnTraces.length > 0 ? (
             <div className="trace-feed-stack">
               {turnTraces.map((trace, idx) => (
@@ -682,13 +687,19 @@ export function RightMemoryPanel({
         {/* TAB 2: COMPANY IMPRESSIONS (with inline 6th-category 综合观察 at top) */}
         {activeTab === 'profile' && (
           <>
-            <section className="panel-card">
-              <InlineSynthesisBlock
-                synthesis={synthesis}
-                compact
-                onOpenMemoryVersion={onOpenMemoryVersion}
-              />
-            </section>
+            {synthesis ? (
+              <section className="panel-card">
+                <InlineSynthesisBlock
+                  synthesis={synthesis}
+                  compact
+                  onOpenMemoryVersion={onOpenMemoryVersion}
+                />
+              </section>
+            ) : (
+              <div className="edit-warning" role="status">
+                综合观察暂未加载完成，以下展示已成功返回的企业正式记忆。
+              </div>
+            )}
 
             <div className="compact-filter-bar">
               <input

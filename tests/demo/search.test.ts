@@ -5,8 +5,10 @@ import { buildCompanySynthesisFromProfile } from '../../web/src/services/synthes
 import { isActiveRisk, V13_TOPICS } from '../../web/src/services/taxonomy.js';
 import {
   formatMemoryBusinessTime,
+  formatUtcDateLabel,
   isTimestampAtOrBefore,
   isValidReportPeriod,
+  isValidUtcMillis,
   UTC_MILLIS_PATTERN,
   validateMemoryEditContent,
 } from '../../web/src/services/validation.js';
@@ -56,6 +58,14 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
       for (const preset of company.as_of_presets) {
         if (preset.value !== null) {
           expect(UTC_MILLIS_PATTERN.test(preset.value)).toBe(true);
+        }
+      }
+
+      const sources = demoMemoryClient.listSources(company.company_id, null);
+      for (const doc of sources) {
+        expect(isValidUtcMillis(doc.available_at)).toBe(true);
+        if (doc.published_at !== null) {
+          expect(isValidUtcMillis(doc.published_at)).toBe(true);
         }
       }
 
@@ -109,6 +119,11 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
     // M-06: Millisecond timestamp comparison handles differing precision accurately
     expect(isTimestampAtOrBefore('2026-03-20T23:59:59.000Z', '2026-03-20T23:59:59Z')).toBe(true);
     expect(isTimestampAtOrBefore('2026-03-20T23:59:59.500Z', '2026-03-20T23:59:59.000Z')).toBe(false);
+
+    // Minor-02: formatUtcDateLabel validates UTC millis and handles null gracefully
+    expect(formatUtcDateLabel('2026-03-18T08:00:00.000Z')).toBe('2026-03-18');
+    expect(formatUtcDateLabel(null)).toBe('发布时间未注明');
+    expect(formatUtcDateLabel('2026-03-18')).toBe('发布时间未注明');
 
     // M-06: Business time formatter checks effective_from and never fabricates "长期有效"
     const mem1 = demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-001', null)!.current;
@@ -372,6 +387,43 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
       }),
     ).toThrow(WorkbenchDomainError);
 
+    // Major-01 (Round 3): Reject changing tracking_status or risk_status when edit_intent !== 'status_change'
+    try {
+      demoMemoryClient.editMemoryVersion({
+        company_id: 'COMP-XUYANG',
+        memory_id: 'MEM-010',
+        expected_version: 2,
+        edit_intent: 'refine',
+        title: '2025 年报问询函：一年以上应收账款占比上升 6.2pct',
+        body: demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-010', null)!.current.body,
+        verification_status: 'verified',
+        tracking_status: 'completed',
+        change_reason: '试图用 refine 绕过 status_change 审计约束',
+      });
+      expect.unreachable('should reject tracking_status change under refine intent');
+    } catch (err) {
+      expect(err).toBeInstanceOf(WorkbenchDomainError);
+      expect((err as WorkbenchDomainError).code).toBe('VALIDATION_FAILED');
+    }
+
+    try {
+      demoMemoryClient.editMemoryVersion({
+        company_id: 'COMP-XUYANG',
+        memory_id: 'MEM-011',
+        expected_version: 2,
+        edit_intent: 'correct',
+        title: demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-011', null)!.current.title,
+        body: demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-011', null)!.current.body,
+        verification_status: 'verified',
+        risk_status: 'resolved',
+        change_reason: '试图用 correct 绕过 status_change 审计约束',
+      });
+      expect.unreachable('should reject risk_status change under correct intent');
+    } catch (err) {
+      expect(err).toBeInstanceOf(WorkbenchDomainError);
+      expect((err as WorkbenchDomainError).code).toBe('VALIDATION_FAILED');
+    }
+
     // Accept 'status_change' when tracking_status genuinely changes on tracking_issue
     const progressed = demoMemoryClient.editMemoryVersion({
       company_id: 'COMP-XUYANG',
@@ -502,13 +554,19 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
       memory_id: 'MEM-001',
       expected_version: 2,
       title: '## 伪造标题 <script>alert(1)</script>',
-      body: '正常修订正文[S1]',
+      body: '正常修订正文[S1]\n## 伪造章节\n---\n```js\nalert(1)\n```',
       verification_status: 'verified',
       change_reason: '验证导出转义',
     });
     const exported = demoMemoryClient.buildProfileMarkdown('COMP-XUYANG', null);
     expect(exported.content).not.toContain('<script>');
     expect(exported.content).toContain('\\#\\# 伪造标题');
+    // Minor-01: Memory body cannot inject raw ATX headings, thematic breaks, or code fences
+    expect(exported.content).not.toMatch(/^## 伪造章节$/m);
+    expect(exported.content).toContain('\\## 伪造章节');
+    expect(exported.content).toContain('\\---');
+    expect(exported.content).toContain('\\```js');
+    expect(exported.content).toContain('正常修订正文[S1]');
     expect(exported.content).toContain('> 【虚构材料】');
   });
 
