@@ -9,6 +9,7 @@ import { SourceStorage } from '../../src/storage/source-store.js';
 import { openStorageDatabase } from '../../src/storage/database.js';
 import type { EmbeddingDescriptor, EmbeddingProvider } from '../../src/providers/embedding.js';
 import type * as c from '../../src/domain/contracts.js';
+import { RetrievalService } from '../../src/retrieval/service.js';
 import { temporaryDirectory } from './temp-dir.js';
 
 const stores: SourceStorage[] = [];
@@ -19,7 +20,8 @@ const descriptor: EmbeddingDescriptor = {
 };
 class ControlledProvider implements EmbeddingProvider {
   calls = 0;
-  readonly descriptor = descriptor;
+  readonly descriptor: EmbeddingDescriptor;
+  constructor(value: EmbeddingDescriptor = descriptor) { this.descriptor = value; }
   async embed(texts: readonly string[]): Promise<readonly number[][]> {
     this.calls++;
     return texts.map(() => [3, 4]);
@@ -125,6 +127,64 @@ describe('Storage index ports and publication completion', () => {
     expect(await store.ingestDocument(input)).toMatchObject({ status: 'OK', data: { reused: true } });
     expect(await store.ingestDocument({ ...input, operation_id: 'op_doc_alias', file: { ...input.file, filename: 'alias.txt' } })).toMatchObject({ status: 'OK', data: { reused: true } });
     expect(provider.calls).toBe(1);
+  });
+
+  it('isolates vectors across private-to-cloud and cloud-generation switches, then rebuilds without formal writes', async () => {
+    const localDescriptor: EmbeddingDescriptor = { ...descriptor, revision: 'private-qwen-generation-1' };
+    const local = new ControlledProvider(localDescriptor);
+    const { root, db, store, input } = await setup(local);
+    const committed = await store.commitMemory(input);
+    if (committed.status !== 'OK' || committed.data.outcome === 'skipped') throw new Error('Expected Memory publication');
+    const content = new TextEncoder().encode('合成机器人资料，主营机器人业务。');
+    const document = await store.ingestDocument({
+      ...header, operation_id: 'op_switch_document',
+      file: { filename: 'switch.md', content, sha256: createHash('sha256').update(content).digest('hex') },
+      metadata: { document_type: 'annual_report', published_at: null, report_period: '2025' },
+    });
+    expect(document).toMatchObject({ status: 'OK', data: { parse_status: 'completed' } });
+    const events = db.prepare('SELECT * FROM memory_events ORDER BY rowid').all();
+    const memory = db.prepare('SELECT * FROM memories ORDER BY memory_id').all();
+    const markdownPath = String(db.prepare('SELECT file_path FROM memories WHERE memory_id=?').get(committed.data.memory_id)?.file_path);
+    const markdown = await readFile(join(root, markdownPath));
+    expect(db.prepare('SELECT count(*) AS n FROM memory_embeddings WHERE model_revision=?').get(localDescriptor.revision)?.n).toBe(1);
+    expect(db.prepare('SELECT count(*) AS n FROM document_chunk_embeddings WHERE model_revision=?').get(localDescriptor.revision)?.n).toBe(1);
+
+    store.close();
+    const cloudDescriptor = (revision: string): EmbeddingDescriptor => ({
+      model: 'text-embedding-v4', revision, runtime: 'dashscope', dimensions: 2,
+      document_recipe: 'qwen3-document-plain-v1', query_recipe: 'qwen3-query-instruct-v1',
+    });
+    const cloudOne = new ControlledProvider(cloudDescriptor('provider-generation-1'));
+    const cloudDb = openStorageDatabase(join(root, 'memory.db'));
+    const cloudStore = await SourceStorage.open(root, cloudDb, { embeddingProvider: cloudOne }); stores.push(cloudStore);
+    const retrieval = new RetrievalService(cloudStore);
+    const filterResult = await retrieval.buildRetrievalFilter({ ...header, mode: 'read', query_text: '机器人', as_of: null, read_scope: 'focused', explicit_conditions: {} });
+    if (filterResult.status !== 'OK') throw new Error(JSON.stringify(filterResult));
+    const beforeCloudRebuild = await retrieval.retrieveForRead({ ...header, filter: filterResult.data });
+    expect(beforeCloudRebuild).toMatchObject({ status: 'PARTIAL', data: { diagnostics: { fallback_steps: expect.arrayContaining(['vector_unavailable']) } } });
+    expect(cloudOne.calls).toBe(1); // Current query embedding only; no old Memory/Chunk vectors matched.
+    expect(await cloudStore.rebuildIndexes({ ...rebuild, scope: 'embeddings' })).toMatchObject({ status: 'OK', data: { checked: 2, rebuilt: 2 } });
+    expect(cloudOne.calls).toBe(3);
+    expect(cloudDb.prepare('SELECT DISTINCT model_revision FROM memory_embeddings').all()).toEqual([{ model_revision: 'provider-generation-1' }]);
+    expect(cloudDb.prepare('SELECT DISTINCT model_revision FROM document_chunk_embeddings').all()).toEqual([{ model_revision: 'provider-generation-1' }]);
+    const afterCloudRebuild = await retrieval.retrieveForRead({ ...header, filter: filterResult.data });
+    expect(afterCloudRebuild.status).toBe('OK');
+
+    cloudStore.close();
+    const cloudTwo = new ControlledProvider(cloudDescriptor('provider-generation-2'));
+    const nextDb = openStorageDatabase(join(root, 'memory.db'));
+    const nextStore = await SourceStorage.open(root, nextDb, { embeddingProvider: cloudTwo }); stores.push(nextStore);
+    const nextRetrieval = new RetrievalService(nextStore);
+    const beforeGenerationRebuild = await nextRetrieval.retrieveForRead({ ...header, filter: filterResult.data });
+    expect(beforeGenerationRebuild).toMatchObject({ status: 'PARTIAL', data: { diagnostics: { fallback_steps: expect.arrayContaining(['vector_unavailable']) } } });
+    expect(cloudTwo.calls).toBe(1); // Query only; generation 1 vectors are not reused.
+    expect(await nextStore.rebuildIndexes({ ...rebuild, scope: 'embeddings' })).toMatchObject({ status: 'OK', data: { checked: 2, rebuilt: 2 } });
+    expect(cloudTwo.calls).toBe(3);
+    expect(nextDb.prepare('SELECT DISTINCT model_revision FROM memory_embeddings').all()).toEqual([{ model_revision: 'provider-generation-2' }]);
+    expect(nextDb.prepare('SELECT DISTINCT model_revision FROM document_chunk_embeddings').all()).toEqual([{ model_revision: 'provider-generation-2' }]);
+    expect(nextDb.prepare('SELECT * FROM memory_events ORDER BY rowid').all()).toEqual(events);
+    expect(nextDb.prepare('SELECT * FROM memories ORDER BY memory_id').all()).toEqual(memory);
+    expect(await readFile(join(root, markdownPath))).toEqual(markdown);
   });
 
   it('rebuilds missing indexes without changing Markdown, versions, publication times or history', async () => {

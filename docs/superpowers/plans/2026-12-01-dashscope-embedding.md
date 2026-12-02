@@ -74,3 +74,11 @@
 - User-run real model smoke on 2026-12-02: 4/4 passed (DeepSeek extraction/update/synthesis and DashScope `text-embedding-v4` persistence); these used fixed synthetic fixtures and did not send company data.
 - No source changes to frozen domain contracts, `REQUIREMENTS.md`, migrations, or Writer protocol; no dependency or lockfile changes.
 - Self-review: no subagent review was requested or used; cloud response alias does not prove immutable model weights, as documented above.
+
+## PR #18 Review Follow-up
+
+- Added explicit trusted host `embedding_provider` selection; DashScope process variables no longer silently override private Qwen configuration. Legacy local configuration without the DashScope model selector remains on the private Provider path; outbound denial constructs no cloud Provider.
+- Decoupled the DashScope request alias (`text-embedding-v4`) from the host-defined vector generation `revision`. Existing index bindings make vectors unavailable after generation changes until the existing embedding index rebuild runs.
+- Added real SQLite/Storage/Retrieval regression for private-to-cloud and cloud-generation-1-to-generation-2 switches. Controlled vectors confirm re-embedding of Memory and Chunk while Markdown, formal Memory rows and events remain unchanged.
+- PowerShell launcher now restores prior process environment and exits with the child test runner's exit code. A simulated `pnpm.cmd` child test checks exit codes 0 and 17 and environment restoration without cloud calls.
+- PR #18 review verification: `pnpm install --frozen-lockfile`, `pnpm typecheck`, `pnpm exec vitest run --maxWorkers=2` (619 passed, 4 skipped; 41 files passed, 4 skipped), `pnpm build`, `pnpm agent:build`, and diff checks passed.

@@ -17,6 +17,7 @@ const hostConfigSchema = z.object({
   auth: c.authContextSchema,
   allow_model_outbound: z.boolean(),
   deepseek_model: z.string().optional(),
+  embedding_provider: z.enum(['qwen', 'dashscope']).optional(),
   qwen: z.object({ endpoint: z.string(), revision: z.string(), runtime: z.string(), dimensions: z.number().int().positive() }).strict().optional(),
   managed_companies: z.array(
     z.object({ company_id: c.idSchema, company_name: z.string().min(1), aliases: z.array(z.string().min(1)) }).strict(),
@@ -100,6 +101,7 @@ export async function main(args: string[]): Promise<void> {
   const chatProvider = config.allow_model_outbound && key ? new PiDeepSeekChatProvider({ apiKey: key, ...(config.deepseek_model ? { model: config.deepseek_model } : {}) }) : null;
   const embeddingProvider = createEmbeddingProvider({
     allow_model_outbound: config.allow_model_outbound,
+    ...(config.embedding_provider ? { embedding_provider: config.embedding_provider } : {}),
     ...(config.qwen ? { qwen: config.qwen } : {}),
   });
   const companyNames = config.managed_companies

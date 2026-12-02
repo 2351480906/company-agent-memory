@@ -33,7 +33,7 @@ export class DashScopeEmbeddingProvider implements EmbeddingProvider {
 
   constructor(config: DashScopeEmbeddingConfig) {
     this.endpoint = approvedEndpoint(config.endpoint);
-    if (config.model !== model || config.revision !== model) throw new Error('DashScope revision must match the configured text-embedding-v4 model alias');
+    if (config.model !== model || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(config.revision)) throw new Error('Invalid DashScope model or vector generation revision');
     if (config.runtime !== 'dashscope') throw new Error('DashScope runtime must be dashscope');
     if (!allowedDimensions.has(config.dimensions)) throw new Error('Unsupported text-embedding-v4 dimensions');
     if (!config.apiKey.trim()) throw new Error('DashScope API key is required');

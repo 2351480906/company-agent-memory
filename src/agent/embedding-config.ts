@@ -4,6 +4,7 @@ import { QwenHttpEmbeddingProvider, type QwenHttpConfig } from '../providers/qwe
 
 type TrustedEmbeddingConfig = {
   allow_model_outbound: boolean;
+  embedding_provider?: 'qwen' | 'dashscope';
   qwen?: QwenHttpConfig;
 };
 type Environment = Readonly<Record<string, string | undefined>>;
@@ -15,7 +16,12 @@ const cloudFields = [
 
 export function createEmbeddingProvider(config: TrustedEmbeddingConfig, environment: Environment = process.env): EmbeddingProvider | undefined {
   if (!config.allow_model_outbound) return undefined;
-  if (cloudFields.some(key => environment[key] !== undefined)) {
+  const cloudSelectedByEnvironment = environment.QWEN_EMBEDDING_MODEL !== undefined;
+  if (config.embedding_provider === 'qwen') {
+    if (!config.qwen) throw new Error('Trusted host selected private Qwen but did not configure qwen');
+    return new QwenHttpEmbeddingProvider(config.qwen);
+  }
+  if (config.embedding_provider === 'dashscope') {
     const model = environment.QWEN_EMBEDDING_MODEL;
     const endpoint = environment.QWEN_EMBEDDING_ENDPOINT;
     const revision = environment.QWEN_EMBEDDING_REVISION;
@@ -27,5 +33,11 @@ export function createEmbeddingProvider(config: TrustedEmbeddingConfig, environm
     }
     return new DashScopeEmbeddingProvider({ model, endpoint, revision, runtime, dimensions: Number(rawDimensions), apiKey });
   }
-  return config.qwen ? new QwenHttpEmbeddingProvider(config.qwen) : undefined;
+  if (config.qwen) {
+    if (cloudSelectedByEnvironment) throw new Error('Trusted host has both private Qwen and DashScope environment configuration; choose embedding_provider explicitly');
+    return new QwenHttpEmbeddingProvider(config.qwen);
+  }
+  if (cloudSelectedByEnvironment) throw new Error('DashScope environment configuration requires an explicit trusted embedding_provider selection');
+  if (cloudFields.some(key => environment[key] !== undefined)) return undefined;
+  return undefined;
 }

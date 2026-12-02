@@ -3,7 +3,7 @@ import { DashScopeEmbeddingProvider } from '../../src/providers/dashscope-embedd
 
 const endpoint = 'https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings';
 const model = 'text-embedding-v4';
-const revision = 'text-embedding-v4';
+const revision = 'provider-generation-2026-12';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -59,7 +59,7 @@ describe('DashScope text-embedding-v4 provider', () => {
 
   it('rejects a missing API key, unsupported model binding and unsupported dimension', () => {
     expect(() => new DashScopeEmbeddingProvider({ endpoint, model: 'text-embedding-v4', revision, runtime: 'dashscope', dimensions: 1024, apiKey: '' })).toThrow(/API key/i);
-    expect(() => new DashScopeEmbeddingProvider({ endpoint, model: 'text-embedding-v4', revision: 'another-model', runtime: 'dashscope', dimensions: 1024, apiKey: 'test-secret' })).toThrow(/revision/i);
+    expect(() => new DashScopeEmbeddingProvider({ endpoint, model: 'text-embedding-v4', revision: '', runtime: 'dashscope', dimensions: 1024, apiKey: 'test-secret' })).toThrow(/revision/i);
     expect(() => new DashScopeEmbeddingProvider({ endpoint, model: 'text-embedding-v4', revision, runtime: 'dashscope', dimensions: 1000, apiKey: 'test-secret' })).toThrow(/dimension/i);
   });
 
