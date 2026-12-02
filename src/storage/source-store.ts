@@ -32,6 +32,31 @@ export const contextTrustResultSchema = c.resultSchema(z.object({ records: z.arr
   independent_refs: z.array(c.sourceRefSchema),
 }).strict()) }).strict());
 export type ContextTrustResult = z.infer<typeof contextTrustResultSchema>;
+const workbenchListInputSchema = z.object({ request_id: c.idSchema, subject: c.subjectSchema, auth: c.authContextSchema, as_of: c.utcSchema.nullable() }).strict();
+const workbenchEventListResultSchema = c.resultSchema(z.object({ events: z.array(c.memoryEventSchema) }).strict());
+const sourceCatalogSegmentSchema = z.object({
+  source_ref: c.sourceRefSchema, available_at: c.utcSchema, text: z.string(), page: z.number().nullable(), section: z.string().nullable(),
+  role: z.enum(['user','assistant','system','tool']).optional(), occurred_at: c.utcSchema.nullable().optional(),
+}).strict();
+const sourceCatalogEntrySchema = z.discriminatedUnion('source_kind', [
+  z.object({
+    source_kind: z.literal('document'), company_id: c.idSchema, document_id: c.idSchema, title: z.string().min(1),
+    document_type: c.ingestDocumentInputSchema.shape.metadata.shape.document_type, published_at: c.utcSchema.nullable(),
+    report_period: c.reportPeriodSchema.nullable(), available_at: c.utcSchema, segments: z.array(sourceCatalogSegmentSchema),
+  }).strict(),
+  z.object({
+    source_kind: z.literal('context'), company_id: c.idSchema, context_id: c.idSchema, title: z.string().min(1),
+    source_type: c.appendContextInputSchema.shape.source_type, created_at: c.utcSchema, segments: z.array(sourceCatalogSegmentSchema),
+  }).strict(),
+]);
+const workbenchSourceListResultSchema = c.resultSchema(z.object({ sources: z.array(sourceCatalogEntrySchema) }).strict());
+const sourceCatalogDocumentRowSchema = z.object({
+  document_id: c.idSchema, company_id: c.idSchema, filename: z.string().min(1),
+  document_type: c.ingestDocumentInputSchema.shape.metadata.shape.document_type, published_at: c.utcSchema.nullable(),
+  report_period: c.reportPeriodSchema.nullable(), uploaded_at: c.utcSchema, parsed_at: c.utcSchema.nullable(),
+  parse_status: z.enum(['completed','pending','failed']),
+}).strict();
+const sourceCatalogContextRowSchema = z.object({ context_id: c.idSchema, file_path: z.string(), content_hash: c.hashSchema, created_at: c.utcSchema }).strict();
 type FailureStatus = 'ERROR' | 'INVALID_INPUT' | 'FORBIDDEN' | 'UNSUPPORTED_SUBJECT' | 'NO_MATCH';
 class SourceError extends Error {
   constructor(readonly status: FailureStatus, readonly code: z.infer<typeof c.errorCodeSchema>, message: string) { super(message); }
@@ -150,6 +175,48 @@ export class SourceStorage implements MemoryStorage {
   /** Internal R1 candidate selection; not a complete Retrieval result. */
   selectRetrievalCandidates(input:SelectionInput):Promise<SelectionResult> {
     return this.invoke(input,selectionInputSchema,selectionResultSchema,'read',value=>selectRetrievalMetadata(this.db,this.memories,value));
+  }
+
+  /** Internal read-only event history for the local workbench; public MemoryStorage ports stay frozen. */
+  listCompanyEvents(input: unknown) {
+    return this.invoke(input,workbenchListInputSchema,workbenchEventListResultSchema,'read',async value=>({
+      request_id:value.request_id,status:'OK',data:{events:await this.memories.listCompanyEvents(value.subject.id,value.as_of)},
+    }));
+  }
+
+  /** Verified company evidence catalog for the local workbench; only parsed document chunks and stored context messages are exposed. */
+  listCompanySources(input: unknown) {
+    return this.invoke(input,workbenchListInputSchema,workbenchSourceListResultSchema,'read',async value=>{
+      const company=value.subject.id;
+      const sources=[];
+      const documentRows=this.db.prepare('SELECT document_id,company_id,filename,document_type,published_at,report_period,uploaded_at,parsed_at,parse_status FROM documents WHERE company_id=? ORDER BY document_id').all(company);
+      for(const raw of documentRows){
+        const row=sourceCatalogDocumentRowSchema.parse(raw);
+        if(row.parse_status!=='completed'||row.parsed_at===null)continue;
+        if(value.as_of!==null&&(row.uploaded_at>value.as_of||row.parsed_at>value.as_of))continue;
+        const {doc,chunks}=await this.verifyDocument(company,row.document_id);
+        const segments=chunks.map(chunk=>({
+          source_ref:{type:'document_chunk' as const,document_id:row.document_id,chunk_id:chunk.chunk_id},
+          available_at:doc.parsed_at!,text:chunk.content,page:chunk.page_start??null,section:chunk.section??null,
+        }));
+        sources.push({source_kind:'document' as const,company_id:company,document_id:row.document_id,title:row.filename,document_type:doc.document_type,
+          published_at:doc.published_at,report_period:doc.report_period,available_at:doc.parsed_at!,segments});
+      }
+      const contextRows=this.db.prepare('SELECT context_id,file_path,content_hash,created_at FROM contexts WHERE company_id=? ORDER BY context_id').all(company);
+      for(const raw of contextRows){
+        const row=sourceCatalogContextRowSchema.parse(raw);
+        if(value.as_of!==null&&row.created_at>value.as_of)continue;
+        const context=await this.checkedContext(row,company,row.context_id);
+        const segments=context.messages.filter(message=>value.as_of===null||message.available_at<=value.as_of).map(message=>({
+          source_ref:{type:'context_message' as const,context_id:context.context_id,message_id:message.message_id},
+          available_at:message.available_at,text:message.body,page:null,section:`message:${message.message_id}`,
+          role:message.role,occurred_at:message.occurred_at,
+        }));
+        if(segments.length) sources.push({source_kind:'context' as const,company_id:company,context_id:context.context_id,title:context.context_id,
+          source_type:context.source_type,created_at:row.created_at,segments});
+      }
+      return {request_id:value.request_id,status:'OK',data:{sources}};
+    });
   }
 
   /** Internal R2 recall: selection and all index IO stay inside the same gate. */

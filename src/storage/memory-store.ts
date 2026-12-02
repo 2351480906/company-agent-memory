@@ -106,6 +106,32 @@ export class MemoryPersistence {
     return c.getMemoryResultSchema.parse({request_id:input.request_id,status:'OK',data:{snapshot:selected,is_current:selected.version===history.current.version}});
   }
 
+  async listCompanyEvents(company:string,asOf:string|null):Promise<c.MemoryEvent[]> {
+    const memories=this.db.prepare('SELECT memory_id FROM memories WHERE company_id=? ORDER BY memory_id').all(company);
+    const events:c.MemoryEvent[]=[];
+    for(const row of memories){
+      const memoryId=c.idSchema.parse(row.memory_id);
+      const history=this.chain(company,memoryId);
+      const visible=history.snapshots.filter(snapshot=>asOf===null||snapshot.changed_at<=asOf);
+      if(!visible.length)continue;
+      if(visible.at(-1)!.version===history.current.version)await this.current(company,memoryId);
+      const rows=this.db.prepare('SELECT * FROM memory_events WHERE company_id=? AND memory_id=? ORDER BY to_version').all(company,memoryId);
+      for(const raw of rows){
+        const eventRow=z.object({event_id:c.idSchema,operation_id:c.idSchema,company_id:c.idSchema,memory_id:c.idSchema,action:c.memoryEventSchema.shape.action,subtype:c.memoryEventSchema.shape.subtype,from_version:z.number().int().positive().nullable(),to_version:z.number().int().positive(),change_reason:z.string(),evidence_refs_json:z.string(),actor_type:c.actorSchema.shape.actor_type,principal_id:c.idSchema,changed_at:c.utcSchema}).parse(raw);
+        if(asOf!==null&&eventRow.changed_at>asOf)continue;
+        const snapshot=history.snapshots[eventRow.to_version-1];
+        if(!snapshot)throw inconsistent('Event refers to a missing Memory snapshot');
+        events.push(c.memoryEventSchema.parse({
+          event_id:eventRow.event_id,operation_id:eventRow.operation_id,company_id:eventRow.company_id,memory_id:eventRow.memory_id,
+          action:eventRow.action,subtype:eventRow.subtype,from_version:eventRow.from_version,to_version:eventRow.to_version,
+          snapshot,change_reason:eventRow.change_reason,evidence_refs:JSON.parse(eventRow.evidence_refs_json),
+          actor:{actor_type:eventRow.actor_type,principal_id:eventRow.principal_id},changed_at:eventRow.changed_at,
+        }));
+      }
+    }
+    return events.sort((left,right)=>left.changed_at.localeCompare(right.changed_at)||left.event_id.localeCompare(right.event_id));
+  }
+
   async recover():Promise<void> {
     for(const operation of this.db.prepare('SELECT * FROM memory_operations WHERE published=0 ORDER BY rowid').all()) {
       if(operation.publication_scheme!=='final_section_v1'||operation.intent_json===null)throw inconsistent('Legacy unpublished operation requires explicit audit; old publication time cannot be reused');
