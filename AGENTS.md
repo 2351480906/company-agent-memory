@@ -31,6 +31,8 @@
 
 - TypeScript；本地文件系统 + SQLite；不引入独立向量数据库、大型 Agent 框架、Web UI 或服务端 API，除非需求经确认变更。
 - Embedding 使用 Qwen3-Embedding-0.6B、归一化余弦等价内积、Exact Search；关键词使用 FTS5/BM25，混合使用 RRF；BGE-reranker-v2-m3 可选，须实测后启用。
+- Embedding Provider 由可信宿主配置明确选择：`qwen` 私网兼容路径或 `dashscope` 云端路径。环境变量只提供所选 DashScope Provider 的运行参数和密钥，不能静默覆盖已有私网配置；发生选择冲突时失败关闭。`allow_model_outbound=true` 只是技术外发门禁，不代表组织已批准将真实企业资料发送至云服务；外发前还须满足适用的数据政策和授权。
+- DashScope 请求模型别名与可信 `revision`/向量代际标签分开。该标签用于现有索引绑定、失效及重建，不是不可变权重哈希；供应商在别名不变时静默更换权重无法由本系统自动检测。可信宿主确认代际变化后必须换标签并重建 Embedding 索引，旧绑定向量不得参与当前召回。
 - 模型、SQLite 驱动、中文分词和解析器通过适配器/边界隔离。所有新依赖在 PR 中说明用途；优先最少依赖。
 - 权限、公司归属、ID、路径、来源、版本、Schema 和一致性由确定性程序校验。LLM 不生成 SQL、不决定可信企业身份、不绕过硬过滤。
 - Markdown 解析使用安全 YAML 模式；路径限制在 data 根目录，拒绝绝对路径、路径穿越和越权符号链接。
