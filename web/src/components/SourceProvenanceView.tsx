@@ -1,11 +1,12 @@
 import type { SourceDocumentView, SourceSegmentView } from '../services/memory-client.js';
-import { formatUtcDateLabel } from '../services/validation.js';
+import { formatUtcDateLabel, isTimestampAtOrBefore } from '../services/validation.js';
 
 export type SourceKindFilter = 'all' | 'document' | 'context';
 
 export interface SourceFilterResult {
   queryMatched: SourceDocumentView[];
   visibleSources: SourceDocumentView[];
+  invalidSourceCount: number;
   counts: {
     all: number;
     document: number;
@@ -13,14 +14,28 @@ export interface SourceFilterResult {
   };
 }
 
+export function isKnownSourceKind(kind: unknown): kind is 'document' | 'context' {
+  return kind === 'document' || kind === 'context';
+}
+
 export function filterSourcesByQueryAndKind(
   sources: SourceDocumentView[],
   sourceQuery: string,
   sourceKindFilter: SourceKindFilter,
 ): SourceFilterResult {
+  let invalidSourceCount = 0;
+  const validSources: SourceDocumentView[] = [];
+  for (const doc of sources) {
+    if (isKnownSourceKind(doc.source_kind)) {
+      validSources.push(doc);
+    } else {
+      invalidSourceCount += 1;
+    }
+  }
+
   const trimmed = sourceQuery.trim().toLowerCase();
   const queryMatched = trimmed
-    ? sources.filter((doc) => {
+    ? validSources.filter((doc) => {
         const kindWord = doc.source_kind === 'context' ? '对话来源 对话 人工底稿' : '文档资料 文档';
         const segHay = doc.segments
           .map((seg) => `${seg.anchor} ${seg.title} ${seg.speaker_label ?? ''} ${seg.section ?? ''}`)
@@ -28,13 +43,13 @@ export function filterSourcesByQueryAndKind(
         const hay = `${doc.id} ${doc.title} ${doc.kind_label} ${kindWord} ${segHay}`.toLowerCase();
         return hay.includes(trimmed);
       })
-    : sources;
+    : validSources;
 
   let docCount = 0;
   let ctxCount = 0;
   for (const doc of queryMatched) {
     if (doc.source_kind === 'context') ctxCount += 1;
-    else docCount += 1;
+    else if (doc.source_kind === 'document') docCount += 1;
   }
 
   const visibleSources =
@@ -45,8 +60,9 @@ export function filterSourcesByQueryAndKind(
   return {
     queryMatched,
     visibleSources,
+    invalidSourceCount,
     counts: {
-      all: queryMatched.length,
+      all: docCount + ctxCount,
       document: docCount,
       context: ctxCount,
     },
@@ -60,12 +76,21 @@ export function SourceKindTag({
   kind: SourceDocumentView['source_kind'];
   compact?: boolean;
 }) {
-  const isContext = kind === 'context';
-  return (
-    <span className={`source-kind-badge ${isContext ? 'is-context' : 'is-document'}`}>
-      {isContext ? (compact ? '对话' : '对话来源') : compact ? '文档' : '文档资料'}
-    </span>
-  );
+  if (kind === 'context') {
+    return (
+      <span className="source-kind-badge is-context">
+        {compact ? '对话' : '对话来源'}
+      </span>
+    );
+  }
+  if (kind === 'document') {
+    return (
+      <span className="source-kind-badge is-document">
+        {compact ? '文档' : '文档资料'}
+      </span>
+    );
+  }
+  return <span className="source-kind-badge is-unknown">异常来源</span>;
 }
 
 export function SourceKindFilterBar({
@@ -96,6 +121,15 @@ export function SourceKindFilterBar({
           {opt.label} ({opt.count})
         </button>
       ))}
+    </div>
+  );
+}
+
+export function InvalidSourceKindNotice({ count }: { count: number }) {
+  if (count <= 0) return null;
+  return (
+    <div className="edit-warning" role="alert">
+      检测到 {count} 条未识别类型的来源记录，已拒绝归类展示，请核查上游数据源映射。
     </div>
   );
 }
@@ -138,27 +172,112 @@ export function SourceEmptyState({
   );
 }
 
-function resolveRoleLabel(seg: SourceSegmentView): string | null {
-  if (seg.speaker_label) return seg.speaker_label;
-  if (seg.role === 'user') return '用户调研输入';
-  if (seg.role === 'assistant') return 'AI 辅助整理（非独立事实证据）';
-  if (seg.role === 'tool') return '工具返回记录';
-  if (seg.role === 'system') return '系统记录';
-  return null;
+interface StructuredRoleMeta {
+  kind: 'user' | 'assistant' | 'system' | 'tool' | 'unknown';
+  roleBadgeText: string;
+  roleBadgeClass: string;
+  cardClass: string;
+}
+
+/**
+ * Classifies context segment trust strictly by structural `role` (never overridden by free-text `speaker_label`).
+ */
+function classifyContextRole(role: SourceSegmentView['role']): StructuredRoleMeta {
+  switch (role) {
+    case 'user':
+      return {
+        kind: 'user',
+        roleBadgeText: '用户 / 人工记录',
+        roleBadgeClass: 'source-role-badge is-role-user',
+        cardClass: 'is-context-user',
+      };
+    case 'assistant':
+      return {
+        kind: 'assistant',
+        roleBadgeText: 'AI 辅助整理（非独立事实证据）',
+        roleBadgeClass: 'source-role-badge is-role-assistant',
+        cardClass: 'is-assistant',
+      };
+    case 'system':
+      return {
+        kind: 'system',
+        roleBadgeText: '系统记录（非人工证据）',
+        roleBadgeClass: 'source-role-badge is-role-neutral',
+        cardClass: 'is-context-neutral',
+      };
+    case 'tool':
+      return {
+        kind: 'tool',
+        roleBadgeText: '工具返回（非人工证据）',
+        roleBadgeClass: 'source-role-badge is-role-neutral',
+        cardClass: 'is-context-neutral',
+      };
+    default:
+      return {
+        kind: 'unknown',
+        roleBadgeText: '未识别角色来源（未授予人工信任）',
+        roleBadgeClass: 'source-role-badge is-role-unknown',
+        cardClass: 'is-context-neutral',
+      };
+  }
+}
+
+function buildContextTrustBanner(segments: SourceSegmentView[]): string {
+  const kinds = new Set(segments.map((seg) => classifyContextRole(seg.role).kind));
+  const hasUser = kinds.has('user');
+  const hasAssistant = kinds.has('assistant');
+  const hasSystemOrTool = kinds.has('system') || kinds.has('tool');
+  const hasUnknown = kinds.has('unknown');
+
+  if (hasAssistant) {
+    if (hasSystemOrTool || hasUnknown) {
+      return '对话来源严格按结构化角色区分：仅用户与人工记录按原始来源留痕，AI 辅助回复仅作上下文参考，不单独构成事实依据；系统、工具及未识别角色记录不授予人工可信标签。';
+    }
+    return '对话来源按发言角色区分：用户与人工底稿可作为记忆出处，AI 辅助回复仅作上下文参考，不单独构成事实依据。';
+  }
+  if (hasUser && !hasSystemOrTool && !hasUnknown) {
+    return '用户与人工底稿来源：按结构化角色与系统收录时间留痕，可与文档资料交叉印证。';
+  }
+  if (!hasUser && hasSystemOrTool && !hasUnknown) {
+    return '系统 / 工具上下文记录：仅作过程留痕与技术参考，不冒充人工核验底稿或独立事实证据。';
+  }
+  if (!hasUser && !hasSystemOrTool && hasUnknown) {
+    return '未标注结构化角色的上下文来源：未授予人工可信标签，引用前请核对原始发言主体。';
+  }
+  return '混合上下文来源：仅结构化标注为用户的记录按人工来源留痕，系统、工具或未识别角色记录不授予人工可信标签。';
+}
+
+export function formatSourceListDate(doc: SourceDocumentView, asOf: string | null): string {
+  if (doc.source_kind === 'context') {
+    return `收录 ${formatUtcDateLabel(doc.available_at, '时间未注明')}`;
+  }
+  if (doc.published_at && isTimestampAtOrBefore(doc.published_at, asOf)) {
+    return `发布 ${formatUtcDateLabel(doc.published_at)}`;
+  }
+  if (doc.published_at === null) {
+    return '发布时间未注明';
+  }
+  return `收录 ${formatUtcDateLabel(doc.available_at, '时间未注明')}`;
 }
 
 export function SourceDetailCard({
   source,
   highlightedAnchor,
+  asOf = null,
 }: {
   source: SourceDocumentView;
   highlightedAnchor: string | null;
+  asOf?: string | null;
 }) {
   const isContext = source.source_kind === 'context';
-  const hasAssistantSegment = isContext && source.segments.some((seg) => seg.role === 'assistant');
-  const dateLabel = isContext
-    ? `记录时间：${formatUtcDateLabel(source.published_at ?? source.available_at, '时间未注明')}`
-    : `发布日期：${formatUtcDateLabel(source.published_at)}`;
+  const availableDate = formatUtcDateLabel(source.available_at, '时间未注明');
+  const showPublishedAt =
+    source.published_at !== null && isTimestampAtOrBefore(source.published_at, asOf);
+  const publishedDate = showPublishedAt
+    ? formatUtcDateLabel(source.published_at)
+    : source.published_at === null
+      ? '发布时间未注明'
+      : null;
 
   return (
     <section className="panel-card detail-stack" aria-label="来源详情">
@@ -175,47 +294,66 @@ export function SourceDetailCard({
           {source.title}
         </h2>
         <div className="source-meta-row">
-          <small className="muted-copy" title={source.published_at ?? source.available_at}>
-            {dateLabel}
-          </small>
+          {isContext ? (
+            <>
+              <small className="muted-copy" title={source.available_at}>
+                收录时间：{availableDate}
+              </small>
+              {showPublishedAt && publishedDate && (
+                <small className="muted-copy" title={source.published_at ?? undefined}>
+                  发布时间：{publishedDate}
+                </small>
+              )}
+            </>
+          ) : (
+            <>
+              {publishedDate && (
+                <small className="muted-copy" title={source.published_at ?? undefined}>
+                  发布时间：{publishedDate}
+                </small>
+              )}
+              <small className="muted-copy" title={source.available_at}>
+                收录时间：{availableDate}
+              </small>
+            </>
+          )}
           <small className="muted-copy">共 {source.segments.length} 条片段</small>
         </div>
         {source.synthetic_note && <small className="muted-copy">{source.synthetic_note}</small>}
         {isContext && (
           <p className="source-context-banner" role="note">
-            {hasAssistantSegment
-              ? '对话来源按发言角色区分：用户与人工底稿可作为记忆出处，AI 辅助回复仅作上下文参考，不单独构成事实依据。'
-              : '对话与人工底稿来源：按发言角色与采集时间留痕，可与文档资料交叉印证。'}
+            {buildContextTrustBanner(source.segments)}
           </p>
         )}
       </div>
 
       {source.segments.map((seg) => {
-        const isAssistant = seg.role === 'assistant';
-        const isContextUser = isContext && !isAssistant;
-        const roleLabel = isContext ? resolveRoleLabel(seg) : seg.speaker_label ?? null;
+        const roleMeta = isContext ? classifyContextRole(seg.role) : null;
+        const speakerLabel = seg.speaker_label?.trim() || null;
+        const showSpeakerLabel = Boolean(
+          speakerLabel && (!roleMeta || speakerLabel !== roleMeta.roleBadgeText),
+        );
         const segDate = formatUtcDateLabel(seg.available_at, '');
-        const showAuxHint =
-          isAssistant &&
-          !(roleLabel && (roleLabel.includes('非事实证据') || roleLabel.includes('非独立')));
+        const showSection = Boolean(
+          seg.section &&
+            seg.section !== speakerLabel &&
+            (!roleMeta || seg.section !== roleMeta.roleBadgeText),
+        );
 
-        const showSection = Boolean(seg.section && seg.section !== roleLabel);
         return (
           <article
             key={seg.anchor}
             className={`evidence-section ${highlightedAnchor === seg.anchor ? 'highlighted' : ''} ${
-              isAssistant ? 'is-assistant' : isContextUser ? 'is-context-user' : ''
+              roleMeta ? roleMeta.cardClass : ''
             }`}
           >
             <div className="badge-row">
               <span className="citation-code">{seg.anchor}</span>
               <b className="segment-title">{seg.title}</b>
-              {roleLabel && (
-                <span className={`status-badge ${isAssistant ? 'tone-unverified' : 'tone-verified'}`}>
-                  {roleLabel}
-                </span>
+              {roleMeta && <span className={roleMeta.roleBadgeClass}>{roleMeta.roleBadgeText}</span>}
+              {showSpeakerLabel && (
+                <span className="status-badge tone-unverified">{speakerLabel}</span>
               )}
-              {showAuxHint && <span className="status-badge tone-pending">仅作辅助上下文</span>}
             </div>
             {(seg.page !== null || showSection || segDate) && (
               <div className="segment-meta-row">
@@ -223,7 +361,7 @@ export function SourceDetailCard({
                 {showSection && <small className="muted-copy">{seg.section}</small>}
                 {segDate && (
                   <small className="muted-copy" title={seg.available_at}>
-                    {isContext ? `记录于 ${segDate}` : `生效于 ${segDate}`}
+                    {isContext ? `记录收录于 ${segDate}` : `系统收录于 ${segDate}`}
                   </small>
                 )}
               </div>

@@ -11,7 +11,6 @@ import type {
   SourceDocumentView,
 } from '../services/memory-client.js';
 import { resolveAnchorFromSources } from '../services/workbench-services.js';
-import { formatUtcDateLabel } from '../services/validation.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,
@@ -45,6 +44,8 @@ import {
 import { InlineSynthesisBlock } from './InlineSynthesisBlock.js';
 import {
   filterSourcesByQueryAndKind,
+  formatSourceListDate,
+  InvalidSourceKindNotice,
   SourceDetailCard,
   SourceEmptyState,
   SourceKindFilterBar,
@@ -443,11 +444,11 @@ export function MemoryLibraryWorkspace({
   const currentEvent =
     visibleEvents.find((evt) => evt.event_id === activeEventId) ?? visibleEvents[0] ?? null;
 
-  const { visibleSources, counts: sourceCounts } = filterSourcesByQueryAndKind(
-    sources,
-    sourceQuery,
-    sourceKindFilter,
-  );
+  const {
+    visibleSources,
+    counts: sourceCounts,
+    invalidSourceCount,
+  } = filterSourcesByQueryAndKind(sources, sourceQuery, sourceKindFilter);
   const activeSource =
     visibleSources.find((s) => s.id === selectedSourceId) ?? visibleSources[0] ?? null;
 
@@ -908,6 +909,8 @@ export function MemoryLibraryWorkspace({
                 onChange={onSourceKindFilterChange}
               />
 
+              <InvalidSourceKindNotice count={invalidSourceCount} />
+
               {visibleSources.length === 0 ? (
                 <SourceEmptyState
                   sourceKindFilter={sourceKindFilter}
@@ -933,11 +936,8 @@ export function MemoryLibraryWorkspace({
                             <SourceKindTag kind={doc.source_kind} compact />
                             <small>{doc.kind_label}</small>
                           </div>
-                          <small className="muted-copy" title={doc.published_at ?? doc.available_at}>
-                            {formatUtcDateLabel(
-                              doc.source_kind === 'context' ? (doc.published_at ?? doc.available_at) : doc.published_at,
-                              doc.source_kind === 'context' ? '时间未注明' : '发布时间未注明',
-                            )}
+                          <small className="muted-copy" title={doc.available_at}>
+                            {formatSourceListDate(doc, asOf)}
                           </small>
                         </div>
                         <b>
@@ -950,7 +950,11 @@ export function MemoryLibraryWorkspace({
                   </aside>
 
                   {activeSource && (
-                    <SourceDetailCard source={activeSource} highlightedAnchor={highlightedAnchor} />
+                    <SourceDetailCard
+                      source={activeSource}
+                      highlightedAnchor={highlightedAnchor}
+                      asOf={asOf}
+                    />
                   )}
                 </div>
               )}

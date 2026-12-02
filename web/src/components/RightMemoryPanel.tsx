@@ -36,6 +36,7 @@ import {
 import { InlineSynthesisBlock } from './InlineSynthesisBlock.js';
 import {
   filterSourcesByQueryAndKind,
+  InvalidSourceKindNotice,
   SourceDetailCard,
   SourceEmptyState,
   SourceKindFilterBar,
@@ -462,11 +463,11 @@ export function RightMemoryPanel({
   const currentEvent =
     visibleEvents.find((evt) => evt.event_id === activeEventId) ?? visibleEvents[0] ?? null;
 
-  const { visibleSources, counts: sourceCounts } = filterSourcesByQueryAndKind(
-    sources,
-    sourceQuery,
-    sourceKindFilter,
-  );
+  const {
+    visibleSources,
+    counts: sourceCounts,
+    invalidSourceCount,
+  } = filterSourcesByQueryAndKind(sources, sourceQuery, sourceKindFilter);
   const activeSource =
     visibleSources.find((s) => s.id === selectedSourceId) ?? visibleSources[0] ?? null;
 
@@ -997,6 +998,8 @@ export function RightMemoryPanel({
               onChange={onSourceKindFilterChange}
             />
 
+            <InvalidSourceKindNotice count={invalidSourceCount} />
+
             {visibleSources.length === 0 ? (
               <SourceEmptyState
                 sourceKindFilter={sourceKindFilter}
@@ -1027,7 +1030,11 @@ export function RightMemoryPanel({
                 </div>
 
                 {activeSource && (
-                  <SourceDetailCard source={activeSource} highlightedAnchor={highlightedAnchor} />
+                  <SourceDetailCard
+                    source={activeSource}
+                    highlightedAnchor={highlightedAnchor}
+                    asOf={asOf}
+                  />
                 )}
               </>
             )}

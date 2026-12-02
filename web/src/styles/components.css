@@ -1436,6 +1436,47 @@
   border: 1px solid rgba(51, 65, 85, 0.18);
 }
 
+.source-kind-badge.is-unknown {
+  background: var(--status-disputed-bg);
+  color: var(--status-disputed-fg);
+  border: 1px solid rgba(180, 83, 9, 0.25);
+}
+
+.source-role-badge {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  padding: 2px 7px;
+  border-radius: 5px;
+  flex: none;
+}
+
+.source-role-badge.is-role-user {
+  background: var(--accent-slate-soft);
+  color: var(--accent-slate);
+  border: 1px solid rgba(51, 65, 85, 0.2);
+}
+
+.source-role-badge.is-role-assistant {
+  background: var(--status-pending-bg);
+  color: var(--status-pending-fg);
+  border: 1px solid rgba(180, 83, 9, 0.22);
+}
+
+.source-role-badge.is-role-neutral {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  border: 1px solid var(--border-hairline);
+}
+
+.source-role-badge.is-role-unknown {
+  background: var(--bg-canvas);
+  color: var(--text-muted);
+  border: 1px dashed var(--border-strong);
+}
+
 .source-pill-item {
   display: inline-flex;
   align-items: center;
@@ -1476,6 +1517,10 @@
 
 .evidence-section.is-context-user {
   border-left: 3px solid var(--accent-slate);
+}
+
+.evidence-section.is-context-neutral {
+  border-left: 3px solid var(--border-strong);
 }
 
 .evidence-section.is-assistant {

@@ -245,6 +245,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   );
   const [panelTab, setPanelTab] = useState<PanelTab>('activity');
   const [panelCompanyId, setPanelCompanyId] = useState<string | null>(null);
+  const panelCompanyIdRef = useRef<string | null>(null);
+  panelCompanyIdRef.current = panelCompanyId;
   const [asOf, setAsOf] = useState<string | null>(null);
   const asOfRef = useRef<string | null>(null);
   asOfRef.current = asOf;
@@ -630,6 +632,14 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     });
   };
 
+  // Major-01: Single unified reset for all provenance source view states on any context switch
+  const resetSourceViewState = () => {
+    setSourceKindFilter('all');
+    setSelectedSourceId('');
+    setHighlightedAnchor(null);
+    setSourceQuery('');
+  };
+
   const applyContextSwitch = (
     nextAsOf: string | null,
     opts?: { forceBumpEpoch?: boolean; keepDrawer?: boolean; cancelMessage?: string },
@@ -646,8 +656,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       asOfRef.current = nextAsOf;
       setAsOf(nextAsOf);
     }
-    // R4-01: Bind turn cancellation directly to epoch increment so company switches under asOf=null also cancel cleanly
+    // R4-01 & PR19 Major-01: Bind turn cancellation and source view state reset directly to epoch increment
     if (shouldInvalidateContext) {
+      resetSourceViewState();
       queryContextEpochRef.current += 1;
       cancelInFlightTurnsForContextSwitch(
         opts?.cancelMessage ??
@@ -698,6 +709,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
 
   const handleNewChat = () => {
     invalidateDrawerRequests();
+    resetSourceViewState();
     setSelectedMemoryId(null);
     setSelectedRecord(null);
     setActiveEventId(null);
@@ -706,10 +718,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     setActiveSessionId(next.id);
     activeSessionIdRef.current = next.id;
     setWorkspaceMode('chat');
+    panelCompanyIdRef.current = null;
     setPanelCompanyId(null);
     setHighlightedMemoryIds([]);
     setLatestCaptures([]);
-    setSourceKindFilter('all');
     setNotice('');
     setMobileNavOpen(false);
   };
@@ -721,7 +733,6 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       forceBumpEpoch: true,
       cancelMessage: '视图上下文已切换，原查询已取消。',
     });
-    setSourceKindFilter('all');
     setWorkspaceMode('library');
     setNotice('');
     setMobileNavOpen(false);
@@ -729,22 +740,25 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
 
   const handleSelectSession = (sessionId: string) => {
     invalidateDrawerRequests();
+    resetSourceViewState();
     setSelectedMemoryId(null);
     setSelectedRecord(null);
     setActiveEventId(null);
-    setSourceKindFilter('all');
     setWorkspaceMode('chat');
     setActiveSessionId(sessionId);
     activeSessionIdRef.current = sessionId;
     setMobileNavOpen(false);
     const target = sessions.find((s) => s.id === sessionId);
     if (target && target.mentioned_company_ids.length > 0) {
-      setPanelCompanyId(target.mentioned_company_ids[0]!);
+      const nextCid = target.mentioned_company_ids[0]!;
+      panelCompanyIdRef.current = nextCid;
+      setPanelCompanyId(nextCid);
       const lastAssistant = [...target.messages].reverse().find((m) => m.role === 'assistant');
       setHighlightedMemoryIds(lastAssistant?.recalled_memories?.map((m) => m.memory_id) ?? []);
       setLatestCaptures(lastAssistant?.auto_captures ?? []);
       setPanelTab('activity');
     } else {
+      panelCompanyIdRef.current = null;
       setPanelCompanyId(null);
       setHighlightedMemoryIds([]);
       setLatestCaptures([]);
@@ -835,6 +849,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
                 if (isStaleContext()) return;
                 if (activeSessionIdRef.current === targetSessionId) {
                   if (partial?.focus_company_id) {
+                    if (partial.focus_company_id !== panelCompanyIdRef.current) {
+                      resetSourceViewState();
+                      panelCompanyIdRef.current = partial.focus_company_id;
+                    }
                     setPanelCompanyId(partial.focus_company_id);
                     setLibraryCompanyId(partial.focus_company_id);
                   }
@@ -915,6 +933,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       setDataRevision((r) => r + 1);
       if (activeSessionIdRef.current === targetSessionId) {
         if (turn.focus_company_id) {
+          if (turn.focus_company_id !== panelCompanyIdRef.current) {
+            resetSourceViewState();
+            panelCompanyIdRef.current = turn.focus_company_id;
+          }
           setPanelCompanyId(turn.focus_company_id);
           setLibraryCompanyId(turn.focus_company_id);
         }
@@ -1181,6 +1203,11 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   };
 
   const handleStartChatForCompany = async (companyName: string) => {
+    invalidateDrawerRequests();
+    resetSourceViewState();
+    setSelectedMemoryId(null);
+    setSelectedRecord(null);
+    setActiveEventId(null);
     const next: ChatSessionView = {
       ...createEmptySession(sessionSeqRef.current++),
       title: `${companyName} · 专项研审对话`,
@@ -1670,7 +1697,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             onOpenMemoryRecord={(rec) => handleOpenMemoryRecord(rec, 0)}
             onOpenMemoryVersion={(cid, memId, ver) => void handleOpenMemoryVersion(cid, memId, ver)}
             onFocusCaptureEvent={(cid, eventId) => {
-              if (cid !== panelCompanyId) {
+              if (cid !== panelCompanyIdRef.current) {
+                panelCompanyIdRef.current = cid;
                 applyContextSwitch(asOfRef.current, {
                   forceBumpEpoch: true,
                   cancelMessage: '企业上下文已切换，原查询已取消。',
@@ -1715,15 +1743,13 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             onChangeMode={setPanelMode}
             onChangeTab={setPanelTab}
             onSelectCompany={(nextId) => {
+              panelCompanyIdRef.current = nextId;
               setPanelCompanyId(nextId);
               if (nextId) setLibraryCompanyId(nextId);
               applyContextSwitch(null, {
                 forceBumpEpoch: true,
                 cancelMessage: '企业上下文已切换，原查询已取消。',
               });
-              setSelectedSourceId('');
-              setHighlightedAnchor(null);
-              setSourceKindFilter('all');
             }}
             onChangeAsOf={(nextAsOf) => {
               applyContextSwitch(nextAsOf, {
@@ -1793,9 +1819,6 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
               forceBumpEpoch: true,
               cancelMessage: '企业上下文已切换，原查询已取消。',
             });
-            setSelectedSourceId('');
-            setHighlightedAnchor(null);
-            setSourceKindFilter('all');
           }}
           onChangeTab={setLibraryTab}
           onChangeAsOf={(nextAsOf) => {

@@ -1802,4 +1802,241 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     const r01Card2 = within(within(rightPanel).getByLabelText('来源详情')).getByText('R01').closest('article');
     expect(r01Card2?.className).toContain('highlighted');
   });
+
+  // ============================================================================
+  // PR #19 Round-1 Rectification Regression Tests (Major-01..03, Minor-01..02)
+  // ============================================================================
+
+  it('clears source filter, selected source, and anchor highlight across as_of, session, Agent company switch, and startChat (PR19 Major-01)', async () => {
+    const user = userEvent.setup();
+    render(createElement(App));
+
+    // 1. Open 旭阳新材 -> jump to R01 (highlighted) -> switch as_of to 2026-03-20 -> switch back to latest -> R01 MUST NOT stay highlighted!
+    const rightPanel = await openRightPanel(user);
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+    await user.click(await within(rightPanel).findByRole('button', { name: /集中度与依赖/ }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: /\[S2\].*R01/ }));
+
+    const r01Highlighted = within(within(rightPanel).getByLabelText('来源详情')).getByText('R01').closest('article');
+    expect(r01Highlighted?.className).toContain('highlighted');
+
+    // Switch as_of to 2026-03-20 (R01 not yet available), then back to latest -> stale highlight & selectedSourceId must be cleared
+    await user.selectOptions(within(rightPanel).getByLabelText('全局历史时间点'), '2026-03-20T23:59:59.000Z');
+    await waitFor(() => expect(within(rightPanel).getByText(/历史快照回放（截至 2026-03-20）/)).toBeTruthy());
+    await user.selectOptions(within(rightPanel).getByLabelText('全局历史时间点'), '');
+    await waitFor(() => expect(within(rightPanel).queryByText(/历史快照回放/)).toBeNull());
+
+    await user.click(within(rightPanel).getByRole('button', { name: /对话来源 \(1\)/ }));
+    const r01AfterReset = within(within(rightPanel).getByLabelText('来源详情')).getByText('R01').closest('article');
+    expect(r01AfterReset?.className).not.toContain('highlighted');
+
+    // 2. While filtered to 对话来源 on 旭阳新材, Agent auto-switches focus to 星澜光电装备 (0 context sources, 2 docs) -> filter MUST reset to 全部!
+    await sendChat(user, '星澜光电装备的核心业务和订单如何？');
+    await user.click(await within(rightPanel).findByRole('tab', { name: /^出处/ }));
+    expect(within(rightPanel).getByRole('button', { name: '全部 (2)' }).getAttribute('aria-pressed')).toBe('true');
+    expect(within(rightPanel).queryByText('暂无对话来源记录')).toBeNull();
+    expect(within(rightPanel).getByLabelText('来源详情')).toBeTruthy();
+
+    // 3. Filter to 对话来源 (0) on 星澜, then switch to a preset session -> filter resets to 全部
+    await user.click(within(rightPanel).getByRole('button', { name: '对话来源 (0)' }));
+    expect(within(rightPanel).getByText('暂无对话来源记录')).toBeTruthy();
+    const sidebar = screen.getByLabelText('对话会话侧栏');
+    await user.click(within(sidebar).getByRole('button', { name: /旭阳新材 · 2025 年报与问询排查/ }));
+    await user.click(await within(rightPanel).findByRole('tab', { name: /^出处/ }));
+    expect(within(rightPanel).getByRole('button', { name: '全部 (7)' }).getAttribute('aria-pressed')).toBe('true');
+
+    // 4. Filter to 对话来源 on 旭阳新材, then open Library and click 发起对话 for 星澜光电装备 -> filter resets to 全部
+    await user.click(within(rightPanel).getByRole('button', { name: '对话来源 (1)' }));
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /星澜光电装备/ }));
+    await user.click(await within(library).findByRole('button', { name: '发起对话' }));
+    const rightPanelAfterStart = screen.getByLabelText('企业记忆面板');
+    await user.click(await within(rightPanelAfterStart).findByRole('tab', { name: /^出处/ }));
+    expect(within(rightPanelAfterStart).getByRole('button', { name: '全部 (2)' }).getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('governs context trust strictly by structural role, separates available_at from published_at under as_of, and rejects unknown source_kind (PR19 Major-02, Major-03, Minor-01)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+
+    const customServices: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        listSources: async (companyId, asOf, signal) => {
+          const orig = await base.query.listSources(companyId, asOf, signal);
+          if (companyId !== 'COMP-XINGLAN' || orig.status !== 'OK' || !orig.data) return orig;
+          return {
+            status: 'OK',
+            data: [
+              // Document with published_at: null
+              {
+                id: 'XL-DOC-NULL-PUB',
+                company_id: 'COMP-XINGLAN',
+                source_kind: 'document',
+                document_type: 'other',
+                kind_label: '现场备忘',
+                title: '未注明发布日期的调研附件',
+                published_at: null,
+                available_at: '2026-03-10T09:00:00.000Z',
+                report_period: null,
+                synthetic_note: '',
+                segments: [
+                  {
+                    anchor: 'D01',
+                    source_ref: { kind: 'document_chunk', document_id: 'XL-DOC-NULL-PUB', chunk_id: 'C1' },
+                    title: '设备交付说明',
+                    page: 2,
+                    section: '产能交付',
+                    available_at: '2026-03-10T09:00:00.000Z',
+                    text: '设备处于验证阶段。',
+                  },
+                ],
+              },
+              // Context with system, tool, undefined role, and mismatched role vs speaker_label
+              {
+                id: 'XL-CTX-ROLES',
+                company_id: 'COMP-XINGLAN',
+                source_kind: 'context',
+                document_type: 'research_record',
+                kind_label: '混合上下文',
+                title: '多角色上下文信任边界测试',
+                published_at: '2026-04-14T08:00:00.000Z',
+                available_at: '2026-03-05T10:00:00.000Z',
+                report_period: null,
+                synthetic_note: '',
+                segments: [
+                  {
+                    anchor: 'C01',
+                    source_ref: { kind: 'context_message', context_id: 'XL-CTX-ROLES', message_id: 'M1' },
+                    title: '伪装人工标签的 AI 消息',
+                    page: null,
+                    section: null,
+                    role: 'assistant',
+                    speaker_label: '人工审查员',
+                    available_at: '2026-03-05T10:00:00.000Z',
+                    text: 'AI 归纳内容。',
+                  },
+                  {
+                    anchor: 'C02',
+                    source_ref: { kind: 'context_message', context_id: 'XL-CTX-ROLES', message_id: 'M2' },
+                    title: '系统调度记录',
+                    page: null,
+                    section: null,
+                    role: 'system',
+                    available_at: '2026-03-05T10:05:00.000Z',
+                    text: '系统自动拉取公告列表。',
+                  },
+                  {
+                    anchor: 'C03',
+                    source_ref: { kind: 'context_message', context_id: 'XL-CTX-ROLES', message_id: 'M3' },
+                    title: '工具查询返回',
+                    page: null,
+                    section: null,
+                    role: 'tool',
+                    available_at: '2026-03-05T10:10:00.000Z',
+                    text: '工商接口返回原始 JSON 摘要。',
+                  },
+                  {
+                    anchor: 'C04',
+                    source_ref: { kind: 'context_message', context_id: 'XL-CTX-ROLES', message_id: 'M4' },
+                    title: '缺失结构化角色的消息',
+                    page: null,
+                    section: null,
+                    available_at: '2026-03-05T10:15:00.000Z',
+                    text: '未标注角色的摘录。',
+                  },
+                  {
+                    anchor: 'C05',
+                    source_ref: { kind: 'context_message', context_id: 'XL-CTX-ROLES', message_id: 'M5' },
+                    title: '异常标签的用户消息',
+                    page: null,
+                    section: null,
+                    role: 'user',
+                    speaker_label: 'AI 助手（辅助整理）',
+                    available_at: '2026-03-05T10:20:00.000Z',
+                    text: '用户输入记录。',
+                  },
+                ],
+              },
+              // Invalid runtime source_kind -> MUST be rejected from document count/list & trigger alert!
+              {
+                id: 'XL-UNKNOWN-KIND',
+                company_id: 'COMP-XINGLAN',
+                source_kind: 'work_record' as unknown as 'document',
+                document_type: 'other',
+                kind_label: '未知原始类型',
+                title: '非法未映射来源',
+                published_at: null,
+                available_at: '2026-03-10T09:00:00.000Z',
+                report_period: null,
+                synthetic_note: '',
+                segments: [],
+              },
+            ],
+          };
+        },
+      },
+    };
+
+    render(createElement(App, { services: customServices }));
+
+    // 1. Historical as_of = 2026-03-20 on 旭阳新材 CTX-001 (published_at=2026-04-14 > as_of, available_at=2026-03-05)
+    const rightPanel = await openRightPanel(user);
+    await openPanelCompany(user, rightPanel, /旭阳新材/);
+    await user.selectOptions(within(rightPanel).getByLabelText('全局历史时间点'), '2026-03-20T23:59:59.000Z');
+    await waitFor(() => expect(within(rightPanel).getByText(/历史快照回放（截至 2026-03-20）/)).toBeTruthy());
+    await user.click(await within(rightPanel).findByRole('tab', { name: /^出处/ }));
+    await user.click(within(rightPanel).getByRole('button', { name: '对话来源 (1)' }));
+
+    const histDetail = within(rightPanel).getByLabelText('来源详情');
+    expect(within(histDetail).getByText('收录时间：2026-03-05')).toBeTruthy();
+    // Future published_at (2026-04-14) MUST NOT leak under 2026-03-20 historical cutoff!
+    expect(within(histDetail).queryByText(/2026-04-14/)).toBeNull();
+
+    // 2. Switch to 星澜光电装备 -> verify unknown source_kind alert, published_at: null, and structural role governance
+    await user.selectOptions(within(rightPanel).getByLabelText('记忆面板切换企业'), 'COMP-XINGLAN');
+    await user.click(await within(rightPanel).findByRole('tab', { name: /^出处/ }));
+
+    // Unknown source_kind is excluded from all/document/context counts (1 doc + 1 ctx = 2) and triggers alert
+    expect(within(rightPanel).getByRole('button', { name: '全部 (2)' })).toBeTruthy();
+    expect(within(rightPanel).getByRole('button', { name: '文档资料 (1)' })).toBeTruthy();
+    expect(within(rightPanel).getByRole('button', { name: '对话来源 (1)' })).toBeTruthy();
+    expect(within(rightPanel).getByRole('alert').textContent).toContain('检测到 1 条未识别类型的来源记录');
+    expect(within(rightPanel).queryByText('非法未映射来源')).toBeNull();
+
+    // Document with published_at: null shows 发布时间未注明 & 系统收录于 (never 生效于!)
+    const docDetail = within(rightPanel).getByLabelText('来源详情');
+    expect(within(docDetail).getByText('发布时间：发布时间未注明')).toBeTruthy();
+    expect(within(docDetail).getByText('系统收录于 2026-03-10')).toBeTruthy();
+    expect(within(docDetail).queryByText(/生效于/)).toBeNull();
+
+    // Context with mixed roles: structural role governs trust, NOT speaker_label!
+    await user.click(within(rightPanel).getByRole('button', { name: '对话来源 (1)' }));
+    const ctxDetail = within(rightPanel).getByLabelText('来源详情');
+    expect(within(ctxDetail).getByText(/系统、工具及未识别角色记录不授予人工可信标签/)).toBeTruthy();
+
+    const c01 = within(ctxDetail).getByText('C01').closest('article')!;
+    expect(c01.className).toContain('is-assistant');
+    expect(within(c01).getByText('AI 辅助整理（非独立事实证据）')).toBeTruthy();
+
+    const c02 = within(ctxDetail).getByText('C02').closest('article')!;
+    expect(c02.className).toContain('is-context-neutral');
+    expect(c02.className).not.toContain('is-context-user');
+    expect(within(c02).getByText('系统记录（非人工证据）')).toBeTruthy();
+
+    const c03 = within(ctxDetail).getByText('C03').closest('article')!;
+    expect(c03.className).toContain('is-context-neutral');
+    expect(within(c03).getByText('工具返回（非人工证据）')).toBeTruthy();
+
+    const c04 = within(ctxDetail).getByText('C04').closest('article')!;
+    expect(c04.className).toContain('is-context-neutral');
+    expect(within(c04).getByText('未识别角色来源（未授予人工信任）')).toBeTruthy();
+
+    const c05 = within(ctxDetail).getByText('C05').closest('article')!;
+    expect(c05.className).toContain('is-context-user');
+    expect(within(c05).getByText('用户 / 人工记录')).toBeTruthy();
+  });
 });
