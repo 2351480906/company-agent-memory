@@ -20,7 +20,7 @@ const MAX_META_LABEL_CHARS = 120;
 
 export const DEFAULT_UPDATE_PROMPT_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  '../../prompts/update_v1.0.md',
+  '../../prompts/update_v1.1.md',
 );
 
 export function loadUpdateSystemPromptFromFile(

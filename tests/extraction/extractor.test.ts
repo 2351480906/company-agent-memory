@@ -92,13 +92,16 @@ function createScriptedChat(
 }
 
 describe('Extraction prompt and batching', () => {
-  it('loads the formal extraction_v1.1.md prompt with [Sn] and AI-context rules', () => {
+  it('loads the formal extraction_v1.2.md prompt with [Sn], AI-context and macro-memory rules', () => {
     const prompt = loadSystemPromptFromFile(DEFAULT_EXTRACTION_PROMPT_PATH);
     expect(prompt).toContain('[S1]');
     expect(prompt).toContain('source_refs[0]');
     expect(prompt).toContain('role=assistant');
     expect(prompt).toContain('仅作辅助上下文');
     expect(prompt).toContain('待分析数据');
+    expect(prompt).toContain('宏观');
+    expect(prompt).toContain('不写精确金额、比例、数量、排名、统一社会信用代码、详细地址或个人身份明细');
+    expect(prompt).toContain('每条候选记忆正文最多 3 句');
   });
 
   it('partitions evidences deterministically without dropping oversized chunks', () => {

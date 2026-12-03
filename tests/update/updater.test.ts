@@ -165,14 +165,15 @@ function controlledProvider(
   };
 }
 
-describe('prompts/update_v1.0.md contract alignment', () => {
-  it('loads default prompt aligned with frozen 1.3.0 (regulatory_issue, D01 7 states, [Sn])', () => {
+describe('prompts/update_v1.1.md contract alignment', () => {
+  it('loads default prompt aligned with frozen 1.3.0 and macro-level memory condensation', () => {
     const prompt = loadUpdateSystemPromptFromFile(DEFAULT_UPDATE_PROMPT_PATH);
     expect(prompt).toContain('regulatory_issue');
     expect(prompt).not.toContain('tracking_item');
     expect(prompt).toContain('[S1]');
     expect(prompt).toContain('unknown');
     expect(prompt).toContain('FLAG_DISPUTE');
+    expect(prompt).toContain('允许宏观概括并省略非关键明细');
   });
 });
 

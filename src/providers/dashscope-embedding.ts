@@ -2,7 +2,7 @@ import { EmbeddingUnavailableError, type EmbeddingDescriptor, type EmbeddingProv
 
 export interface DashScopeEmbeddingConfig {
   endpoint: string;
-  model: 'text-embedding-v4';
+  model: 'text-embedding-v4' | 'qwen3.7-text-embedding';
   revision: string;
   runtime: string;
   dimensions: number;
@@ -10,15 +10,22 @@ export interface DashScopeEmbeddingConfig {
   timeoutMs?: number;
 }
 
-const model = 'text-embedding-v4' as const;
-const maxInputs = 10;
-const allowedDimensions = new Set([64, 128, 256, 512, 768, 1024, 1536, 2048]);
+const v4Model = 'text-embedding-v4' as const;
+const qwen37Model = 'qwen3.7-text-embedding' as const;
+const v4MaxInputs = 10;
+const qwen37MaxInputs = 20;
+const v4Dimensions = new Set([64, 128, 256, 512, 768, 1024, 1536, 2048]);
+const qwen37Dimensions = new Set([256, 512, 768, 1024, 1536, 2048, 2560]);
 const probeText = 'Company memory embedding readiness probe.';
-const endpointUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings';
+const v4Endpoint = 'https://dashscope.aliyuncs.com/compatible-mode/v1/embeddings';
+const qwen37EndpointPattern = /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.cn-beijing\.maas\.aliyuncs\.com\/compatible-mode\/v1\/embeddings$/;
 
-function approvedEndpoint(value: string): URL {
+function approvedEndpoint(value: string, model: DashScopeEmbeddingConfig['model']): URL {
   const url = new URL(value);
-  if (url.href !== endpointUrl || url.username || url.password || url.search || url.hash) {
+  const approved = model === v4Model
+    ? url.href === v4Endpoint
+    : qwen37EndpointPattern.test(url.href);
+  if (!approved || url.username || url.password || url.search || url.hash) {
     throw new Error('DashScope embedding endpoint must be the approved HTTPS embeddings URL');
   }
   return url;
@@ -32,14 +39,15 @@ export class DashScopeEmbeddingProvider implements EmbeddingProvider {
   private probing: Promise<void> | undefined;
 
   constructor(config: DashScopeEmbeddingConfig) {
-    this.endpoint = approvedEndpoint(config.endpoint);
-    if (config.model !== model || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(config.revision)) throw new Error('Invalid DashScope model or vector generation revision');
+    this.endpoint = approvedEndpoint(config.endpoint, config.model);
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(config.revision)) throw new Error('Invalid DashScope model or vector generation revision');
     if (config.runtime !== 'dashscope') throw new Error('DashScope runtime must be dashscope');
-    if (!allowedDimensions.has(config.dimensions)) throw new Error('Unsupported text-embedding-v4 dimensions');
+    const allowedDimensions = config.model === qwen37Model ? qwen37Dimensions : v4Dimensions;
+    if (!allowedDimensions.has(config.dimensions)) throw new Error(`Unsupported ${config.model} dimensions`);
     if (!config.apiKey.trim()) throw new Error('DashScope API key is required');
     this.apiKey = config.apiKey;
     this.descriptor = Object.freeze({
-      model, revision: config.revision, runtime: config.runtime, dimensions: config.dimensions,
+      model: config.model, revision: config.revision, runtime: config.runtime, dimensions: config.dimensions,
       document_recipe: 'qwen3-document-plain-v1', query_recipe: 'qwen3-query-instruct-v1',
     });
     this.timeoutMs = config.timeoutMs ?? 30_000;
@@ -48,6 +56,7 @@ export class DashScopeEmbeddingProvider implements EmbeddingProvider {
 
   async embed(texts: readonly string[]): Promise<readonly number[][]> {
     if (!texts.length) return [];
+    const maxInputs = this.descriptor.model === qwen37Model ? qwen37MaxInputs : v4MaxInputs;
     if (texts.length > maxInputs) throw new EmbeddingUnavailableError(`DashScope accepts at most ${maxInputs} inputs per request`);
     if (!this.probing) {
       this.probing = this.request([probeText]).then(() => undefined).catch(error => {
@@ -64,13 +73,13 @@ export class DashScopeEmbeddingProvider implements EmbeddingProvider {
       const response = await fetch(this.endpoint, {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(this.timeoutMs),
         headers: { 'content-type': 'application/json', accept: 'application/json', authorization: `Bearer ${this.apiKey}` },
-        body: JSON.stringify({ model, input: [...texts], dimensions: this.descriptor.dimensions, encoding_format: 'float' }),
+        body: JSON.stringify({ model: this.descriptor.model, input: [...texts], dimensions: this.descriptor.dimensions, encoding_format: 'float' }),
       });
       if (!response.ok || response.status >= 300) throw new Error('DashScope returned non-success or redirect');
       const payload: unknown = await response.json();
       if (!payload || typeof payload !== 'object') throw new Error('Malformed embedding response');
       const envelope = payload as { model?: unknown; data?: unknown };
-      if (envelope.model !== model || !Array.isArray(envelope.data) || envelope.data.length !== texts.length) throw new Error('Embedding model or response count mismatch');
+      if (envelope.model !== this.descriptor.model || !Array.isArray(envelope.data) || envelope.data.length !== texts.length) throw new Error('Embedding model or response count mismatch');
       const vectors: number[][] = [];
       const seen = new Set<number>();
       for (const item of envelope.data) {

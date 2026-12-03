@@ -40,6 +40,23 @@ export function parseWorkbenchHostConfig(value: unknown): WorkbenchHostConfig {
   return workbenchHostConfigSchema.parse(value);
 }
 
+export function formatWorkbenchStartupFailure(error: unknown, secrets: readonly (string | undefined)[] = []): string {
+  if (error instanceof z.ZodError) {
+    const issues = error.issues.map(issue => {
+      const path = issue.path.join('.') || 'config';
+      return issue.code === 'unrecognized_keys'
+        ? `${path}:unknown_keys(${issue.keys.join(',')})`
+        : `${path}:${issue.code}`;
+    });
+    return `ZodError: Invalid workbench host configuration (${issues.join(', ')})`;
+  }
+  const name = error instanceof Error ? error.name : 'Error';
+  let message = error instanceof Error ? error.message : 'Unknown startup failure';
+  for (const secret of secrets) if (secret) message = message.replaceAll(secret, '[REDACTED]');
+  message = message.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]');
+  return `${name}: ${message}`;
+}
+
 export interface WorkbenchHost {
   origin: string;
   close(): Promise<void>;
@@ -96,5 +113,9 @@ export async function main(): Promise<void> {
 }
 
 if (process.argv[1] && isAbsolute(process.argv[1]) && process.argv[1] === fileURLToPath(import.meta.url)) {
-  main().catch(() => { process.stderr.write('Workbench host failed; check trusted configuration and local services\n'); process.exitCode = 1; });
+  main().catch(error => {
+    const details = formatWorkbenchStartupFailure(error, [process.env.DEEPSEEK_API_KEY, process.env.QWEN_EMBEDDING_API_KEY]);
+    process.stderr.write(`Workbench host failed: ${details}\n`);
+    process.exitCode = 1;
+  });
 }

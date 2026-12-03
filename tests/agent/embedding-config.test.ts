@@ -9,6 +9,14 @@ const cloudEnvironment = {
   QWEN_EMBEDDING_RUNTIME: 'dashscope',
   QWEN_EMBEDDING_API_KEY: 'test-secret',
 };
+const qwen37Environment = {
+  QWEN_EMBEDDING_MODEL: 'qwen3.7-text-embedding',
+  QWEN_EMBEDDING_WORKSPACE_ID: 'ws-demo',
+  QWEN_EMBEDDING_REVISION: 'qwen3.7-generation-2026-12',
+  QWEN_EMBEDDING_DIMENSIONS: '2560',
+  QWEN_EMBEDDING_RUNTIME: 'dashscope',
+  QWEN_EMBEDDING_API_KEY: 'test-secret',
+};
 
 describe('trusted embedding provider configuration', () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -16,6 +24,17 @@ describe('trusted embedding provider configuration', () => {
   it('selects DashScope only when the trusted host explicitly selects it', () => {
     const provider = createEmbeddingProvider({ allow_model_outbound: true, embedding_provider: 'dashscope' }, cloudEnvironment);
     expect(provider?.descriptor).toMatchObject({ model: 'text-embedding-v4', revision: 'text-embedding-v4', runtime: 'dashscope', dimensions: 1024 });
+  });
+
+  it('selects qwen3.7 with a derived Beijing workspace endpoint when explicitly configured', () => {
+    const provider = createEmbeddingProvider({ allow_model_outbound: true, embedding_provider: 'dashscope' }, qwen37Environment);
+    expect(provider?.descriptor).toMatchObject({ model: 'qwen3.7-text-embedding', revision: 'qwen3.7-generation-2026-12', runtime: 'dashscope', dimensions: 2560 });
+  });
+
+  it('rejects an invalid DashScope workspace identifier before creating the provider', () => {
+    expect(() => createEmbeddingProvider({ allow_model_outbound: true, embedding_provider: 'dashscope' }, {
+      ...qwen37Environment, QWEN_EMBEDDING_WORKSPACE_ID: 'ws-demo.example.com/path',
+    })).toThrow(/workspace|endpoint/i);
   });
 
   it('rejects ambiguous host and cloud environment configuration before any cloud request', async () => {

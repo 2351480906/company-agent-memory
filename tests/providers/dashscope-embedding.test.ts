@@ -90,3 +90,39 @@ describe('DashScope text-embedding-v4 provider', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('DashScope qwen3.7-text-embedding provider', () => {
+  it('uses the workspace-compatible endpoint and accepts the model dimension contract', async () => {
+    const endpoint = 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/embeddings';
+    const provider = new DashScopeEmbeddingProvider({
+      endpoint, model: 'qwen3.7-text-embedding', revision: 'qwen3.7-generation-2026-12', runtime: 'dashscope', dimensions: 2560, apiKey: 'test-secret',
+    });
+    const calls: { url: string; body: unknown }[] = [];
+    vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+      calls.push({ url: String(url), body: JSON.parse(String(init.body)) });
+      const body = JSON.parse(String(init.body)) as { input: string[] };
+      return response(body.input, 'qwen3.7-text-embedding', 2560);
+    });
+
+    const vectors = await provider.embed(['first']);
+
+    expect(vectors[0]).toHaveLength(2560);
+    expect(calls[1]).toEqual({
+      url: endpoint,
+      body: { model: 'qwen3.7-text-embedding', input: ['first'], dimensions: 2560, encoding_format: 'float' },
+    });
+    expect(provider.descriptor).toMatchObject({ model: 'qwen3.7-text-embedding', dimensions: 2560, runtime: 'dashscope' });
+  });
+
+  it('accepts up to twenty inputs, the documented qwen3.7 batch size', async () => {
+    const provider = new DashScopeEmbeddingProvider({
+      endpoint: 'https://ws-demo.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/embeddings',
+      model: 'qwen3.7-text-embedding', revision, runtime: 'dashscope', dimensions: 256, apiKey: 'test-secret',
+    });
+    vi.stubGlobal('fetch', async (_url: URL, init: RequestInit) => {
+      const body = JSON.parse(String(init.body)) as { input: string[] };
+      return response(body.input, 'qwen3.7-text-embedding', 256);
+    });
+    await expect(provider.embed(Array.from({ length: 20 }, (_, index) => String(index)))).resolves.toHaveLength(20);
+  });
+});

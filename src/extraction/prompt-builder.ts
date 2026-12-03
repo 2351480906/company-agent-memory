@@ -37,7 +37,7 @@ const MAX_META_LABEL_CHARS = 120;
 
 export const DEFAULT_EXTRACTION_PROMPT_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  '../../prompts/extraction_v1.1.md',
+  '../../prompts/extraction_v1.2.md',
 );
 
 export function loadSystemPromptFromFile(filePath: string = DEFAULT_EXTRACTION_PROMPT_PATH): string {

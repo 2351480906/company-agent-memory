@@ -1,5 +1,5 @@
 import { Agent } from '@earendil-works/pi-agent-core';
-import { createModels } from '@earendil-works/pi-ai';
+import { createModels, type Usage } from '@earendil-works/pi-ai';
 import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
 import type { ChatCompletionProvider, ChatCompletionRequest } from './llm-chat.js';
 
@@ -7,11 +7,13 @@ import type { ChatCompletionProvider, ChatCompletionRequest } from './llm-chat.j
 export class PiDeepSeekChatProvider implements ChatCompletionProvider {
   readonly model: string;
   private readonly apiKey: string;
+  private readonly onUsage: ((usage: { model: string; input: number; output: number; total_tokens: number; cost: Usage['cost'] }) => void) | undefined;
 
-  constructor(options: { apiKey: string; model?: string }) {
+  constructor(options: { apiKey: string; model?: string; onUsage?: (usage: { model: string; input: number; output: number; total_tokens: number; cost: Usage['cost'] }) => void }) {
     if (!options.apiKey.trim()) throw new Error('DeepSeek API key is required');
     this.apiKey = options.apiKey.trim();
     this.model = options.model ?? 'deepseek-flash';
+    this.onUsage = options.onUsage;
   }
 
   async complete(request: ChatCompletionRequest): Promise<string> {
@@ -33,6 +35,11 @@ export class PiDeepSeekChatProvider implements ChatCompletionProvider {
     if (!last || last.role !== 'assistant' || last.stopReason !== 'stop') throw new Error('DeepSeek did not complete the answer');
     const answer = last.content.filter(part => part.type === 'text').map(part => part.text).join('');
     if (!answer.trim()) throw new Error('DeepSeek returned an empty answer');
+    try {
+      this.onUsage?.({ model: this.model, input: last.usage.input, output: last.usage.output, total_tokens: last.usage.totalTokens, cost: last.usage.cost });
+    } catch {
+      // Usage observers must not change the provider's answer behavior.
+    }
     return answer;
   }
 }

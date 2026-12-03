@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
-import { parseWorkbenchHostConfig } from '../../src/agent/workbench-host.js';
+import { formatWorkbenchStartupFailure, parseWorkbenchHostConfig } from '../../src/agent/workbench-host.js';
 
 const valid = {
   root: join(tmpdir(), 'workbench-memory'),
@@ -18,5 +18,21 @@ describe('trusted workbench host config', () => {
     expect(() => parseWorkbenchHostConfig({ ...valid, allow_model_outbound: 'true' })).toThrow();
     expect(() => parseWorkbenchHostConfig({ ...valid, auth: { ...valid.auth, authorized_company_ids: ['other-company'] } })).toThrow();
     expect(() => parseWorkbenchHostConfig({ ...valid, unknown: 'untrusted' })).toThrow();
+  });
+});
+
+describe('workbench startup diagnostics', () => {
+  it('shows actionable startup errors while redacting configured API keys', () => {
+    expect(formatWorkbenchStartupFailure(new Error('invalid setting near deepseek-secret'), ['deepseek-secret']))
+      .toBe('Error: invalid setting near [REDACTED]');
+  });
+
+  it('reports host config issue paths without printing supplied company values', () => {
+    let failure: unknown;
+    try { parseWorkbenchHostConfig({ ...valid, company_name: 'confidential-company-name' }); }
+    catch (error) { failure = error; }
+    const details = formatWorkbenchStartupFailure(failure);
+    expect(details).toContain('company_name');
+    expect(details).not.toContain('confidential-company-name');
   });
 });
