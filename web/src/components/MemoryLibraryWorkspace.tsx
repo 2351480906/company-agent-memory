@@ -58,6 +58,7 @@ export type LibraryTab = 'profile' | 'evolution' | 'sources';
 export function MemoryLibraryWorkspace({
   companies,
   companyCards,
+  companyCardsWarning = null,
   selectedCompanyId,
   activeTab,
   asOf,
@@ -102,6 +103,7 @@ export function MemoryLibraryWorkspace({
 }: {
   companies: CompanyOverview[];
   companyCards: CompanyCardSummaryView[];
+  companyCardsWarning?: string | null;
   selectedCompanyId: string | null;
   activeTab: LibraryTab;
   asOf: string | null;
@@ -260,6 +262,10 @@ export function MemoryLibraryWorkspace({
           </div>
         )}
 
+        {companyCardsWarning && (
+          <div className="edit-warning" role="alert">{companyCardsWarning}</div>
+        )}
+
         <div className="library-scroll">
           <div className="library-wall-container">
             <div className="wall-intro">
@@ -370,7 +376,9 @@ export function MemoryLibraryWorkspace({
 
             {filteredCards.length === 0 && (
               <div className="panel-card empty-state">
-                <b>未找到匹配企业</b>
+                {companyCardsWarning
+                  ? <><b>企业卡片暂不可用</b><p>{companyCardsWarning}</p></>
+                  : <b>未找到匹配企业</b>}
               </div>
             )}
           </div>

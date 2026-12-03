@@ -149,8 +149,8 @@ export function mapProfile(rawProfile: unknown, rawEvents: unknown, company: Com
   });
   const activeTopics = new Set(activeMemories.map((item) => item.topic_key));
   const gaps = Object.values(TOPIC_MAP).filter((topic) => !activeTopics.has(topic.key)).map((topic) => ({ category: topic.category, topic_key: topic.key, label: topic.label, is_core_p0: Boolean(topic.isCoreP0) }));
-  const libraryRecords = visible.map((snapshot) => mapRecord(events, snapshot.memory_id, company.company_id));
-  const records = libraryRecords.filter((record) => record.current.lifecycle_status === 'active');
+  const libraryRecords = visible.map((snapshot) => mapRecord(events, snapshot.memory_id, company.company_id, undefined, undefined, asOf));
+  const records = activeMemories.map((snapshot) => mapRecord(events, snapshot.memory_id, company.company_id, undefined, undefined, asOf));
   const latestEvent = [...events].sort((a, b) => b.changed_at.localeCompare(a.changed_at))[0] ?? null;
   const coreTotal = CORE_P0_TOPICS.length;
   const coreCovered = CORE_P0_TOPICS.filter((topic) => activeTopics.has(topic.key)).length;

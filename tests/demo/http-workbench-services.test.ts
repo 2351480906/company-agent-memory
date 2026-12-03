@@ -99,6 +99,35 @@ describe('HTTP WorkbenchServices', () => {
     expect(exported.data?.content).toContain('- 原始来源有争议，尚未核实');
   });
 
+  it('keeps PARTIAL formal Profile memories aligned with source_memories while exposing all verified historical snapshots for filters', async () => {
+    const asOf = '2026-01-02T00:00:00.000Z';
+    const additionalEvent = {
+      ...trustedEvent,
+      event_id: 'event_2', operation_id: 'op_2', memory_id: 'mem_2', changed_at: asOf,
+      snapshot: {
+        ...trustedSnapshot,
+        memory_id: 'mem_2', changed_at: asOf,
+        metadata: { ...trustedSnapshot.metadata, memory_id: 'mem_2', updated_at: asOf, title: '额外已核验记忆' },
+      },
+    };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => trustedDirectory })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_profile', status: 'PARTIAL', data: {
+        company_id: 'company-1', generated_at: asOf, as_of: asOf,
+        source_memories: [{ memory_id: 'mem_1', version: 1 }], body: '正式画像只引用mem_1。', information_gaps: ['mem_2证据不可用'], stale: false,
+      }, error: { code: 'SOURCE_UNAVAILABLE', message: '部分画像证据缺失', retryable: true } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events', status: 'OK', data: { events: [trustedEvent, additionalEvent] } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    const result = await services.query.getCompanyProfile('company-1', asOf);
+    expect(result.status).toBe('PARTIAL');
+    expect(result.data?.memories.map((record) => record.memory_id)).toEqual(['mem_1']);
+    expect(result.data?.library_memories.map((record) => record.memory_id)).toEqual(['mem_1', 'mem_2']);
+    expect(result.data?.memories.every((record) => record.is_as_of_historical)).toBe(true);
+    expect(result.data?.library_memories.every((record) => record.is_as_of_historical)).toBe(true);
+    expect(result.data?.backend_information_gaps).toEqual(['mem_2证据不可用']);
+  });
+
   it('does not invoke synthesis on automatic page load and only posts after an explicit request', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })

@@ -221,6 +221,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const [companyCards, setCompanyCards] = useState<CompanyCardSummaryView[]>(
     () => initialSnapshot?.companyCards ?? [],
   );
+  const [companyCardsWarning, setCompanyCardsWarning] = useState<string | null>(null);
   const [dataRevision, setDataRevision] = useState(0);
 
   // Dual-entry synergy: default 'chat' home + Enterprise Memory Library (defaults to Multi-Company Card Wall)
@@ -348,6 +349,11 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         }
         if ((cardsRes.status === 'OK' || cardsRes.status === 'PARTIAL') && cardsRes.data) {
           setCompanyCards(cardsRes.data);
+          setCompanyCardsWarning(cardsRes.status === 'PARTIAL'
+            ? `企业卡片部分加载：${cardsRes.error?.message ?? '部分企业数据不可用。'}`
+            : null);
+        } else {
+          setCompanyCardsWarning(`企业卡片加载失败：${cardsRes.error?.message ?? cardsRes.status}`);
         }
         if ((sessRes.status === 'OK' || sessRes.status === 'PARTIAL') && sessRes.data) {
           setSessions((prev) => {
@@ -359,6 +365,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       } catch (err) {
         if (!cancelled && !isAbortError(err)) {
           setNotice(err instanceof Error ? `初始化加载失败：${err.message}` : '初始化加载失败，请稍后重试。');
+          setCompanyCardsWarning(`企业卡片加载失败：${err instanceof Error ? err.message : '网络或服务请求异常'}`);
         }
       }
     })();
@@ -376,12 +383,18 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     void services.query
       .listCompanyCardSummaries(controller.signal)
       .then((res) => {
-        if (!cancelled && (res.status === 'OK' || res.status === 'PARTIAL') && res.data) {
+        if (cancelled) return;
+        if ((res.status === 'OK' || res.status === 'PARTIAL') && res.data) {
           setCompanyCards(res.data);
+          setCompanyCardsWarning(res.status === 'PARTIAL'
+            ? `企业卡片部分加载：${res.error?.message ?? '部分企业数据不可用。'}`
+            : null);
+        } else {
+          setCompanyCardsWarning(`企业卡片加载失败：${res.error?.message ?? res.status}`);
         }
       })
-      .catch(() => {
-        // Swallow non-fatal background refresh failure so active interaction stays responsive
+      .catch((error) => {
+        if (!cancelled) setCompanyCardsWarning(`企业卡片加载失败：${error instanceof Error ? error.message : '网络或服务请求异常'}`);
       });
     return () => {
       cancelled = true;
@@ -556,6 +569,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     const effectAsOf = asOf;
     const effectEpoch = queryContextEpochRef.current;
     let cancelled = false;
+    setSelectedRecord(null);
+    setDrawerSources([]);
     setDrawerReadWarning(null);
     void Promise.allSettled([
       services.query.getMemoryRecord(drawerCompanyId, selectedMemoryId, effectAsOf, controller.signal),
@@ -570,11 +585,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         return;
       }
       const warnings: string[] = [];
+      let recordLoaded = false;
       if (recSettled.status === 'fulfilled') {
         const recRes = recSettled.value;
-        setSelectedRecord(
-          recRes.status === 'OK' || recRes.status === 'PARTIAL' ? (recRes.data ?? null) : null,
-        );
+        const record = recRes.status === 'OK' || recRes.status === 'PARTIAL' ? (recRes.data ?? null) : null;
+        setSelectedRecord(record);
+        recordLoaded = record !== null;
         if (recRes.status === 'PARTIAL') warnings.push(`记忆历史部分缺失：${recRes.error?.message ?? '读取不完整'}`);
         else if (recRes.status !== 'OK') warnings.push(`记忆详情读取失败：${recRes.error?.message ?? recRes.status}`);
       } else if (!isAbortError(recSettled.reason)) {
@@ -592,6 +608,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         warnings.push(srcSettled.reason instanceof Error ? `来源目录加载失败：${srcSettled.reason.message}` : '来源目录加载失败。');
       }
       setDrawerReadWarning(warnings.length ? warnings.join('；') : null);
+      if (!recordLoaded && warnings.length) setNotice(warnings.join('；'));
     });
     return () => {
       cancelled = true;
@@ -1285,6 +1302,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
 
   const handleOpenMemoryRecord = (record: MemoryRecordView, idx = 0) => {
     invalidateDrawerRequests();
+    setDrawerReadWarning(null);
     setDrawerCompanyId(record.company_id);
     setSelectedMemoryId(record.memory_id);
     setSelectedRecord(record);
@@ -1293,6 +1311,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
 
   const handleOpenCompanyMemory = async (companyId: string, memoryId: string) => {
     invalidateDrawerRequests();
+    setSelectedRecord(null);
+    setDrawerSources([]);
+    setDrawerReadWarning(null);
     const reqId = drawerRequestIdRef.current;
     const requestAsOf = asOfRef.current;
     const requestEpoch = queryContextEpochRef.current;
@@ -1318,7 +1339,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           setNotice(`部分结果提示：${res.error.message}`);
         }
       } else if (res.error?.message) {
-        setNotice(res.error.message);
+        setNotice(`记忆详情读取失败：${res.error.message}`);
+      } else {
+        setNotice(`记忆详情读取失败：${res.status}`);
       }
     } catch (err) {
       if (
@@ -1328,13 +1351,16 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         asOfRef.current === requestAsOf &&
         !isAbortError(err)
       ) {
-        setNotice(err instanceof Error ? `读取记忆详情失败：${err.message}` : '读取记忆详情失败。');
+        setNotice(err instanceof Error ? `记忆详情加载失败：${err.message}` : '记忆详情加载失败。');
       }
     }
   };
 
   const handleOpenMemoryVersion = async (companyId: string, memoryId: string, version: number) => {
     invalidateDrawerRequests();
+    setSelectedRecord(null);
+    setDrawerSources([]);
+    setDrawerReadWarning(null);
     const reqId = drawerRequestIdRef.current;
     const requestAsOf = asOfRef.current;
     const requestEpoch = queryContextEpochRef.current;
@@ -1362,7 +1388,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           setNotice(`部分结果提示：${res.error.message}`);
         }
       } else if (res.error?.message) {
-        setNotice(res.error.message);
+        setNotice(`记忆详情读取失败：${res.error.message}`);
+      } else {
+        setNotice(`记忆详情读取失败：${res.status}`);
       }
     } catch (err) {
       if (
@@ -1372,7 +1400,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         asOfRef.current === requestAsOf &&
         !isAbortError(err)
       ) {
-        setNotice(err instanceof Error ? `读取历史版本失败：${err.message}` : '读取历史版本失败。');
+        setNotice(err instanceof Error ? `记忆详情加载失败：${err.message}` : '记忆详情加载失败。');
       }
     }
   };
@@ -1919,6 +1947,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         <MemoryLibraryWorkspace
           companies={companies}
           companyCards={companyCards}
+          companyCardsWarning={companyCardsWarning}
           selectedCompanyId={libraryCompanyId}
           activeTab={libraryTab}
           asOf={asOf}

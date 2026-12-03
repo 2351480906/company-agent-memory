@@ -98,6 +98,49 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(reopenedPanel).getByRole('button', { name: /星澜光电装备/ })).toBeTruthy();
   });
 
+  it('shows company card load failures instead of presenting an empty company directory', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const { getInitialSnapshot: initialSnapshot, ...asyncBase } = base;
+    void initialSnapshot;
+    const services: WorkbenchServices = {
+      ...asyncBase,
+      query: {
+        ...base.query,
+        listCompanyCardSummaries: async () => ({
+          status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: '企业画像服务暂不可用', retryable: true },
+        }),
+      },
+    };
+    render(createElement(App, { services }));
+    await user.click(await screen.findByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    expect((await within(library).findByRole('alert')).textContent).toContain('企业卡片加载失败：企业画像服务暂不可用');
+    expect(within(library).queryByText('未找到匹配企业')).toBeNull();
+  });
+
+  it('shows detail read failure outside the drawer and clears the unverified record', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const services: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getMemoryRecord: async () => ({
+          status: 'ERROR', error: { code: 'SOURCE_UNAVAILABLE', message: '权威记忆文件无法读取', retryable: false },
+        }),
+      },
+    };
+    render(createElement(App, { services }));
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    await user.click(await within(library).findByRole('button', { name: /主营业务.*改性复合新材与树脂基材/ }));
+    expect(await screen.findByText('记忆详情读取失败：权威记忆文件无法读取')).toBeTruthy();
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(within(library).queryByText('改性工程复合材料为核心')).toBeNull();
+  });
+
   it('opens Enterprise Memory Library as a 6-company card wall, drills into detail with inline synthesis (no separate tab), and returns back', async () => {
     const user = userEvent.setup();
     render(createElement(App));
