@@ -101,8 +101,10 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
       const asOf = asOfValues[0] ?? null;
       const parsedAsOf = c.utcSchema.nullable().safeParse(asOf);
       if (!parsedAsOf.success) return invalid();
-      const list = companyPath[2] === 'events' ? runtime.listCompanyEvents : runtime.listCompanySources;
-      return { status: 200, data: await list({ request_id, subject, as_of: parsedAsOf.data }) };
+      const readRequest = { request_id, subject, as_of: parsedAsOf.data };
+      return { status: 200, data: companyPath[2] === 'events'
+        ? await runtime.listCompanyEvents(readRequest)
+        : await runtime.listCompanySources(readRequest) };
     }
     if (request.method === 'GET' && companyPath[2] === 'profile') {
       const asOfValues = new URLSearchParams(request.search).getAll('as_of');
@@ -126,9 +128,12 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
       const memoryId = decodePathSegment(companyPath[3]!);
       if (memoryId === null) return invalid();
       const params = new URLSearchParams(request.search);
-      const versionRaw = params.get('version');
+      const versionValues = params.getAll('version');
+      const asOfValues = params.getAll('as_of');
+      if (versionValues.length > 1 || asOfValues.length > 1) return invalid();
+      const versionRaw = versionValues[0] ?? null;
       const version = versionRaw === null ? undefined : Number(versionRaw);
-      const asOf = params.get('as_of');
+      const asOf = asOfValues[0] ?? null;
       if ((version !== undefined && (!Number.isInteger(version) || version <= 0)) || (asOf !== null && !c.utcSchema.safeParse(asOf).success)) return invalid();
       const result = await runtime.inspectMemory({ request_id, subject, memory_id: memoryId, ...(version ? { version } : {}), ...(asOf !== null ? { as_of: asOf } : {}) });
       return { status: 200, data: result };

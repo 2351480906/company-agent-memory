@@ -110,6 +110,49 @@ describe('Storage-owned workbench reads', () => {
     expect(current).toMatchObject({ status: 'OK', data: { events: [{ action: 'ADD', to_version: 1 }, { action: 'UPDATE', to_version: 2 }] } });
   });
 
+  it('fails closed for historical events whose publication timestamp is unaudited', async () => {
+    const { store, db } = await setup();
+    const ref = await addDocument(store);
+    const added = await addMemory(store, { type: 'document_chunk', ...ref });
+    if (added.status !== 'PARTIAL' || added.data.outcome === 'skipped') throw new Error('Expected published Memory');
+    const snapshot = await store.getMemory({ ...header, memory_id: added.data.memory_id });
+    if (snapshot.status !== 'OK') throw new Error('Expected current snapshot');
+    db.prepare("UPDATE memory_operations SET publication_scheme='legacy_v004' WHERE operation_id='op_memory_add'").run();
+    expect(await store.listCompanyEvents({ ...header, as_of: snapshot.data.snapshot.changed_at })).toMatchObject({
+      status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE' },
+    });
+  });
+
+  it('fails closed for historical events with a publication clock regression or missing snapshot', async () => {
+    const { store, db } = await setup();
+    const ref = await addDocument(store);
+    const added = await addMemory(store, { type: 'document_chunk', ...ref });
+    if (added.status !== 'PARTIAL' || added.data.outcome === 'skipped') throw new Error('Expected published Memory');
+    const first = await store.getMemory({ ...header, memory_id: added.data.memory_id });
+    if (first.status !== 'OK') throw new Error('Expected first snapshot');
+    const second = await store.commitMemory({
+      ...header, auth, operation_id: 'op_memory_update', retrieval_status: 'OK',
+      proposal: {
+        action: 'UPDATE', subtype: 'refine', target_memory_id: added.data.memory_id, expected_version: 1,
+        change_reason: 'Synthetic refinement', evidence_refs: [{ type: 'document_chunk', ...ref }],
+        proposed_memory: { memory_category: 'company_profile', memory_type: 'company_fact', topic_key: 'main_business', title: 'Main business', body: 'Updated synthetic body.[S1]', source_refs: [{ type: 'document_chunk', ...ref }], related_memory_ids: [] },
+      },
+    });
+    expect(second.status).toBe('PARTIAL');
+    const updated = await store.getMemory({ ...header, memory_id: added.data.memory_id });
+    if (updated.status !== 'OK') throw new Error('Expected updated snapshot');
+    db.prepare('UPDATE memory_events SET changed_at=? WHERE memory_id=? AND to_version=2').run('2020-01-01T00:00:00.000Z', added.data.memory_id);
+    expect(await store.listCompanyEvents({ ...header, as_of: updated.data.snapshot.changed_at })).toMatchObject({
+      status: 'ERROR', error: { code: 'INCONSISTENT_STORAGE', message: 'Cross-Memory publication clock regression; historical selection withheld' },
+    });
+
+    db.prepare('UPDATE memory_events SET changed_at=? WHERE memory_id=? AND to_version=2').run(updated.data.snapshot.changed_at, added.data.memory_id);
+    db.prepare('DELETE FROM memory_events WHERE memory_id=? AND to_version=1').run(added.data.memory_id);
+    expect(await store.listCompanyEvents({ ...header, as_of: updated.data.snapshot.changed_at })).toMatchObject({
+      status: 'ERROR', error: { code: 'MISSING_SNAPSHOT' },
+    });
+  });
+
   it('lists verified document and context sources without crossing company authorization', async () => {
     const { store, db, root } = await setup();
     const doc = await addDocument(store);

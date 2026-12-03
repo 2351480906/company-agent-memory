@@ -154,6 +154,17 @@ describe('trusted Agent workbench routes', () => {
     expect(runtime.getCompanyProfile).not.toHaveBeenCalled();
   });
 
+  it.each([
+    '?as_of=2025-06-01T00%3A00%3A00.000Z&as_of=2026-06-01T00%3A00%3A00.000Z',
+    '?version=1&version=2',
+  ])('rejects duplicate Memory detail query parameters: %s', async (search) => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const result = await handler({ method: 'GET', pathname: '/api/companies/company-1/memories/mem-1', search, body: undefined, signal: new AbortController().signal });
+    expect(result).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(runtime.inspectMemory).not.toHaveBeenCalled();
+  });
+
   it('rejects company event and source reads before Runtime for unauthorized companies', async () => {
     const runtime = fakeRuntime();
     const handler = createWorkbenchRouteHandler(runtime, config);

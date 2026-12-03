@@ -213,6 +213,47 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(rightPanel).getByText(/MEM-001 v2→v3/)).toBeTruthy();
   });
 
+  it('single-flights synthesis and ignores a response after the selected historical context changes', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    let explicitCalls = 0;
+    let resolveSynthesis: (result: Awaited<ReturnType<typeof base.query.getCompanySynthesis>>) => void = () => {
+      throw new Error('Synthesis request has not started');
+    };
+    const services: WorkbenchServices = {
+      ...base,
+      readOnlyResearch: true,
+      query: {
+        ...base.query,
+        getCompanySynthesis: async (_companyId, _asOf, queryText) => {
+          if (!queryText) return { status: 'NO_MATCH' };
+          explicitCalls += 1;
+          return await new Promise<Awaited<ReturnType<typeof base.query.getCompanySynthesis>>>((resolve) => {
+            resolveSynthesis = resolve;
+          });
+        },
+      },
+    };
+    vi.spyOn(window, 'confirm').mockReturnValue(true);
+    render(createElement(App, { services }));
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    const generate = await within(library).findByRole('button', { name: '按需生成综合观察' });
+    await user.click(generate);
+    const pending = await within(library).findByRole('button', { name: '生成中…' });
+    expect(pending.hasAttribute('disabled')).toBe(true);
+    await user.click(pending);
+    expect(explicitCalls).toBe(1);
+
+    await user.selectOptions(within(library).getByLabelText('记忆库历史时间点'), '2026-04-14T15:30:00.000Z');
+    expect(await within(library).findByText(/历史快照回放中/)).toBeTruthy();
+    const staleSynthesis = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', null);
+    if (!staleSynthesis) throw new Error('Expected a synthesis fixture result');
+    resolveSynthesis({ status: 'OK', data: staleSynthesis });
+    await waitFor(() => expect(within(library).queryByText(staleSynthesis.card_stance)).toBeNull());
+  });
+
   it('switches right panel to 星澜光电装备 with inline 6th-category synthesis inside 印象 (no standalone 综合 tab)', async () => {
     const user = userEvent.setup();
     render(createElement(App));

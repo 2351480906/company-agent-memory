@@ -2,16 +2,12 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import * as c from '../domain/contracts.js';
 import { compileMetadataSelection, type SelectionInput, type SelectionResult } from '../retrieval/metadata-sql.js';
-import { MemoryError, type MemoryPersistence } from './memory-store.js';
+import { assertHistoricalPublicationHistory, MemoryError, type MemoryPersistence } from './memory-store.js';
 
 /** Caller must hold SourceStorage's authorized serial gate and complete recovery. */
 export async function selectRetrievalMetadata(db:DatabaseSync,memories:MemoryPersistence,input:SelectionInput):Promise<SelectionResult> {
  const company=input.subject.id, asOf=input.filter.as_of;
- if(asOf){
-  const rows=db.prepare('SELECT changed_at FROM memory_events WHERE company_id=? ORDER BY rowid').all(company);
-  let previous='';
-  for(const row of rows){const time=c.utcSchema.parse(row.changed_at);if(time<previous)throw new MemoryError('ERROR','INCONSISTENT_STORAGE','Cross-Memory publication clock regression; historical selection withheld');previous=time;}
- }
+ if(asOf)assertHistoricalPublicationHistory(db,company,asOf);
  const verified=new Map<string,c.HistoricalSnapshot>();
  // Validate the company authority before SQL predicates can hide corrupted projections.
  for(const row of db.prepare('SELECT memory_id FROM memories WHERE company_id=? ORDER BY memory_id').all(company)){

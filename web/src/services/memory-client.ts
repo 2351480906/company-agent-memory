@@ -213,6 +213,9 @@ export interface CompanyProfileView {
   generated_at: string;
   stale: boolean;
   memories: MemoryRecordView[]; // Active memories visible at as_of
+  library_memories: MemoryRecordView[]; // All verified snapshots visible at as_of, including invalidated records
+  backend_information_gaps: string[];
+  data_incomplete: boolean;
   all_memories_count: number; // Including invalidated at as_of
   invalidated_count: number;
   disputed_count: number;

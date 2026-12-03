@@ -17,16 +17,11 @@ const embeddingProvider = { descriptor: { model: 'Qwen/Qwen3-Embedding-0.6B' as 
 async function openHttp(root: string, auth: { principal_id: string; actor_type: 'human'; authorized_company_ids: string[]; capabilities: ('read' | 'write')[] }, runtime: AgentRuntime, maxContextChars?: number, allowModelOutbound = true) {
   const config = { root, auth, allow_model_outbound: allowModelOutbound, managed_companies: [{ company_id: 'cmp_e2e', company_name: '联调虚构企业', aliases: [] }] };
   const origin = 'http://127.0.0.1:5173';
-  const routes = {
-    ask: (request: Parameters<AgentRuntime['ask']>[0]) => runtime.ask({ ...request, ...(maxContextChars ? { max_context_chars: maxContextChars } : {}) }),
-    getCompanyProfile: (request: Parameters<AgentRuntime['getCompanyProfile']>[0]) => runtime.getCompanyProfile(request),
-    generateCompanySynthesis: (request: Parameters<AgentRuntime['generateCompanySynthesis']>[0]) => runtime.generateCompanySynthesis(request),
-    inspectMemory: (request: Parameters<AgentRuntime['inspectMemory']>[0]) => runtime.inspectMemory(request),
-    resolveSources: (request: Parameters<AgentRuntime['resolveSources']>[0]) => runtime.resolveSources(request),
-    listCompanyEvents: (request: Parameters<AgentRuntime['listCompanyEvents']>[0]) => runtime.listCompanyEvents(request),
-    listCompanySources: (request: Parameters<AgentRuntime['listCompanySources']>[0]) => runtime.listCompanySources(request),
-  };
-  const server = await createWorkbenchHttpServer({ allowedOrigin: origin, maxBodyBytes: 1_048_576, port: 0, handler: createWorkbenchRouteHandler(routes, config) });
+  if (maxContextChars) {
+    const ask = runtime.ask.bind(runtime);
+    runtime.ask = (request) => ask({ ...request, max_context_chars: maxContextChars });
+  }
+  const server = await createWorkbenchHttpServer({ allowedOrigin: origin, maxBodyBytes: 1_048_576, port: 0, handler: createWorkbenchRouteHandler(runtime, config) });
   closers.push(() => server.close());
   const browserFetch: typeof fetch = (input, init = {}) => {
     const url = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url, server.origin);
@@ -53,8 +48,21 @@ it('connects a first-turn browser query to real versioned Memory and preserves h
   db.exec("INSERT INTO companies VALUES('cmp_e2e','联调虚构企业','[]','2026','2026')");
   db.close();
   const auth = { principal_id: 'local_operator', actor_type: 'human' as const, authorized_company_ids: ['cmp_e2e'], capabilities: ['read' as const, 'write' as const] };
+  let synthesisMode = false;
+  let syntheticMemoryId: string | null = null;
   const runtime = await AgentRuntime.open({ root, auth, allowModelOutbound: true, embeddingProvider, chatProvider: { model: 'controlled-test-only', async complete(request) {
     const prompt = request.messages.at(-1)?.content ?? '';
+    if (synthesisMode) {
+      const citationKey = /MREF_[1-9][0-9]*/.exec(prompt)?.[0];
+      if (!citationKey || !syntheticMemoryId) throw new Error('Expected trusted synthesis memory manifest');
+      const supported = (text: string) => ({ text, citation_keys: [citationKey] });
+      return JSON.stringify({
+        as_of_info: supported('截至已发布记忆时间点。'), overall_stance: supported('企业主营精密部件。'),
+        cross_dimension_clues: [], highlights_and_risks: { highlights: [], risks_and_concerns: [] },
+        information_gaps: [], follow_up_focus: [],
+        cited_memory_refs: [{ memory_id: syntheticMemoryId, version: 1, memory_category: 'company_profile', topic_key: 'main_business' }],
+      });
+    }
     const match = /document_id: ([A-Za-z0-9_-]+), chunk_id: ([A-Za-z0-9_-]+)/.exec(prompt);
     if (prompt.includes('【来源清单（')) {
       if (!match) throw new Error('Expected trusted document source');
@@ -77,9 +85,10 @@ it('connects a first-turn browser query to real versioned Memory and preserves h
   expect(directory.data?.[0]?.company_id).toBe('cmp_e2e');
 
   const profile = await services.query.getCompanyProfile('cmp_e2e', null);
-  expect(profile.status).toBe('OK');
+  expect(profile.status, JSON.stringify(profile.error)).toBe('OK');
   const memoryId = profile.data?.memories[0]?.memory_id;
   if (!memoryId) throw new Error('Expected the seeded formal Memory in profile');
+  syntheticMemoryId = memoryId;
   expect(profile.data?.memories[0]?.current).toMatchObject({ memory_id: memoryId, version: 1 });
   const events = await services.query.listMemoryEvents('cmp_e2e', null);
   expect(events.data?.[0]).toMatchObject({ action: 'ADD', to_version: 1, memory_id: memoryId });
@@ -87,10 +96,14 @@ it('connects a first-turn browser query to real versioned Memory and preserves h
   expect(memory.data?.current).toMatchObject({ memory_id: memoryId, version: 1 });
   const sources = await services.query.listSources('cmp_e2e', null);
   expect(sources.data?.[0]?.source_kind).toBe('document');
+  synthesisMode = true;
+  const synthesis = await services.query.getCompanySynthesis('cmp_e2e', null, '验证真实 Runtime 路由绑定');
+  synthesisMode = false;
+  expect(synthesis).toMatchObject({ status: 'OK', data: { source_memories: [{ memory_id: memoryId, version: 1 }] } });
   const sourceBinding = memory.data?.current.source_refs[0];
   if (!sourceBinding) throw new Error('Expected formal Memory source binding');
   const resolved = await services.query.resolveAnchor('cmp_e2e', sourceBinding.anchor, null);
-  expect(resolved.status).toBe('OK');
+  expect(resolved.status, JSON.stringify(resolved.error)).toBe('OK');
   expect(resolved.data?.segment.source_ref).toEqual(sourceBinding.ref);
   expect(resolved.data?.segment.text).toContain('主营精密部件');
   const historicalEvents = await services.query.listMemoryEvents('cmp_e2e', events.data![0]!.changed_at);
@@ -247,16 +260,7 @@ it('serves company event history and verified source catalog through real Storag
   closers.push(() => runtime.close());
   const origin = 'http://127.0.0.1:5173';
   const config = { root, auth: readAuth, allow_model_outbound: false, managed_companies: [{ company_id: 'cmp_e2e', company_name: '联调虚构企业', aliases: [] }] };
-  const routes = {
-    ask: (request: Parameters<AgentRuntime['ask']>[0]) => runtime.ask(request),
-    getCompanyProfile: (request: Parameters<AgentRuntime['getCompanyProfile']>[0]) => runtime.getCompanyProfile(request),
-    generateCompanySynthesis: (request: Parameters<AgentRuntime['generateCompanySynthesis']>[0]) => runtime.generateCompanySynthesis(request),
-    inspectMemory: (request: Parameters<AgentRuntime['inspectMemory']>[0]) => runtime.inspectMemory(request),
-    resolveSources: (request: Parameters<AgentRuntime['resolveSources']>[0]) => runtime.resolveSources(request),
-    listCompanyEvents: (request: Parameters<AgentRuntime['listCompanyEvents']>[0]) => runtime.listCompanyEvents(request),
-    listCompanySources: (request: Parameters<AgentRuntime['listCompanySources']>[0]) => runtime.listCompanySources(request),
-  };
-  const server = await createWorkbenchHttpServer({ allowedOrigin: origin, maxBodyBytes: 1_048_576, port: 0, handler: createWorkbenchRouteHandler(routes, config) });
+  const server = await createWorkbenchHttpServer({ allowedOrigin: origin, maxBodyBytes: 1_048_576, port: 0, handler: createWorkbenchRouteHandler(runtime, config) });
   closers.push(() => server.close());
   const sessionResponse = await fetch(`${server.origin}/api/session`, { method: 'POST', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: '{}' });
   const session = await sessionResponse.json() as { token: string };

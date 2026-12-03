@@ -12,6 +12,16 @@ export class MemoryError extends Error {
 }
 const bad = (message: string) => new MemoryError('INVALID_INPUT','INVALID_INPUT',message);
 const inconsistent = (message: string) => new MemoryError('ERROR','INCONSISTENT_STORAGE',message);
+export function assertHistoricalPublicationHistory(db:DatabaseSync,company:string,asOf:string):void {
+  const rows=db.prepare('SELECT e.changed_at,o.published,o.publication_scheme FROM memory_events e LEFT JOIN memory_operations o ON o.operation_id=e.operation_id WHERE e.company_id=? ORDER BY e.rowid').all(company);
+  let previous='';
+  for(const row of rows){
+    const time=c.utcSchema.parse(row.changed_at);
+    if(time<previous)throw inconsistent('Cross-Memory publication clock regression; historical selection withheld');
+    previous=time;
+    if(time<=asOf&&(row.published!==1||row.publication_scheme!=='final_section_v1'))throw inconsistent('Legacy publication time is unaudited; historical selection withheld');
+  }
+}
 const approvalSchema = z.object({ verification_status:c.verificationSchema.optional(), risk_status:c.riskStatusSchema.optional(), tracking_status:c.trackingStatusSchema.optional(), status_as_of:c.businessTimeSchema.optional(), independent_risk_approved:z.boolean().optional() }).strict();
 export type StateApproval = z.infer<typeof approvalSchema>;
 export type StateApprover = (input: { proposal:c.UpdateProposal; previous:c.HistoricalSnapshot|null; evidence:z.infer<typeof c.sourceEvidenceSchema>[]; auth:c.AuthContext; reconfirmation_required: ('verification_status'|'risk_status'|'tracking_status')[] }) => StateApproval | Promise<StateApproval>;
@@ -107,6 +117,7 @@ export class MemoryPersistence {
   }
 
   async listCompanyEvents(company:string,asOf:string|null):Promise<c.MemoryEvent[]> {
+    if(asOf!==null)assertHistoricalPublicationHistory(this.db,company,asOf);
     const memories=this.db.prepare('SELECT memory_id FROM memories WHERE company_id=? ORDER BY memory_id').all(company);
     const events:c.MemoryEvent[]=[];
     for(const row of memories){

@@ -1,13 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type {
   CompanyCardSummaryView,
   CompanyOverview,
   CompanyProfileView,
   CompanySynthesisView,
   MemoryEventView,
-  MemoryQueryService,
   MemoryRecordView,
-  ResearchQueryView,
   SourceDocumentView,
 } from '../services/memory-client.js';
 import { resolveAnchorFromSources } from '../services/workbench-services.js';
@@ -27,6 +25,7 @@ import {
   type LifecycleStatus,
   type VerificationStatus,
 } from '../services/taxonomy.js';
+import { filterMemoryLibraryRecords } from '../services/memory-library-filter.js';
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -57,7 +56,6 @@ import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadge
 export type LibraryTab = 'profile' | 'evolution' | 'sources';
 
 export function MemoryLibraryWorkspace({
-  queryService,
   companies,
   companyCards,
   selectedCompanyId,
@@ -68,6 +66,7 @@ export function MemoryLibraryWorkspace({
   partialWarning = null,
   profile,
   synthesis,
+  synthesisPending = false,
   events,
   sources,
   activeEventId,
@@ -101,7 +100,6 @@ export function MemoryLibraryWorkspace({
   onClosePreview,
   onOpenAnchor,
 }: {
-  queryService: MemoryQueryService;
   companies: CompanyOverview[];
   companyCards: CompanyCardSummaryView[];
   selectedCompanyId: string | null;
@@ -112,6 +110,7 @@ export function MemoryLibraryWorkspace({
   partialWarning?: string | null;
   profile: CompanyProfileView | null;
   synthesis: CompanySynthesisView | null;
+  synthesisPending?: boolean;
   events: MemoryEventView[];
   sources: SourceDocumentView[];
   activeEventId: string | null;
@@ -154,63 +153,10 @@ export function MemoryLibraryWorkspace({
   const [verificationFilter, setVerificationFilter] = useState<VerificationStatus | 'all'>('all');
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleStatus | 'all'>('active');
   const [actionFilter, setActionFilter] = useState<EventAction | 'ALL'>('ALL');
-  const [searchResult, setSearchResult] = useState<ResearchQueryView | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const hasCustomFilters =
     memSearch.trim().length > 0 || verificationFilter !== 'all' || lifecycleFilter !== 'active';
-
-  useEffect(() => {
-    if (!selectedCompanyId || !hasCustomFilters) {
-      setSearchResult(null);
-      return;
-    }
-    const controller = new AbortController();
-    let cancelled = false;
-    void queryService
-      .searchMemories(
-        {
-          company_id: selectedCompanyId,
-          query_text: memSearch,
-          as_of: asOf,
-          category: 'all',
-          topic_key: 'all',
-          verified_only: false,
-          verification_status: verificationFilter,
-          lifecycle_status: lifecycleFilter,
-          tracking_status: 'all',
-          risk_status: 'all',
-          report_period: 'all',
-        },
-        controller.signal,
-      )
-      .then((res) => {
-        if (!cancelled) setSearchResult(res);
-      })
-      .catch((err) => {
-        if (!cancelled && !(err instanceof DOMException && err.name === 'AbortError')) {
-          setSearchResult({
-            company_id: selectedCompanyId,
-            query_text: memSearch,
-            as_of: asOf,
-            status: 'ERROR',
-            retrieval_status: 'ERROR',
-            error: {
-              code: 'INTERNAL_ERROR',
-              message: err instanceof Error ? err.message : '检索请求异常',
-              retryable: true,
-            },
-            hits: [],
-            citations: [],
-            diagnostics: ['检索请求异常'],
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [queryService, selectedCompanyId, memSearch, asOf, verificationFilter, lifecycleFilter, hasCustomFilters, profile?.generated_at, profile?.total_snapshots]);
 
   // Blocker-01: While loading a newly selected company or as_of cutoff, never render stale data from a prior cutoff
   if (selectedCompanyId && loading) {
@@ -265,7 +211,7 @@ export function MemoryLibraryWorkspace({
       const pendingCount = p.memories.filter(
         (m) => m.current.verification_status === 'pending' || m.current.verification_status === 'unverified',
       ).length;
-      const hasAlert = p.disputed_count > 0 || p.risk_count > 0 || pendingCount > 0;
+      const hasAlert = p.disputed_count > 0 || p.risk_count > 0 || pendingCount > 0 || p.data_incomplete;
       return { comp, profile: p, synthesis: s, pendingCount, hasAlert };
     });
 
@@ -398,10 +344,13 @@ export function MemoryLibraryWorkspace({
                       {p.risk_count > 0 && (
                         <span className="status-badge tone-risk">风险 {p.risk_count}</span>
                       )}
+                      {p.data_incomplete && p.risk_count === 0 && (
+                        <span className="status-badge tone-pending">风险信息不完整</span>
+                      )}
                       {pendingCount > 0 && (
                         <span className="status-badge tone-pending">待复核 {pendingCount}</span>
                       )}
-                      {p.disputed_count === 0 && p.risk_count === 0 && pendingCount === 0 && (
+                      {p.disputed_count === 0 && p.risk_count === 0 && pendingCount === 0 && !p.data_incomplete && (
                         <span className="wall-card-clean">
                           <i className="wall-clean-dot" />
                           <span>正常</span>
@@ -433,16 +382,12 @@ export function MemoryLibraryWorkspace({
   // ============================================================================
   // LEVEL 2: Focused Single-Company Detail View (inline 6th-category 综合观察)
   // ============================================================================
-  const displayedMemories = hasCustomFilters ? (searchResult?.hits ?? []) : profile.memories;
-  const searchError =
-    hasCustomFilters &&
-    searchResult &&
-    searchResult.status !== 'OK' &&
-    searchResult.status !== 'NO_MATCH'
-      ? searchResult.error?.message ?? `检索异常（${searchResult.status}）`
-      : null;
+  const displayedMemories = hasCustomFilters
+    ? filterMemoryLibraryRecords(profile.library_memories, { query: memSearch, verificationStatus: verificationFilter, lifecycleStatus: lifecycleFilter })
+    : profile.memories;
 
   const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
+  const riskStatusUnknown = profile.data_incomplete || Boolean(partialWarning);
   const visibleEvents =
     actionFilter === 'ALL' ? events : events.filter((evt) => evt.action === actionFilter);
   const currentEvent =
@@ -542,7 +487,7 @@ export function MemoryLibraryWorkspace({
             ) : (
               <div className="edit-warning" role="status">
                 <span>综合观察未自动生成。以下仅展示后端已返回的正式记忆。</span>
-                {onGenerateSynthesis && <button type="button" className="outline-button" onClick={onGenerateSynthesis}>按需生成综合观察</button>}
+                {onGenerateSynthesis && <button type="button" className="outline-button" disabled={synthesisPending} onClick={onGenerateSynthesis}>{synthesisPending ? '生成中…' : '按需生成综合观察'}</button>}
               </div>
             )}
           </section>
@@ -560,6 +505,17 @@ export function MemoryLibraryWorkspace({
             <div className="edit-warning" role="status">
               {partialWarning}
             </div>
+          )}
+
+          {profile.backend_information_gaps.length > 0 && (
+            <div className="edit-warning" role="note">
+              <b>后端画像限定与信息缺口</b>
+              <ul>{profile.backend_information_gaps.map((gap, index) => <li key={`${index}-${gap}`}>{gap}</li>)}</ul>
+              {profile.risk_count === 0 && <span>当前数据不足以判断“无风险”。</span>}
+            </div>
+          )}
+          {riskStatusUnknown && profile.risk_count === 0 && (
+            <div className="status-badge tone-pending">风险信息不完整，不能据此判断无风险</div>
           )}
 
           {/* Crisp 3-Tab Bar */}
@@ -632,12 +588,6 @@ export function MemoryLibraryWorkspace({
                 </div>
               )}
 
-              {searchError && (
-                <div className="edit-warning" role="alert">
-                  {searchError}
-                </div>
-              )}
-
               {MEMORY_CATEGORIES.map((cat) => {
                 const items = displayedMemories
                   .filter((m) => m.current.memory_category === cat.key)
@@ -667,7 +617,7 @@ export function MemoryLibraryWorkspace({
                 );
               })}
 
-              {!searchError && displayedMemories.length === 0 && (
+              {displayedMemories.length === 0 && (
                 <div className="panel-card empty-state">
                   <b>暂无匹配记忆</b>
                 </div>

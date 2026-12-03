@@ -20,6 +20,7 @@ import { FourDimStatusBadges } from './StatusBadges.js';
 export function MemoryDetailDrawer({
   companyId,
   record,
+  readWarning = null,
   versionIndex,
   asOf,
   resolveAnchor,
@@ -32,6 +33,7 @@ export function MemoryDetailDrawer({
 }: {
   companyId: string;
   record: MemoryRecordView;
+  readWarning?: string | null;
   versionIndex: number;
   asOf: string | null;
   resolveAnchor: (anchor: string) => ResolvedAnchor | undefined;
@@ -165,6 +167,7 @@ export function MemoryDetailDrawer({
         </header>
 
         <div className="drawer-content">
+          {readWarning && <div className="edit-warning" role="status">{readWarning}</div>}
           <div className="drawer-section-head">
             <FourDimStatusBadges snapshot={viewed} showCategory={false} showTopic={false} />
             {canEdit && !editing && (

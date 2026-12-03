@@ -69,6 +69,7 @@ export function RightMemoryPanel({
   partialWarning = null,
   profile,
   synthesis,
+  synthesisPending = false,
   events,
   sources,
   highlightedMemoryIds,
@@ -115,6 +116,7 @@ export function RightMemoryPanel({
   partialWarning?: string | null;
   profile: CompanyProfileView | null;
   synthesis: CompanySynthesisView | null;
+  synthesisPending?: boolean;
   events: MemoryEventView[];
   sources: SourceDocumentView[];
   highlightedMemoryIds: string[];
@@ -383,6 +385,9 @@ export function RightMemoryPanel({
                           )}
                           {p.risk_count > 0 && (
                             <span className="status-badge tone-risk">风险 {p.risk_count}</span>
+                          )}
+                          {p.data_incomplete && p.risk_count === 0 && (
+                            <span className="status-badge tone-pending">风险信息不完整</span>
                           )}
                         </div>
                       </div>
@@ -715,7 +720,7 @@ export function RightMemoryPanel({
             ) : (
               <div className="edit-warning" role="status">
                 <span>综合观察未自动生成，以下展示已成功返回的企业正式记忆。</span>
-                {onGenerateSynthesis && <button type="button" className="outline-button" onClick={onGenerateSynthesis}>按需生成综合观察</button>}
+                {onGenerateSynthesis && <button type="button" className="outline-button" disabled={synthesisPending} onClick={onGenerateSynthesis}>{synthesisPending ? '生成中…' : '按需生成综合观察'}</button>}
               </div>
             )}
 
@@ -802,6 +807,9 @@ export function RightMemoryPanel({
                     <span key={g.topic_key} className="gap-pill is-p0">
                       P0 · {g.label}
                     </span>
+                  ))}
+                  {profile.backend_information_gaps.map((gap, index) => (
+                    <span key={`${index}-${gap}`} className="gap-pill">后端限定 · {gap}</span>
                   ))}
                 </div>
               )}

@@ -71,6 +71,32 @@ describe('HTTP WorkbenchServices', () => {
     expect(result.status).toBe('PARTIAL');
     expect(result.error?.message).toBe('事件历史部分缺失');
     expect(result.data?.content).toContain('正式后端画像正文');
+    expect(result.data?.content).toContain('完整性限定：部分结果');
+  });
+
+  it('preserves official Profile information gaps as limitations in the mapped view and export', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => trustedDirectory })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_profile', status: 'OK', data: {
+        company_id: 'company-1', generated_at: '2026-12-01T00:00:00.000Z', as_of: null,
+        source_memories: [], body: '正式后端画像正文。', information_gaps: ['原始来源有争议，尚未核实'], stale: false,
+      } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events', status: 'OK', data: { events: [] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => trustedDirectory })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_profile2', status: 'OK', data: {
+        company_id: 'company-1', generated_at: '2026-12-01T00:00:00.000Z', as_of: null,
+        source_memories: [], body: '正式后端画像正文。', information_gaps: ['原始来源有争议，尚未核实'], stale: false,
+      } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events2', status: 'OK', data: { events: [] } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    const profile = await services.query.getCompanyProfile('company-1', null);
+    expect(profile.data?.backend_information_gaps).toEqual(['原始来源有争议，尚未核实']);
+    expect(profile.data?.data_incomplete).toBe(true);
+    const exported = await services.query.buildProfileMarkdown('company-1', null);
+    expect(exported.status).toBe('OK');
+    expect(exported.data?.content).toContain('风险信息可能不完整');
+    expect(exported.data?.content).toContain('- 原始来源有争议，尚未核实');
   });
 
   it('does not invoke synthesis on automatic page load and only posts after an explicit request', async () => {
@@ -122,6 +148,42 @@ describe('HTTP WorkbenchServices', () => {
       .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
       .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_sources', status: 'OK', data: { sources: [{ ...source, company_id: 'company-2' }] } }) }) as unknown as typeof fetch });
     expect((await crossCompany.query.listSources('company-1', null)).status).toBe('ERROR');
+  });
+
+  it('rejects future events and source segments beyond the requested historical cutoff', async () => {
+    const cutoff = '2025-12-31T00:00:00.000Z';
+    const events = createHttpWorkbenchServices({ fetch: vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events', status: 'OK', data: { events: [trustedEvent] } }) }) as unknown as typeof fetch });
+    expect((await events.query.listMemoryEvents('company-1', cutoff)).status).toBe('ERROR');
+
+    const futureSource = { source_kind: 'document', company_id: 'company-1', document_id: 'doc_1', title: '年报.md', document_type: 'annual_report', published_at: null, report_period: '2025', available_at: '2026-01-01T00:00:00.000Z', segments: [{ source_ref: trustedRef, available_at: '2026-01-01T00:00:00.000Z', text: '原文证据', page: 1, section: '主营业务' }] };
+    const sources = createHttpWorkbenchServices({ fetch: vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_sources', status: 'OK', data: { sources: [futureSource] } }) }) as unknown as typeof fetch });
+    expect((await sources.query.listSources('company-1', cutoff)).status).toBe('ERROR');
+  });
+
+  it('rejects a Memory detail whose selected version conflicts with the verified event snapshot', async () => {
+    const conflicting = { ...trustedSnapshot, body: '同版本却出现了不同正文 [S1]。' };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_events', status: 'OK', data: { events: [trustedEvent] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_memory', status: 'OK', data: { snapshot: conflicting, is_current: true } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    expect((await services.query.getMemoryRecord('company-1', 'mem_1', null)).status).toBe('ERROR');
+  });
+
+  it('rejects a resolved source whose evidence bytes or availability time differ from the verified catalog', async () => {
+    const resolved = { ...trustedCitation.evidence, text: '与目录不一致的证据', available_at: '2026-01-02T00:00:00.000Z' };
+    const catalog = { source_kind: 'document', company_id: 'company-1', document_id: 'doc_1', title: '年报.md', document_type: 'annual_report', published_at: null, report_period: '2025', available_at: '2026-01-01T00:00:00.000Z', segments: [{ source_ref: trustedRef, available_at: '2026-01-01T00:00:00.000Z', text: '证据', page: 1, section: null }] };
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_resolve', status: 'OK', data: { sources: [{ status: 'FOUND', evidence: resolved }] } }) })
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ request_id: 'req_catalog', status: 'OK', data: { sources: [catalog] } }) });
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    const anchor = `src:${encodeURIComponent(JSON.stringify(trustedRef))}`;
+    expect((await services.query.resolveAnchor('company-1', anchor, null)).status).toBe('ERROR');
   });
 
   it('obtains a same-origin token and maps research status and citations', async () => {

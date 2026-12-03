@@ -250,6 +250,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const [asOf, setAsOf] = useState<string | null>(null);
   const asOfRef = useRef<string | null>(null);
   asOfRef.current = asOf;
+  const eventPresetCacheRef = useRef(new Map<string, string[]>());
+  const [synthesisPendingKey, setSynthesisPendingKey] = useState<string | null>(null);
+  const synthesisPendingRef = useRef<string | null>(null);
+  const synthesisRequestSeqRef = useRef(0);
+  const synthesisAbortRef = useRef<AbortController | null>(null);
+  const synthesisContextIdentityRef = useRef('');
   // Monotonic epoch incremented on any as_of / company context switch to invalidate in-flight Agent & drawer queries (Blocker-01)
   const queryContextEpochRef = useRef(0);
 
@@ -273,6 +279,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const [libraryBundle, setLibraryBundle] = useState<CompanyBundle>(() => createEmptyBundle());
   const [selectedRecord, setSelectedRecord] = useState<MemoryRecordView | null>(null);
   const [drawerSources, setDrawerSources] = useState<SourceDocumentView[]>([]);
+  const [drawerReadWarning, setDrawerReadWarning] = useState<string | null>(null);
 
   // PDF upload & preview state (integrated from feature/pdf-upload-ui)
   const [preview, setPreview] = useState<LocalPreviewState | null>(null);
@@ -427,10 +434,25 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         return null;
       };
 
-      const profile = extractResult('企业画像', profileSettled);
+      const profileResult = extractResult('企业画像', profileSettled);
       const synthesis = extractResult('综合观察', synthesisSettled);
       const events = extractResult('版本演进', eventsSettled) ?? [];
       const sources = extractResult('原始出处', sourcesSettled) ?? [];
+      if (cutoff === null && profileResult) eventPresetCacheRef.current.set(companyId, [...new Set(events.map((event) => event.changed_at))].sort((a, b) => b.localeCompare(a)));
+      const cachedEventTimes = eventPresetCacheRef.current.get(companyId);
+      const profile = profileResult && cachedEventTimes
+        ? { ...profileResult, company: { ...profileResult.company, as_of_presets: (() => {
+          const presets = new Map(profileResult.company.as_of_presets.map((preset) => [preset.value, preset]));
+          for (const value of cachedEventTimes) {
+            if (!presets.has(value)) presets.set(value, { value, label: value, description: `截至 ${value} 的已发布历史` });
+          }
+          return [...presets.values()].sort((a, b) => {
+            if (a.value === null) return -1;
+            if (b.value === null) return 1;
+            return b.value.localeCompare(a.value);
+          });
+        })() } }
+        : profileResult;
 
       return {
         companyId,
@@ -509,11 +531,24 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     };
   }, [workspaceMode, libraryCompanyId, asOf, dataRevision, loadCompanyBundle]);
 
+  useEffect(() => {
+    const identity = `${panelCompanyId ?? ''}|${libraryCompanyId ?? ''}|${asOf ?? ''}`;
+    if (synthesisContextIdentityRef.current && synthesisContextIdentityRef.current !== identity) {
+      synthesisRequestSeqRef.current += 1;
+      synthesisAbortRef.current?.abort();
+      synthesisAbortRef.current = null;
+      synthesisPendingRef.current = null;
+      setSynthesisPendingKey(null);
+    }
+    synthesisContextIdentityRef.current = identity;
+  }, [panelCompanyId, libraryCompanyId, asOf]);
+
   // Load MemoryDetailDrawer record + as_of-filtered sources asynchronously with context & sequence guard (Blocker-01, Major-04)
   useEffect(() => {
     if (!drawerCompanyId || !selectedMemoryId) {
       setSelectedRecord(null);
       setDrawerSources([]);
+      setDrawerReadWarning(null);
       return;
     }
     const controller = new AbortController();
@@ -521,6 +556,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     const effectAsOf = asOf;
     const effectEpoch = queryContextEpochRef.current;
     let cancelled = false;
+    setDrawerReadWarning(null);
     void Promise.allSettled([
       services.query.getMemoryRecord(drawerCompanyId, selectedMemoryId, effectAsOf, controller.signal),
       services.query.listSources(drawerCompanyId, effectAsOf, controller.signal),
@@ -533,26 +569,29 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       ) {
         return;
       }
+      const warnings: string[] = [];
       if (recSettled.status === 'fulfilled') {
         const recRes = recSettled.value;
         setSelectedRecord(
           recRes.status === 'OK' || recRes.status === 'PARTIAL' ? (recRes.data ?? null) : null,
         );
+        if (recRes.status === 'PARTIAL') warnings.push(`记忆历史部分缺失：${recRes.error?.message ?? '读取不完整'}`);
+        else if (recRes.status !== 'OK') warnings.push(`记忆详情读取失败：${recRes.error?.message ?? recRes.status}`);
       } else if (!isAbortError(recSettled.reason)) {
-        setNotice(
-          recSettled.reason instanceof Error
-            ? `记忆详情加载失败：${recSettled.reason.message}`
-            : '记忆详情加载失败。',
-        );
+        warnings.push(recSettled.reason instanceof Error ? `记忆详情加载失败：${recSettled.reason.message}` : '记忆详情加载失败。');
       }
       if (srcSettled.status === 'fulfilled') {
         const srcRes = srcSettled.value;
         setDrawerSources(
           srcRes.status === 'OK' || srcRes.status === 'PARTIAL' ? (srcRes.data ?? []) : [],
         );
+        if (srcRes.status === 'PARTIAL') warnings.push(`来源目录部分缺失：${srcRes.error?.message ?? '读取不完整'}`);
+        else if (srcRes.status !== 'OK') warnings.push(`来源目录读取失败：${srcRes.error?.message ?? srcRes.status}`);
       } else if (!isAbortError(srcSettled.reason)) {
         setDrawerSources([]);
+        warnings.push(srcSettled.reason instanceof Error ? `来源目录加载失败：${srcSettled.reason.message}` : '来源目录加载失败。');
       }
+      setDrawerReadWarning(warnings.length ? warnings.join('；') : null);
     });
     return () => {
       cancelled = true;
@@ -583,6 +622,12 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const safeLibraryEvents = libraryMatches && !libraryBundle.loading ? libraryBundle.events : [];
   const safeLibrarySources = libraryMatches && !libraryBundle.loading ? libraryBundle.sources : [];
   const safeLibraryWarning = libraryMatches ? libraryBundle.partialWarning : null;
+  const panelSynthesisPending = Boolean(
+    panelCompanyId && synthesisPendingKey === `${panelCompanyId}::${asOf ?? 'current'}`,
+  );
+  const librarySynthesisPending = Boolean(
+    libraryCompanyId && synthesisPendingKey === `${libraryCompanyId}::${asOf ?? 'current'}`,
+  );
 
   const upsertSessionTrace = (
     sessionId: string,
@@ -662,6 +707,11 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     if (shouldInvalidateContext) {
       resetSourceViewState();
       queryContextEpochRef.current += 1;
+      synthesisRequestSeqRef.current += 1;
+      synthesisAbortRef.current?.abort();
+      synthesisAbortRef.current = null;
+      synthesisPendingRef.current = null;
+      setSynthesisPendingKey(null);
       cancelInFlightTurnsForContextSwitch(
         opts?.cancelMessage ??
           (asOfChanged ? '历史时点已切换，原查询已取消。' : '企业上下文已切换，原查询已取消。'),
@@ -683,6 +733,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       }
       abortRef.current?.abort();
       abortRef.current = null;
+      synthesisRequestSeqRef.current += 1;
+      synthesisAbortRef.current?.abort();
+      synthesisAbortRef.current = null;
+      synthesisPendingRef.current = null;
     };
   }, []);
 
@@ -1397,7 +1451,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       link.download = filename;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setNotice(`企业画像 ${filename} 已导出，包含后端正式画像正文、来源 Memory 版本与信息缺口。`);
+      setNotice(res.status === 'PARTIAL'
+        ? `企业画像 ${filename} 已导出为部分结果：${res.error?.message ?? '数据不完整，请结合正文限定阅读。'}`
+        : `企业画像 ${filename} 已导出，包含后端正式画像正文、来源 Memory 版本及信息缺口限定。`);
     } catch (err) {
       if (mountedRef.current) {
         setNotice(err instanceof Error ? `导出画像异常：${err.message}` : '导出画像异常。');
@@ -1406,25 +1462,61 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   };
 
   const handleGenerateSynthesis = async (targetCompanyId: string | null) => {
-    if (!targetCompanyId) return;
+    if (!targetCompanyId || synthesisPendingRef.current !== null) return;
     const confirmed = window.confirm('按需生成综合观察会将所选企业在当前历史时点可见的正式记忆及引用内容发送给本机可信宿主配置的 Chat Model。云端调用受宿主外发门禁限制，仍须符合组织数据授权政策。仅在已获授权时继续。');
-    if (!confirmed) return;
+    if (!confirmed || synthesisPendingRef.current !== null) return;
     const cutoff = asOfRef.current;
-    const result = await services.query.getCompanySynthesis(targetCompanyId, cutoff, '企业综合观察');
-    if (!mountedRef.current || asOfRef.current !== cutoff) return;
-    if ((result.status === 'OK' || result.status === 'PARTIAL') && result.data) {
-      const update = (prev: CompanyBundle): CompanyBundle => prev.companyId === targetCompanyId && prev.asOf === cutoff
-        ? { ...prev, synthesis: result.data!, partialWarning: result.status === 'PARTIAL' ? result.error?.message ?? '综合观察为部分结果。' : prev.partialWarning }
-        : prev;
-      setPanelBundle(update);
-      setLibraryBundle(update);
-    } else {
-      const message = result.error?.message ?? `综合观察未生成（${result.status}）。`;
-      const update = (prev: CompanyBundle): CompanyBundle => prev.companyId === targetCompanyId && prev.asOf === cutoff
-        ? { ...prev, partialWarning: message }
-        : prev;
-      setPanelBundle(update);
-      setLibraryBundle(update);
+    const epoch = queryContextEpochRef.current;
+    const sequence = ++synthesisRequestSeqRef.current;
+    const key = `${targetCompanyId}::${cutoff ?? 'current'}`;
+    const controller = new AbortController();
+    synthesisPendingRef.current = key;
+    synthesisAbortRef.current = controller;
+    setSynthesisPendingKey(key);
+    const clearOldSynthesis = (prev: CompanyBundle): CompanyBundle => prev.companyId === targetCompanyId && prev.asOf === cutoff
+      ? { ...prev, synthesis: null }
+      : prev;
+    setPanelBundle(clearOldSynthesis);
+    setLibraryBundle(clearOldSynthesis);
+    const appendWarning = (existing: string | null, message: string) => [...new Set([...(existing?.split('；') ?? []), message].filter(Boolean))].join('；');
+    try {
+      const result = await services.query.getCompanySynthesis(targetCompanyId, cutoff, '企业综合观察', controller.signal);
+      if (!mountedRef.current || controller.signal.aborted || synthesisRequestSeqRef.current !== sequence || queryContextEpochRef.current !== epoch || asOfRef.current !== cutoff) return;
+      if ((result.status === 'OK' || result.status === 'PARTIAL') && result.data) {
+        const update = (prev: CompanyBundle): CompanyBundle => prev.companyId === targetCompanyId && prev.asOf === cutoff
+          ? { ...prev, synthesis: result.data!, partialWarning: result.status === 'PARTIAL' ? appendWarning(prev.partialWarning, result.error?.message ?? '综合观察为部分结果。') : prev.partialWarning }
+          : prev;
+        setPanelBundle(update);
+        setLibraryBundle(update);
+      } else {
+        const message = result.error?.message ?? `综合观察未生成（${result.status}）。`;
+        const update = (prev: CompanyBundle): CompanyBundle => prev.companyId === targetCompanyId && prev.asOf === cutoff
+          ? { ...prev, synthesis: null, partialWarning: appendWarning(prev.partialWarning, `综合观察生成失败：${message}`) }
+          : prev;
+        setPanelBundle(update);
+        setLibraryBundle(update);
+      }
+    } catch (error) {
+      if (
+        mountedRef.current &&
+        !controller.signal.aborted &&
+        synthesisRequestSeqRef.current === sequence &&
+        queryContextEpochRef.current === epoch &&
+        asOfRef.current === cutoff
+      ) {
+        const message = error instanceof Error ? error.message : '请求异常';
+        const update = (prev: CompanyBundle): CompanyBundle => prev.companyId === targetCompanyId && prev.asOf === cutoff
+          ? { ...prev, synthesis: null, partialWarning: appendWarning(prev.partialWarning, `综合观察生成失败：${message}`) }
+          : prev;
+        setPanelBundle(update);
+        setLibraryBundle(update);
+      }
+    } finally {
+      if (synthesisRequestSeqRef.current === sequence) {
+        synthesisPendingRef.current = null;
+        synthesisAbortRef.current = null;
+        setSynthesisPendingKey(null);
+      }
     }
   };
 
@@ -1760,6 +1852,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             partialWarning={safePanelWarning}
             profile={safePanelProfile}
             synthesis={safePanelSynthesis}
+            synthesisPending={panelSynthesisPending}
             events={safePanelEvents}
             sources={safePanelSources}
             highlightedMemoryIds={highlightedMemoryIds}
@@ -1824,7 +1917,6 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         </>
       ) : (
         <MemoryLibraryWorkspace
-          queryService={services.query}
           companies={companies}
           companyCards={companyCards}
           selectedCompanyId={libraryCompanyId}
@@ -1835,6 +1927,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
           partialWarning={safeLibraryWarning}
           profile={safeLibraryProfile}
           synthesis={safeLibrarySynthesis}
+          synthesisPending={librarySynthesisPending}
           events={safeLibraryEvents}
           sources={safeLibrarySources}
           activeEventId={activeEventId}
@@ -1895,6 +1988,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         <MemoryDetailDrawer
           companyId={drawerCompanyId}
           record={selectedRecord}
+          readWarning={drawerReadWarning}
           versionIndex={versionIndex}
           asOf={asOf}
           resolveAnchor={(anchor) => resolveAnchorFromSources(drawerSources, anchor)}

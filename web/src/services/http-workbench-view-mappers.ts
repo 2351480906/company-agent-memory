@@ -26,7 +26,7 @@ const refView = (ref: z.infer<typeof sourceRefSchema>): SourceRefView => ref.typ
   : { kind: 'context_message', context_id: ref.context_id, message_id: ref.message_id };
 export const anchorForRef = (ref: z.infer<typeof sourceRefSchema>) => `src:${encodeURIComponent(JSON.stringify(ref))}`;
 
-export function mapSourceEntries(raw: unknown, companyId: string): SourceDocumentView[] {
+export function mapSourceEntries(raw: unknown, companyId: string, asOf: string | null = null): SourceDocumentView[] {
   const response = workbenchSourcesSchema.parse(raw);
   if ((response.status !== 'OK' && response.status !== 'PARTIAL') || !response.data) throw new Error(`Source catalog returned ${response.status}`);
   return response.data.sources.map((source): SourceDocumentView => {
@@ -39,6 +39,7 @@ export function mapSourceEntries(raw: unknown, companyId: string): SourceDocumen
       : ref.type !== 'context_message' || ref.context_id !== source.context_id)) throw new Error('Source segment identity mismatch');
     const docType = isDocument ? source.document_type : source.source_type;
     const availableAt = isDocument ? source.available_at : source.created_at;
+    if (asOf !== null && (availableAt > asOf || source.segments.some((segment) => segment.available_at > asOf))) throw new Error('Source catalog contains evidence beyond the requested cutoff');
     const segments: SourceSegmentView[] = source.segments.map((segment) => ({
       anchor: anchorForRef(segment.source_ref), source_ref: refView(segment.source_ref),
       title: segment.section ?? (segment.page ? `第 ${segment.page} 页` : segment.role ? `${segment.role}记录` : source.title),
@@ -73,11 +74,12 @@ export function mapSnapshot(snapshotInput: unknown): MemorySnapshotView {
   };
 }
 
-export function mapEvents(raw: unknown, companyId: string): MemoryEventView[] {
+export function mapEvents(raw: unknown, companyId: string, asOf: string | null = null): MemoryEventView[] {
   const response = workbenchEventsSchema.parse(raw);
   if ((response.status !== 'OK' && response.status !== 'PARTIAL') || !response.data) throw new Error(`Memory history returned ${response.status}`);
   const events = response.data.events;
   if (events.some((event) => event.company_id !== companyId)) throw new Error('Memory history company identity mismatch');
+  if (asOf !== null && events.some((event) => event.changed_at > asOf || event.snapshot.changed_at > asOf)) throw new Error('Memory history contains an event beyond the requested cutoff');
   const eventIds = new Set<string>();
   const versions = new Set<string>();
   for (const event of events) {
@@ -111,8 +113,13 @@ export function mapRecord(events: MemoryEventView[], memoryId: string, companyId
   if (selected) {
     const snapshot = mapSnapshot(selected);
     if (snapshot.memory_id !== memoryId || snapshot.company_id !== companyId) throw new Error('Memory identity mismatch');
-    if (!versions.some((item) => item.version === snapshot.version)) throw new Error('Selected Memory snapshot is absent from verified event history');
+    const verified = versions.find((item) => item.version === snapshot.version);
+    if (!verified) throw new Error('Selected Memory snapshot is absent from verified event history');
+    const { change_reason: _selectedReason, ...selectedContent } = snapshot;
+    const { change_reason: _verifiedReason, ...verifiedContent } = verified;
+    if (JSON.stringify(selectedContent) !== JSON.stringify(verifiedContent)) throw new Error('Selected Memory snapshot conflicts with verified event history');
     if (versions[0]?.version !== snapshot.version) throw new Error('Selected Memory version does not match history cutoff');
+    if (asOf !== null && snapshot.changed_at > asOf) throw new Error('Selected Memory snapshot is beyond the requested cutoff');
   }
   if (!versions.length) throw new Error('Memory was not present in the authorized event history');
   if (versions.some((item) => item.company_id !== companyId)) throw new Error('Memory record company identity mismatch');
@@ -124,7 +131,8 @@ export function mapProfile(rawProfile: unknown, rawEvents: unknown, company: Com
   if ((response.status !== 'OK' && response.status !== 'PARTIAL') || !response.data) throw new Error(`Profile returned ${response.status}`);
   const profile = response.data;
   if (profile.company_id !== company.company_id || profile.as_of !== asOf) throw new Error('Profile identity or cutoff mismatch');
-  const events = mapEvents(rawEvents, company.company_id);
+  const eventResponse = workbenchEventsSchema.parse(rawEvents);
+  const events = mapEvents(rawEvents, company.company_id, asOf);
   const allByMemory = new Map<string, MemorySnapshotView[]>();
   for (const event of events) allByMemory.set(event.memory_id, [...(allByMemory.get(event.memory_id) ?? []), event.after_snapshot]);
   const visible = [...allByMemory.values()].map((versions) => versions.sort((a, b) => b.version - a.version)[0]!);
@@ -141,7 +149,8 @@ export function mapProfile(rawProfile: unknown, rawEvents: unknown, company: Com
   });
   const activeTopics = new Set(activeMemories.map((item) => item.topic_key));
   const gaps = Object.values(TOPIC_MAP).filter((topic) => !activeTopics.has(topic.key)).map((topic) => ({ category: topic.category, topic_key: topic.key, label: topic.label, is_core_p0: Boolean(topic.isCoreP0) }));
-  const records = activeMemories.map((snapshot) => mapRecord(events, snapshot.memory_id, company.company_id));
+  const libraryRecords = visible.map((snapshot) => mapRecord(events, snapshot.memory_id, company.company_id));
+  const records = libraryRecords.filter((record) => record.current.lifecycle_status === 'active');
   const latestEvent = [...events].sort((a, b) => b.changed_at.localeCompare(a.changed_at))[0] ?? null;
   const coreTotal = CORE_P0_TOPICS.length;
   const coreCovered = CORE_P0_TOPICS.filter((topic) => activeTopics.has(topic.key)).length;
@@ -152,7 +161,9 @@ export function mapProfile(rawProfile: unknown, rawEvents: unknown, company: Com
     as_of_presets: [{ value: null, label: '当前最新', description: '使用当前已发布记忆' }, ...eventTimes.map((value) => ({ value, label: value, description: `截至 ${value} 的已发布历史` }))] };
   return {
     company: viewCompany, as_of: profile.as_of, generated_at: profile.generated_at, stale: profile.stale,
-    memories: records, all_memories_count: visible.length, invalidated_count: visible.filter((item) => item.lifecycle_status === 'invalidated').length,
+    memories: records, library_memories: libraryRecords, backend_information_gaps: [...profile.information_gaps],
+    data_incomplete: response.status === 'PARTIAL' || eventResponse.status === 'PARTIAL' || profile.information_gaps.length > 0,
+    all_memories_count: visible.length, invalidated_count: visible.filter((item) => item.lifecycle_status === 'invalidated').length,
     disputed_count: activeMemories.filter((item) => item.verification_status === 'disputed').length,
     risk_count: activeMemories.filter((item) => isActiveRisk(item.memory_type, item.risk_status)).length,
     categories_summary: categories, core_topics_covered: coreCovered, core_topics_total: coreTotal,
@@ -167,7 +178,7 @@ export function mapSynthesis(rawSynthesis: unknown, rawEvents: unknown, company:
   if ((response.status !== 'OK' && response.status !== 'PARTIAL') || !response.data) throw new Error(`Synthesis returned ${response.status}`);
   const synthesis = response.data;
   if (synthesis.company_id !== company.company_id || synthesis.as_of !== asOf) throw new Error('Synthesis identity or cutoff mismatch');
-  const events = mapEvents(rawEvents, company.company_id);
+  const events = mapEvents(rawEvents, company.company_id, asOf);
   const sourceKeys = synthesis.source_memories.map((ref) => `${ref.memory_id}:${ref.version}`);
   if (new Set(sourceKeys).size !== sourceKeys.length) throw new Error('Synthesis contains duplicate source Memory references');
   const versions = new Map(events.map((event) => [`${event.memory_id}:${event.to_version}`, event.after_snapshot]));
