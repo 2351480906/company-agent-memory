@@ -4,6 +4,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { LeftSessionSidebar } from '../../web/src/components/LeftSessionSidebar.js';
 import { ChatWorkspace } from '../../web/src/components/ChatWorkspace.js';
+import { MemoryDetailDrawer } from '../../web/src/components/MemoryDetailDrawer.js';
+import { demoMemoryClient } from '../../web/src/services/demo-memory-client.js';
 
 describe('production workbench capability gating', () => {
   it('disables the memory library when the backend does not expose its views', () => {
@@ -59,5 +61,15 @@ describe('production workbench capability gating', () => {
     expect(screen.getByText('原始资料证据（非长期记忆）')).toBeTruthy();
     expect(screen.getByText(/虚构企业 · C1 · 原始资料证据 · doc-1\/chunk-1/)).toBeTruthy();
     expect(screen.getByText('部分结果')).toBeTruthy();
+  });
+
+  it('hides Memory editing in the production read-only drawer', () => {
+    const record = demoMemoryClient.getMemoryRecord('COMP-XUYANG', 'MEM-007', null)!;
+    render(createElement(MemoryDetailDrawer, {
+      companyId: record.company_id, record, versionIndex: 0, asOf: null, readOnly: true,
+      resolveAnchor: () => undefined, onSelectVersion: vi.fn(), onClose: vi.fn(), onOpenAnchor: vi.fn(),
+      onCompareEvents: vi.fn(), onSaveEdit: vi.fn(),
+    }));
+    expect(screen.queryByRole('button', { name: /修订 \/ 核验/ })).toBeNull();
   });
 });

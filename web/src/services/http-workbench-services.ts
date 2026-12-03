@@ -13,6 +13,7 @@ import type {
   WorkbenchServices,
 } from './memory-client.js';
 import type { AgentTurnRequest, TurnExecutionResult } from './chat-types.js';
+import { mapEvents, mapProfile, mapRecord, mapSynthesis, mapSourceEntries, workbenchEventsSchema, workbenchMemorySchema, workbenchProfileSchema, workbenchResolveSchema, workbenchSourcesSchema, workbenchSynthesisSchema } from './http-workbench-view-mappers.js';
 
 const workbenchStatusSchema = z.enum(resultStatuses);
 const answerKindSchema = z.enum(['long_term_memory', 'source_evidence']);
@@ -104,7 +105,12 @@ class WorkbenchHttpError extends Error {
   constructor(readonly statusCode: number, readonly payload: unknown) { super('Workbench HTTP request failed'); }
 }
 
+class WorkbenchResponseError extends Error {
+  constructor(readonly status: WorkbenchResultStatus, readonly detail?: WorkbenchError) { super(detail?.message ?? `Workbench request returned ${status}`); }
+}
+
 function serviceFailure<T>(error: unknown): ServiceResult<T> {
+  if (error instanceof WorkbenchResponseError) return { status: error.status, ...(error.detail ? { error: error.detail } : {}) };
   if (error instanceof WorkbenchHttpError) {
     const payload = error.payload && typeof error.payload === 'object' ? error.payload as Record<string, unknown> : {};
     const apiError = payload.error && typeof payload.error === 'object' ? payload.error as Record<string, unknown> : {};
@@ -122,6 +128,12 @@ function mapSourceRef(ref: HttpResearch['citations'][number]['source_ref']): Sou
   return ref.type === 'document_chunk'
     ? { kind: 'document_chunk', document_id: ref.document_id, chunk_id: ref.chunk_id }
     : { kind: 'context_message', context_id: ref.context_id, message_id: ref.message_id };
+}
+
+function sourceViewMatchesRef(view: SourceRefView, ref: z.infer<typeof sourceRefSchema>): boolean {
+  return ref.type === 'document_chunk'
+    ? view.kind === 'document_chunk' && view.document_id === ref.document_id && view.chunk_id === ref.chunk_id
+    : view.kind === 'context_message' && view.context_id === ref.context_id && view.message_id === ref.message_id;
 }
 
 function companiesMentionedIn(text: string, companies: HttpCompany[]): HttpCompany[] {
@@ -155,15 +167,19 @@ function mapCitations(raw: HttpResearch, expectedCompanyId: string) {
 
 export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = {}): WorkbenchServices {
   const fetcher = options.fetch ?? fetch;
-  let sessionToken: string | undefined;
+  let sessionTokenPromise: Promise<string> | null = null;
   const request = async <T>(path: string, init: RequestInit = {}): Promise<T> => {
-    if (!sessionToken) {
-      const session = await fetcher('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-      if (!session.ok) throw new Error('无法建立本机工作台会话');
-      const value = await session.json() as { token?: unknown };
-      if (typeof value.token !== 'string' || !value.token) throw new Error('本机工作台会话响应无效');
-      sessionToken = value.token;
-    }
+    sessionTokenPromise ??= fetcher('/api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then(async (session) => {
+        if (!session.ok) throw new Error('无法建立本机工作台会话');
+        const value = await session.json() as { token?: unknown };
+        if (typeof value.token !== 'string' || !value.token) throw new Error('本机工作台会话响应无效');
+        return value.token;
+      }).catch((error: unknown) => {
+        sessionTokenPromise = null;
+        throw error;
+      });
+    const sessionToken = await sessionTokenPromise;
     const response = await fetcher(path, {
       ...init,
       headers: { ...(init.headers ?? {}), Authorization: `Bearer ${sessionToken}`, ...(init.body ? { 'Content-Type': 'application/json' } : {}) },
@@ -177,6 +193,34 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
   const get = <T>(path: string, signal?: AbortSignal) => request<T>(path, { method: 'GET', ...(signal ? { signal } : {}) });
   const post = <T>(path: string, body: unknown, signal?: AbortSignal) => request<T>(path, { method: 'POST', body: JSON.stringify(body), ...(signal ? { signal } : {}) });
   const unsupported = <T>(): Promise<ServiceResult<T>> => Promise.resolve(errorResult('此工作台操作尚未接入可信后端能力。'));
+  const cutoffQuery = (asOf: string | null) => asOf === null ? '' : `?as_of=${encodeURIComponent(asOf)}`;
+  const companyPath = (companyId: string) => `/api/companies/${encodeURIComponent(companyId)}`;
+  const loadSources = async (companyId: string, asOf: string | null, signal?: AbortSignal) => {
+    const raw = await get<unknown>(`${companyPath(companyId)}/sources${cutoffQuery(asOf)}`, signal);
+    const parsed = workbenchSourcesSchema.parse(raw);
+    if (parsed.status !== 'OK' && parsed.status !== 'PARTIAL') throw new WorkbenchResponseError(parsed.status, { code: parsed.error?.code as WorkbenchError['code'] ?? parsed.status as WorkbenchError['code'], message: parsed.error?.message ?? `Profile returned ${parsed.status}`, retryable: parsed.error?.retryable ?? parsed.status === 'ERROR' });
+    if (!parsed.data) throw new Error('Source catalog response is missing data');
+    return { status: parsed.status, data: mapSourceEntries(raw, companyId, asOf), ...(parsed.status === 'PARTIAL' ? { error: { code: parsed.error.code as WorkbenchError['code'], message: parsed.error.message, retryable: parsed.error.retryable } } : {}) };
+  };
+  const loadCompany = async (companyId: string, signal?: AbortSignal): Promise<CompanyOverview> => {
+    const companies = companyDirectorySchema.parse(await get<unknown>('/api/companies', signal));
+    const company = companies.find((item) => item.company_id === companyId);
+    if (!company) throw new Error('Company is not in the trusted directory');
+    return { company_id: company.company_id, code: company.company_id, name: company.company_name, short_name: company.company_name,
+      sector: '', board_tag: '北交所', summary: '', latest_cutoff_label: '', report_periods: [], as_of_presets: [] };
+  };
+  const profileFor = async (companyId: string, asOf: string | null, signal?: AbortSignal) => {
+    const company = await loadCompany(companyId, signal);
+    const rawProfile = await get<unknown>(`${companyPath(companyId)}/profile${cutoffQuery(asOf)}`, signal);
+    const parsed = workbenchProfileSchema.parse(rawProfile) as unknown as { status: WorkbenchResultStatus; data?: { company_id: string; generated_at: string; as_of: string | null; source_memories: Array<{ memory_id: string; version: number }>; body: string; information_gaps: string[]; stale: boolean }; error?: { code: string; message: string; retryable: boolean } };
+    if (parsed.status !== 'OK' && parsed.status !== 'PARTIAL') throw new WorkbenchResponseError(parsed.status, { code: parsed.error?.code as WorkbenchError['code'] ?? parsed.status as WorkbenchError['code'], message: parsed.error?.message ?? `Profile returned ${parsed.status}`, retryable: parsed.error?.retryable ?? parsed.status === 'ERROR' });
+    if (!parsed.data) throw new Error(`Profile returned ${parsed.status} without data`);
+    const eventRaw = await get<unknown>(`${companyPath(companyId)}/events${cutoffQuery(asOf)}`, signal);
+    const eventResult = workbenchEventsSchema.parse(eventRaw);
+    if (eventResult.status !== 'OK' && eventResult.status !== 'PARTIAL') throw new WorkbenchResponseError(eventResult.status, { code: eventResult.error.code as WorkbenchError['code'], message: eventResult.error.message, retryable: eventResult.error.retryable });
+    const view = mapProfile(rawProfile, eventRaw, company, asOf);
+    return { company, rawProfile: parsed, view, eventStatus: eventResult.status, eventError: eventResult.status === 'PARTIAL' ? eventResult.error : undefined };
+  };
   const explicitConditions = (input: ResearchQueryInput) => ({
     ...(input.category !== 'all' ? { memory_categories: [input.category] } : {}),
     ...(input.topic_key !== 'all' ? { topic_keys: [input.topic_key] } : {}),
@@ -197,9 +241,44 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
         })) };
       } catch (error) { return serviceFailure<CompanyOverview[]>(error); }
     },
-    listCompanyCardSummaries: () => unsupported(),
-    getCompanyProfile: () => unsupported(),
-    getCompanySynthesis: () => unsupported(),
+    listCompanyCardSummaries: async (signal) => {
+      try {
+        const companies = companyDirectorySchema.parse(await get<unknown>('/api/companies', signal));
+        const cards = [];
+        let partial = false;
+        for (const entry of companies) {
+          const { company, view, rawProfile, eventStatus } = await profileFor(entry.company_id, null, signal);
+          partial ||= rawProfile.status === 'PARTIAL' || eventStatus === 'PARTIAL';
+          cards.push({ company: view.company, profile: view, synthesis: null });
+        }
+        return partial ? { status: 'PARTIAL', data: cards, error: { code: 'SOURCE_UNAVAILABLE', message: '部分企业画像或事件读取不完整。', retryable: true } } : { status: 'OK', data: cards };
+      } catch (error) { return serviceFailure(error); }
+    },
+    getCompanyProfile: async (companyId, asOf, signal) => {
+      try {
+        const result = await profileFor(companyId, asOf, signal);
+        const partial = result.rawProfile.status === 'PARTIAL' || result.eventStatus === 'PARTIAL';
+        const error = result.rawProfile.status === 'PARTIAL' ? result.rawProfile.error : result.eventError;
+        return { status: partial ? 'PARTIAL' : 'OK', data: result.view, ...(error ? { error: { code: error.code as WorkbenchError['code'], message: error.message, retryable: error.retryable } } : {}) };
+      }
+      catch (error) { return serviceFailure(error); }
+    },
+    getCompanySynthesis: async (companyId, asOf, queryText, signal) => {
+      try {
+        if (!queryText) return { status: 'NO_MATCH' };
+        const company = await loadCompany(companyId, signal);
+        const raw = await post<unknown>(`${companyPath(companyId)}/synthesis`, { query_text: queryText, as_of: asOf }, signal);
+        const parsed = workbenchSynthesisSchema.parse(raw) as unknown as { status: WorkbenchResultStatus; data?: { generated_at: string }; error?: { code: string; message: string; retryable: boolean } };
+        if (parsed.status === 'NO_MATCH') return { status: 'NO_MATCH', error: { code: parsed.error?.code as WorkbenchError['code'] ?? 'NO_MATCH', message: parsed.error?.message ?? '没有可用于生成综合观察的正式记忆。', retryable: parsed.error?.retryable ?? false } };
+        if (parsed.status !== 'OK' && parsed.status !== 'PARTIAL') return { status: parsed.status, error: { code: parsed.error?.code as WorkbenchError['code'] ?? parsed.status as WorkbenchError['code'], message: parsed.error?.message ?? '综合观察请求失败。', retryable: parsed.error?.retryable ?? parsed.status === 'ERROR' } };
+        if (!parsed.data) throw new Error(`Synthesis returned ${parsed.status} without data`);
+        const eventsRaw = await get<unknown>(`${companyPath(companyId)}/events${cutoffQuery(asOf)}`, signal);
+        const eventResult = workbenchEventsSchema.parse(eventsRaw);
+        if (eventResult.status !== 'OK' && eventResult.status !== 'PARTIAL') throw new WorkbenchResponseError(eventResult.status, { code: eventResult.error.code as WorkbenchError['code'], message: eventResult.error.message, retryable: eventResult.error.retryable });
+        const partial = parsed.status === 'PARTIAL' || eventResult.status === 'PARTIAL';
+        return { status: partial ? 'PARTIAL' : 'OK', data: mapSynthesis(raw, eventsRaw, company, asOf, queryText), ...(parsed.status === 'PARTIAL' ? { error: { code: parsed.error?.code as WorkbenchError['code'] ?? 'SOURCE_UNAVAILABLE', message: parsed.error?.message ?? '综合观察仅返回部分结果。', retryable: parsed.error?.retryable ?? true } } : eventResult.status === 'PARTIAL' ? { error: { code: eventResult.error.code as WorkbenchError['code'], message: eventResult.error.message, retryable: eventResult.error.retryable } } : {}) };
+      } catch (error) { return serviceFailure(error); }
+    },
     searchMemories: async (input: ResearchQueryInput, signal): Promise<ResearchQueryView> => {
       const base = { company_id: input.company_id, query_text: input.query_text, as_of: input.as_of, retrieval_status: null, hits: [], citations: [], diagnostics: [] };
       try {
@@ -213,16 +292,68 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
         return { ...base, status: failure.status, error: failure.error };
       }
     },
-    listMemoryEvents: () => unsupported(),
-    listSources: () => unsupported(),
-    getMemoryRecord: () => unsupported(),
-    resolveAnchor: () => unsupported(),
-    buildProfileMarkdown: () => unsupported(),
+    listMemoryEvents: async (companyId, asOf, signal) => {
+      try {
+        const raw = await get<unknown>(`${companyPath(companyId)}/events${cutoffQuery(asOf)}`, signal);
+        const parsed = workbenchEventsSchema.parse(raw);
+        if (parsed.status !== 'OK' && parsed.status !== 'PARTIAL') throw new WorkbenchResponseError(parsed.status, { code: parsed.error.code as WorkbenchError['code'], message: parsed.error.message, retryable: parsed.error.retryable });
+        return { status: parsed.status, data: mapEvents(raw, companyId, asOf), ...(parsed.status === 'PARTIAL' ? { error: { code: parsed.error.code as WorkbenchError['code'], message: parsed.error.message, retryable: parsed.error.retryable } } : {}) };
+      }
+      catch (error) { return serviceFailure(error); }
+    },
+    listSources: async (companyId, asOf, signal) => {
+      try { return await loadSources(companyId, asOf, signal); }
+      catch (error) { return serviceFailure(error); }
+    },
+    getMemoryRecord: async (companyId, memoryId, asOf, signal) => {
+      try {
+        const eventsRaw = await get<unknown>(`${companyPath(companyId)}/events${cutoffQuery(asOf)}`, signal);
+        const eventResult = workbenchEventsSchema.parse(eventsRaw);
+        if (eventResult.status !== 'OK' && eventResult.status !== 'PARTIAL') throw new WorkbenchResponseError(eventResult.status, { code: eventResult.error.code as WorkbenchError['code'], message: eventResult.error.message, retryable: eventResult.error.retryable });
+        const events = mapEvents(eventsRaw, companyId, asOf);
+        const selectedRaw = await get<unknown>(`${companyPath(companyId)}/memories/${encodeURIComponent(memoryId)}${cutoffQuery(asOf)}`, signal);
+        const selected = workbenchMemorySchema.parse(selectedRaw);
+        if (selected.status !== 'OK') throw new WorkbenchResponseError(selected.status, { code: selected.error.code as WorkbenchError['code'], message: selected.error.message, retryable: selected.error.retryable });
+        const record = mapRecord(events, memoryId, companyId, selected.data.snapshot, selected.data.is_current, asOf);
+        return { status: eventResult.status, data: record, ...(eventResult.status === 'PARTIAL' ? { error: { code: eventResult.error.code as WorkbenchError['code'], message: eventResult.error.message, retryable: eventResult.error.retryable } } : {}) };
+      } catch (error) { return serviceFailure(error); }
+    },
+    resolveAnchor: async (companyId, anchor, asOf, signal) => {
+      try {
+        if (!anchor.startsWith('src:')) throw new Error('Invalid source anchor');
+        const ref = sourceRefSchema.parse(JSON.parse(decodeURIComponent(anchor.slice(4))));
+        const raw = await post<unknown>(`${companyPath(companyId)}/sources/resolve`, { source_refs: [ref], as_of: asOf }, signal);
+        const resolved = workbenchResolveSchema.parse(raw);
+        if (resolved.status !== 'OK' && resolved.status !== 'PARTIAL') throw new WorkbenchResponseError(resolved.status, { code: resolved.error.code as WorkbenchError['code'], message: resolved.error.message, retryable: resolved.error.retryable });
+        if (!resolved.data || resolved.data.sources.length !== 1 || resolved.data.sources[0]?.status !== 'FOUND') throw new Error('Source anchor is unavailable at this cutoff');
+        const evidence = resolved.data.sources[0].evidence;
+        if (evidence.company_id !== companyId || JSON.stringify(evidence.ref) !== JSON.stringify(ref) || (asOf !== null && evidence.available_at > asOf)) throw new Error('Resolved source identity or cutoff mismatch');
+        const catalogResult = await loadSources(companyId, asOf, signal);
+        const catalog = catalogResult.data;
+        const match = catalog.flatMap((item) => item.segments.map((segment) => ({ source: item, segment }))).find((item) => item.segment.anchor === anchor);
+        if (!match || match.source.company_id !== companyId || !sourceViewMatchesRef(match.segment.source_ref, ref) || match.segment.text !== evidence.text || match.segment.available_at !== evidence.available_at || match.segment.page !== evidence.page || match.segment.section !== evidence.section) throw new Error('Resolved source does not match the verified source catalog');
+        const partial = resolved.status === 'PARTIAL' || catalogResult.status === 'PARTIAL';
+        return { status: partial ? 'PARTIAL' : 'OK', data: match, ...(catalogResult.status === 'PARTIAL' ? { error: catalogResult.error } : resolved.status === 'PARTIAL' ? { error: { code: resolved.error.code as WorkbenchError['code'], message: resolved.error.message, retryable: resolved.error.retryable } } : {}) };
+      } catch (error) { return serviceFailure(error); }
+    },
+    buildProfileMarkdown: async (companyId, asOf, signal) => {
+      try {
+        const { company, rawProfile, eventStatus, eventError } = await profileFor(companyId, asOf, signal);
+        const data = rawProfile.data!;
+        const partial = rawProfile.status === 'PARTIAL' || eventStatus === 'PARTIAL';
+        const error = rawProfile.status === 'PARTIAL' ? rawProfile.error : eventError;
+        const completeness = partial ? '部分结果；不可据此认定风险或信息完整' : data.information_gaps.length ? '存在正式画像信息缺口；风险信息可能不完整' : '后端读取完整';
+        const lines = [`# ${company.name} · 企业画像`, `> 视图口径：${asOf ? `历史截止时点 ${asOf}` : '当前最新'} · 生成时间：${data.generated_at}`, `> 完整性限定：${completeness}${error ? `；${error.message}` : ''}`, '', data.body,
+          ...(data.information_gaps.length ? ['', '## 正式画像信息缺口', ...data.information_gaps.map((item) => `- ${item}`)] : []),
+          '', '## 来源记忆', ...data.source_memories.map((item) => `- ${item.memory_id} v${item.version}`)];
+        return { status: partial ? 'PARTIAL' : 'OK', data: { filename: `${company.company_id}-profile.md`, content: lines.join('\n') }, ...(error ? { error: { code: error.code as WorkbenchError['code'], message: error.message, retryable: error.retryable } } : {}) };
+      } catch (error) { return serviceFailure(error); }
+    },
   };
 
   return {
     mode: 'production',
-    librarySupported: false,
+    librarySupported: true,
     attachmentsSupported: false,
     readOnlyResearch: true,
     query,

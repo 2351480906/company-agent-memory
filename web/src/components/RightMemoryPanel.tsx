@@ -65,9 +65,11 @@ export function RightMemoryPanel({
   sessionCompanyIds,
   asOf,
   loading = false,
+  attachmentsSupported = true,
   partialWarning = null,
   profile,
   synthesis,
+  synthesisPending = false,
   events,
   sources,
   highlightedMemoryIds,
@@ -86,6 +88,7 @@ export function RightMemoryPanel({
   onSelectCompany,
   onChangeAsOf,
   onExportProfile,
+  onGenerateSynthesis,
   onQuickVerifyCapture,
   onOpenMemory,
   onOpenCompanyMemory,
@@ -109,9 +112,11 @@ export function RightMemoryPanel({
   sessionCompanyIds: string[];
   asOf: string | null;
   loading?: boolean;
+  attachmentsSupported?: boolean;
   partialWarning?: string | null;
   profile: CompanyProfileView | null;
   synthesis: CompanySynthesisView | null;
+  synthesisPending?: boolean;
   events: MemoryEventView[];
   sources: SourceDocumentView[];
   highlightedMemoryIds: string[];
@@ -130,6 +135,7 @@ export function RightMemoryPanel({
   onSelectCompany: (companyId: string | null) => void;
   onChangeAsOf: (asOf: string | null) => void;
   onExportProfile: () => void;
+  onGenerateSynthesis?: (() => void) | undefined;
   onQuickVerifyCapture: (capture: AutoMemoryCaptureView, reviewNote: string) => Promise<string | null> | void;
   onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void;
   onOpenCompanyMemory: (companyId: string, memoryId: string) => void;
@@ -380,6 +386,9 @@ export function RightMemoryPanel({
                           {p.risk_count > 0 && (
                             <span className="status-badge tone-risk">风险 {p.risk_count}</span>
                           )}
+                          {p.data_incomplete && p.risk_count === 0 && (
+                            <span className="status-badge tone-pending">风险信息不完整</span>
+                          )}
                         </div>
                       </div>
                       <span className="memory-row-chev" aria-hidden="true">
@@ -392,7 +401,7 @@ export function RightMemoryPanel({
             )}
           </div>
 
-          <section className="panel-card compact-filter-bar">
+          {attachmentsSupported && <section className="panel-card compact-filter-bar">
             <select
               aria-label="PDF 归属企业"
               disabled={pdfUploading}
@@ -433,7 +442,7 @@ export function RightMemoryPanel({
                 await onFileUpload(file);
               }}
             />
-          </section>
+          </section>}
 
           {renderPreviewBox()}
         </div>
@@ -710,7 +719,8 @@ export function RightMemoryPanel({
               </section>
             ) : (
               <div className="edit-warning" role="status">
-                综合观察暂未加载完成，以下展示已成功返回的企业正式记忆。
+                <span>综合观察未自动生成，以下展示已成功返回的企业正式记忆。</span>
+                {onGenerateSynthesis && <button type="button" className="outline-button" disabled={synthesisPending} onClick={onGenerateSynthesis}>{synthesisPending ? '生成中…' : '按需生成综合观察'}</button>}
               </div>
             )}
 
@@ -797,6 +807,9 @@ export function RightMemoryPanel({
                     <span key={g.topic_key} className="gap-pill is-p0">
                       P0 · {g.label}
                     </span>
+                  ))}
+                  {profile.backend_information_gaps.map((gap, index) => (
+                    <span key={`${index}-${gap}`} className="gap-pill">后端限定 · {gap}</span>
                   ))}
                 </div>
               )}
@@ -941,7 +954,7 @@ export function RightMemoryPanel({
         {/* TAB 4: PROVENANCE SOURCES & PDF UPLOAD PREVIEW */}
         {activeTab === 'sources' && (
           <>
-            <section className="panel-card compact-filter-bar">
+            {attachmentsSupported && <section className="panel-card compact-filter-bar">
               <input
                 aria-label="筛选来源"
                 placeholder="搜索出处…"
@@ -988,7 +1001,7 @@ export function RightMemoryPanel({
                   await onFileUpload(file);
                 }}
               />
-            </section>
+            </section>}
 
             {renderPreviewBox()}
 

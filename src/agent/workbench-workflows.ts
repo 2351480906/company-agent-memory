@@ -11,6 +11,8 @@ type RuntimeRoutes = {
   generateCompanySynthesis: (request: Parameters<AgentRuntime['generateCompanySynthesis']>[0]) => Promise<unknown>;
   inspectMemory: (request: Parameters<AgentRuntime['inspectMemory']>[0]) => Promise<unknown>;
   resolveSources: (request: Parameters<AgentRuntime['resolveSources']>[0]) => Promise<unknown>;
+  listCompanyEvents: (request: Parameters<AgentRuntime['listCompanyEvents']>[0]) => Promise<unknown>;
+  listCompanySources: (request: Parameters<AgentRuntime['listCompanySources']>[0]) => Promise<unknown>;
 };
 
 const turnSchema = z.object({
@@ -84,7 +86,7 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
       if (request.signal.aborted) return { status: 499, data: { status: 'ERROR', error: { code: 'INTERNAL_ERROR', message: 'Request cancelled' } } };
       return { status: 200, data: { results } };
     }
-    const companyPath = request.pathname.match(/^\/api\/companies\/([^/]+)\/(profile|synthesis|search|memories\/([^/]+)|sources\/resolve)$/);
+    const companyPath = request.pathname.match(/^\/api\/companies\/([^/]+)\/(profile|synthesis|search|events|sources|memories\/([^/]+)|sources\/resolve)$/);
     if (!companyPath) return { status: 404, data: { error: { code: 'NOT_FOUND', message: 'Workbench route not found' } } };
     const companyId = decodePathSegment(companyPath[1]!);
     if (companyId === null) return invalid();
@@ -93,8 +95,21 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
     }
     const subject = companySubject(companyId);
     const request_id = requestId();
+    if (request.method === 'GET' && (companyPath[2] === 'events' || companyPath[2] === 'sources')) {
+      const asOfValues = new URLSearchParams(request.search).getAll('as_of');
+      if (asOfValues.length > 1) return invalid();
+      const asOf = asOfValues[0] ?? null;
+      const parsedAsOf = c.utcSchema.nullable().safeParse(asOf);
+      if (!parsedAsOf.success) return invalid();
+      const readRequest = { request_id, subject, as_of: parsedAsOf.data };
+      return { status: 200, data: companyPath[2] === 'events'
+        ? await runtime.listCompanyEvents(readRequest)
+        : await runtime.listCompanySources(readRequest) };
+    }
     if (request.method === 'GET' && companyPath[2] === 'profile') {
-      const asOf = new URLSearchParams(request.search).get('as_of');
+      const asOfValues = new URLSearchParams(request.search).getAll('as_of');
+      if (asOfValues.length > 1) return invalid();
+      const asOf = asOfValues[0] ?? null;
       const parsedAsOf = c.utcSchema.nullable().safeParse(asOf);
       if (!parsedAsOf.success) return invalid();
       return { status: 200, data: await runtime.getCompanyProfile({ request_id, subject, as_of: parsedAsOf.data }) };
@@ -113,9 +128,12 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
       const memoryId = decodePathSegment(companyPath[3]!);
       if (memoryId === null) return invalid();
       const params = new URLSearchParams(request.search);
-      const versionRaw = params.get('version');
+      const versionValues = params.getAll('version');
+      const asOfValues = params.getAll('as_of');
+      if (versionValues.length > 1 || asOfValues.length > 1) return invalid();
+      const versionRaw = versionValues[0] ?? null;
       const version = versionRaw === null ? undefined : Number(versionRaw);
-      const asOf = params.get('as_of');
+      const asOf = asOfValues[0] ?? null;
       if ((version !== undefined && (!Number.isInteger(version) || version <= 0)) || (asOf !== null && !c.utcSchema.safeParse(asOf).success)) return invalid();
       const result = await runtime.inspectMemory({ request_id, subject, memory_id: memoryId, ...(version ? { version } : {}), ...(asOf !== null ? { as_of: asOf } : {}) });
       return { status: 200, data: result };

@@ -20,6 +20,8 @@ function fakeRuntime() {
     generateCompanySynthesis: vi.fn(async (request: unknown) => ({ status: 'OK', request })),
     inspectMemory: vi.fn(async (request: unknown) => ({ status: 'OK', request })),
     resolveSources: vi.fn(async (request: unknown) => ({ status: 'OK', request })),
+    listCompanyEvents: vi.fn(async (request: unknown) => ({ status: 'OK', request })),
+    listCompanySources: vi.fn(async (request: unknown) => ({ status: 'OK', request })),
   };
 }
 
@@ -128,6 +130,50 @@ describe('trusted Agent workbench routes', () => {
     const result = await handler({ method: 'POST', pathname: '/api/companies/company-1/sources/resolve', search: '', body: { source_refs: [ref], as_of: null }, signal: new AbortController().signal });
     expect(result.status).toBe(200);
     expect(runtime.resolveSources).toHaveBeenCalledWith(expect.objectContaining({ source_refs: [ref], subject: { type: 'company', id: 'company-1' } }));
+  });
+
+  it('routes company history and source catalog reads with the requested cutoff', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const cutoff = '2025-06-01T00:00:00.000Z';
+    const events = await handler({ method: 'GET', pathname: '/api/companies/company-1/events', search: `?as_of=${cutoff}`, body: undefined, signal: new AbortController().signal });
+    const sources = await handler({ method: 'GET', pathname: '/api/companies/company-1/sources', search: '', body: undefined, signal: new AbortController().signal });
+    expect(events.status).toBe(200);
+    expect(sources.status).toBe(200);
+    expect(runtime.listCompanyEvents).toHaveBeenCalledWith(expect.objectContaining({ subject: { type: 'company', id: 'company-1' }, as_of: cutoff }));
+    expect(runtime.listCompanySources).toHaveBeenCalledWith(expect.objectContaining({ subject: { type: 'company', id: 'company-1' }, as_of: null }));
+  });
+
+  it.each(['events', 'sources', 'profile'])('rejects duplicate as_of query parameters on the %s route', async (route) => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const result = await handler({ method: 'GET', pathname: `/api/companies/company-1/${route}`, search: '?as_of=2025-06-01T00%3A00%3A00.000Z&as_of=2026-06-01T00%3A00%3A00.000Z', body: undefined, signal: new AbortController().signal });
+    expect(result).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(runtime.listCompanyEvents).not.toHaveBeenCalled();
+    expect(runtime.listCompanySources).not.toHaveBeenCalled();
+    expect(runtime.getCompanyProfile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    '?as_of=2025-06-01T00%3A00%3A00.000Z&as_of=2026-06-01T00%3A00%3A00.000Z',
+    '?version=1&version=2',
+  ])('rejects duplicate Memory detail query parameters: %s', async (search) => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const result = await handler({ method: 'GET', pathname: '/api/companies/company-1/memories/mem-1', search, body: undefined, signal: new AbortController().signal });
+    expect(result).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(runtime.inspectMemory).not.toHaveBeenCalled();
+  });
+
+  it('rejects company event and source reads before Runtime for unauthorized companies', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    for (const pathname of ['/api/companies/company-2/events', '/api/companies/company-2/sources']) {
+      const result = await handler({ method: 'GET', pathname, search: '', body: undefined, signal: new AbortController().signal });
+      expect(result).toMatchObject({ status: 403, data: { status: 'FORBIDDEN' } });
+    }
+    expect(runtime.listCompanyEvents).not.toHaveBeenCalled();
+    expect(runtime.listCompanySources).not.toHaveBeenCalled();
   });
 
   it('returns INVALID_INPUT for malformed encoded company or Memory path segments', async () => {
