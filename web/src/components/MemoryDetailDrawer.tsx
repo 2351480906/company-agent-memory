@@ -89,17 +89,17 @@ export function MemoryDetailDrawer({
   const canEdit = !readOnly && versionIndex === 0 && asOf === null && viewed.lifecycle_status !== 'invalidated';
   const businessTime = formatMemoryBusinessTime(viewed);
 
-  const renderBodyWithClickableSources = (body: string) => {
-    const tokens = body.split(/(\[S\d+\])/g);
+  const renderInlineWithClickableSources = (text: string, keyPrefix: string) => {
+    const tokens = text.split(/(\[S\d+\])/g);
     return tokens.map((tok, idx) => {
       const m = tok.match(/^\[S(\d+)\]$/);
-      if (!m) return <Fragment key={idx}>{tok}</Fragment>;
+      if (!m) return <Fragment key={`${keyPrefix}-${idx}`}>{tok}</Fragment>;
       const refIdx = Number(m[1]) - 1;
       const binding = viewed.source_refs[refIdx];
       const resolved = binding ? resolveAnchor(binding.anchor) : undefined;
       if (!binding || !resolved) {
         return (
-          <span key={idx} className="inline-source-sup is-static" title="当前截止时点下该来源不可用">
+          <span key={`${keyPrefix}-${idx}`} className="inline-source-sup is-static" title="当前截止时点下该来源不可用">
             {tok}
           </span>
         );
@@ -108,14 +108,51 @@ export function MemoryDetailDrawer({
       return (
         <button
           type="button"
-          key={idx}
+          key={`${keyPrefix}-${idx}`}
           className="inline-source-sup"
-          title={`跳转原文：${syntheticPrefix}${resolved.source.title} · ${binding.anchor}`}
+          title={`跳转原文：${syntheticPrefix}${resolved.source.title}`}
           onClick={() => onOpenAnchor(resolved.source.id, binding.anchor)}
         >
           {tok}
         </button>
       );
+    });
+  };
+
+  const renderStructuredBody = (body: string) => {
+    const blocks: Array<{ type: 'heading' | 'paragraph' | 'list'; lines: string[] }> = [];
+    const normalizedBody = body.replace(/([^\n])\s+(#{1,6}\s+)/g, '$1\n$2');
+    for (const rawLine of normalizedBody.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const heading = line.match(/^#{1,6}\s+(.+)$/);
+      if (heading) {
+        blocks.push({ type: 'heading', lines: [heading[1] ?? ''] });
+        continue;
+      }
+      const bullet = line.match(/^[-*]\s+(.+)$/);
+      if (bullet) {
+        const previous = blocks.at(-1);
+        if (previous?.type === 'list') previous.lines.push(bullet[1] ?? '');
+        else blocks.push({ type: 'list', lines: [bullet[1] ?? ''] });
+        continue;
+      }
+      blocks.push({ type: 'paragraph', lines: [line] });
+    }
+    return blocks.map((block, blockIndex) => {
+      if (block.type === 'heading') {
+        return <h4 key={`heading-${blockIndex}`}>{renderInlineWithClickableSources(block.lines[0] ?? '', `heading-${blockIndex}`)}</h4>;
+      }
+      if (block.type === 'list') {
+        return (
+          <ul key={`list-${blockIndex}`}>
+            {block.lines.map((line, lineIndex) => (
+              <li key={`list-${blockIndex}-${lineIndex}`}>{renderInlineWithClickableSources(line, `list-${blockIndex}-${lineIndex}`)}</li>
+            ))}
+          </ul>
+        );
+      }
+      return <p key={`paragraph-${blockIndex}`}>{renderInlineWithClickableSources(block.lines[0] ?? '', `paragraph-${blockIndex}`)}</p>;
     });
   };
 
@@ -396,7 +433,7 @@ export function MemoryDetailDrawer({
               </div>
             </form>
           ) : (
-            <p className="memory-card-body">{renderBodyWithClickableSources(viewed.body)}</p>
+            <div className="memory-card-body">{renderStructuredBody(viewed.body)}</div>
           )}
 
           <div className="meta-grid">
@@ -463,7 +500,7 @@ export function MemoryDetailDrawer({
                   <div key={`${binding.marker}-${binding.anchor}`} className="evidence-row is-unavailable">
                     <span className="citation-code">{binding.marker}</span>
                     <div className="evidence-row-copy">
-                      <b>来源锚点 {binding.anchor}（当前历史时点下不可见）</b>
+                      <b>{binding.marker} 来源（当前历史时点下不可见）</b>
                       <small>受历史截止时点保护，不回溯晚于截止时点的来源片段。</small>
                     </div>
                   </div>
@@ -484,7 +521,8 @@ export function MemoryDetailDrawer({
                       {resolved.source.title}（{resolved.source.kind_label}）
                     </b>
                     <small>
-                      {binding.anchor} · {resolved.segment.title}
+                      {[resolved.segment.section, resolved.segment.page ? `第 ${resolved.segment.page} 页` : null]
+                        .filter(Boolean).join(' · ') || '查看对应来源片段'}
                     </small>
                   </div>
                   <span className="evidence-row-icon" aria-hidden="true">

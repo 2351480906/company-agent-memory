@@ -1108,10 +1108,33 @@
 }
 
 .memory-card-body {
-  margin: 0;
   font-size: 14px;
   line-height: 1.7;
   color: var(--text-primary);
+}
+
+.memory-card-body h4 {
+  margin: 14px 0 5px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.memory-card-body h4:first-child {
+  margin-top: 0;
+}
+
+.memory-card-body p {
+  margin: 0 0 8px;
+}
+
+.memory-card-body ul {
+  margin: 0 0 8px;
+  padding-left: 20px;
+}
+
+.memory-card-body li + li {
+  margin-top: 3px;
 }
 
 .memory-row-list .history-button {
