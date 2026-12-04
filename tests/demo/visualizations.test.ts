@@ -1,12 +1,21 @@
 // @vitest-environment jsdom
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import App, { TURN_ANIMATION_CONFIG } from '../../web/src/App.js';
 import { demoMemoryClient } from '../../web/src/services/demo-memory-client.js';
 import { createDemoWorkbenchServices } from '../../web/src/services/workbench-services.js';
-import type { WorkbenchServices } from '../../web/src/services/memory-client.js';
+import type {
+  CompanyProfileView,
+  CompanySynthesisView,
+  MemoryEventView,
+  MemoryRecordView,
+  SourceDocumentView,
+  WorkbenchServices,
+} from '../../web/src/services/memory-client.js';
+import { V13_TOPICS } from '../../web/src/services/taxonomy.js';
+import { computeClampedPopoverPosition } from '../../web/src/components/viz/VizHoverPopover.js';
 import {
   buildEvolutionSwimlaneModel,
   buildEvolutionTimelineLayout,
@@ -261,6 +270,318 @@ describe('V1.3 pure visualization metrics and temporal isolation', () => {
       }
     }
   });
+
+  it('excludes data_incomplete (PARTIAL) companies from formal coverage averages in wall & matrix metrics (Major-01)', () => {
+    const companies = demoMemoryClient.listCompanies();
+    const xuyang = companies.find((c) => c.company_id === 'COMP-XUYANG')!;
+    const qinghe = companies.find((c) => c.company_id === 'COMP-QINGHE')!;
+    const completeProfile = demoMemoryClient.getCompanyProfile(xuyang.company_id, null);
+    const partialBase = demoMemoryClient.getCompanyProfile(qinghe.company_id, null);
+    const partialProfile: CompanyProfileView = {
+      ...partialBase,
+      data_incomplete: true,
+      risk_count: 2,
+      core_coverage_pct: 12,
+    };
+
+    const mixedCards = [
+      {
+        company: xuyang,
+        profile: completeProfile,
+        synthesis: demoMemoryClient.getCompanySynthesis(xuyang.company_id, null),
+      },
+      {
+        company: qinghe,
+        profile: partialProfile,
+        synthesis: demoMemoryClient.getCompanySynthesis(qinghe.company_id, null),
+      },
+    ];
+
+    const wall = computeLibraryWallMetrics(mixedCards);
+    expect(wall.companyCount).toBe(2);
+    expect(wall.completeCompanyCount).toBe(1);
+    expect(wall.companiesWithIncompleteData).toBe(1);
+    expect(wall.hasIncompleteData).toBe(true);
+    expect(wall.completeActiveMemories).toBe(completeProfile.memories.length);
+    expect(wall.incompleteActiveMemories).toBe(partialProfile.memories.length);
+    expect(wall.totalActiveMemories).toBe(
+      completeProfile.memories.length + partialProfile.memories.length,
+    );
+    // Formal P0 average MUST equal complete company's P0%, never diluted by partial company's 12%
+    expect(wall.completeAvgCoreCoveragePct).toBe(completeProfile.core_coverage_pct);
+    expect(wall.avgCoreCoveragePct).toBe(completeProfile.core_coverage_pct);
+
+    const matrix = computeCompanyCoverageMatrix(mixedCards);
+    expect(matrix.completeCompanyCount).toBe(1);
+    expect(matrix.incompleteCompanyCount).toBe(1);
+    expect(matrix.avgCorePct).toBe(completeProfile.core_coverage_pct);
+    // Category averages strictly match complete row 0 (sampleCompanyCount = 1)
+    for (let i = 0; i < matrix.categoryAverages.length; i += 1) {
+      expect(matrix.categoryAverages[i]!.sampleCompanyCount).toBe(1);
+      expect(matrix.categoryAverages[i]!.avgCoveragePct).toBe(
+        matrix.rows[0]!.cells[i]!.coveragePct,
+      );
+    }
+
+    // All-incomplete edge case: formal averages become null (never misleading 0%)
+    const allIncompleteCards = [
+      {
+        company: qinghe,
+        profile: partialProfile,
+        synthesis: null,
+      },
+    ];
+    const allIncWall = computeLibraryWallMetrics(allIncompleteCards);
+    expect(allIncWall.completeAvgCoreCoveragePct).toBeNull();
+    const allIncMatrix = computeCompanyCoverageMatrix(allIncompleteCards);
+    expect(allIncMatrix.avgCorePct).toBeNull();
+    expect(allIncMatrix.categoryAverages.every((a) => a.avgCoveragePct === null)).toBe(true);
+  });
+
+  it('enforces exact (memory_id, version) matching for 6th-category synthesis citations (Major-02)', () => {
+    const profile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', null);
+    const sources = demoMemoryClient.listSources('COMP-XUYANG', null);
+    const baseSynth = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', null);
+    const mem001 = profile.memories.find((m) => m.memory_id === 'MEM-001')!;
+    const mem008 = profile.memories.find((m) => m.memory_id === 'MEM-008')!;
+    expect(mem001.current.version).toBeGreaterThanOrEqual(2);
+
+    const staleSynth: CompanySynthesisView = {
+      ...baseSynth,
+      dimensions: [
+        {
+          key: 'dim_mixed',
+          title: '含旧版引用的业务维度',
+          summary: '引用了 MEM-001 旧版 v1 与 MEM-008 当前版本。',
+          highlights: [],
+          citations: [
+            {
+              memory_id: mem001.memory_id,
+              version: mem001.current.version - 1, // STALE version!
+              title: mem001.current.title,
+              category: mem001.current.memory_category,
+              topic_key: mem001.current.topic_key,
+              verification_status: mem001.current.verification_status,
+              risk_status: mem001.current.risk_status,
+            },
+            {
+              memory_id: mem008.memory_id,
+              version: mem008.current.version, // EXACT current version
+              title: mem008.current.title,
+              category: mem008.current.memory_category,
+              topic_key: mem008.current.topic_key,
+              verification_status: mem008.current.verification_status,
+              risk_status: mem008.current.risk_status,
+            },
+          ],
+        },
+        {
+          key: 'dim_stale_only',
+          title: '纯旧版失效引用维度',
+          summary: '仅引用旧版 v1，当前无可验证同版记忆。',
+          highlights: [],
+          citations: [
+            {
+              memory_id: mem001.memory_id,
+              version: mem001.current.version - 1,
+              title: mem001.current.title,
+              category: mem001.current.memory_category,
+              topic_key: mem001.current.topic_key,
+              verification_status: mem001.current.verification_status,
+              risk_status: mem001.current.risk_status,
+            },
+          ],
+        },
+      ],
+    };
+
+    const graph = buildProvenanceTraceGraph({
+      profile,
+      synthesis: staleSynth,
+      sources,
+      asOf: null,
+      scope: 'all',
+      includeInvalidated: false,
+    });
+
+    // MEM-001 active v2 MUST NEVER be wired to synthesis citing v1!
+    expect(graph.synthesisEdges.some((e) => e.memoryId === mem001.memory_id)).toBe(false);
+    // MEM-008 exact-version match IS wired cleanly
+    expect(
+      graph.synthesisEdges.some(
+        (e) => e.memoryId === mem008.memory_id && e.version === mem008.current.version,
+      ),
+    ).toBe(true);
+    expect(graph.staleSynthesisCitationCount).toBe(2);
+
+    const mixedNode = graph.synthesisNodes.find((n) => n.key === 'dim_mixed')!;
+    expect(mixedNode.citedMemoryIds).toEqual([mem008.memory_id]);
+    expect(mixedNode.staleVersionCitations).toHaveLength(1);
+    expect(mixedNode.staleVersionCitations[0]!.citedVersion).toBe(mem001.current.version - 1);
+    expect(mixedNode.staleVersionCitations[0]!.currentVersion).toBe(mem001.current.version);
+    expect(mixedNode.hasVerifiableCitations).toBe(true);
+
+    const staleOnlyNode = graph.synthesisNodes.find((n) => n.key === 'dim_stale_only')!;
+    expect(staleOnlyNode.citedMemoryIds).toHaveLength(0);
+    expect(staleOnlyNode.hasVerifiableCitations).toBe(false);
+  });
+
+  it('clamps tall popover vertically & horizontally inside viewport bounds (Minor-03)', () => {
+    // Near bottom of small 1024x600 viewport with tall 720px content -> flips above & caps maxHeight
+    const bottomPos = computeClampedPopoverPosition(
+      { left: 950, right: 1010, top: 540, bottom: 572, width: 60, height: 32 },
+      { width: 1024, height: 600 },
+      720,
+    );
+    expect(bottomPos.placement).toBe('above');
+    expect(bottomPos.left).toBeGreaterThanOrEqual(12);
+    expect(bottomPos.left + bottomPos.width).toBeLessThanOrEqual(1024 - 12);
+    expect(bottomPos.top).toBeGreaterThanOrEqual(12);
+    expect(bottomPos.maxHeight).toBeLessThanOrEqual(360);
+    expect(bottomPos.top + Math.min(720, bottomPos.maxHeight)).toBeLessThanOrEqual(600 - 12);
+
+    // Near top of viewport -> flips below cleanly without going negative
+    const topPos = computeClampedPopoverPosition(
+      { left: 4, right: 64, top: 18, bottom: 48, width: 60, height: 30 },
+      { width: 1024, height: 600 },
+      280,
+    );
+    expect(topPos.placement).toBe('below');
+    expect(topPos.left).toBe(12);
+    expect(topPos.top).toBeGreaterThanOrEqual(48);
+    expect(topPos.top + Math.min(280, topPos.maxHeight)).toBeLessThanOrEqual(600 - 12);
+  });
+
+  it('handles large-scale 41-memory / 20-source / 60-event SVG layout stress deterministically', () => {
+    const baseProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', null);
+    const templateRec = baseProfile.memories[0]!;
+    const syntheticSources: SourceDocumentView[] = Array.from({ length: 20 }, (_, sIdx) => ({
+      id: `SRC-STRESS-${sIdx + 1}`,
+      company_id: 'COMP-STRESS',
+      source_kind: sIdx % 4 === 0 ? 'context' : 'document',
+      document_type: 'annual_report',
+      kind_label: sIdx % 4 === 0 ? '工作底稿' : '年度报告',
+      title: `压力测试材料 ${sIdx + 1}`,
+      published_at: '2026-03-01T00:00:00.000Z',
+      available_at: '2026-03-01T00:00:00.000Z',
+      report_period: '2025',
+      synthetic_note: '压力测试',
+      segments: Array.from({ length: 4 }, (_, segIdx) => ({
+        anchor: `ST-${sIdx + 1}-${segIdx + 1}`,
+        source_ref: {
+          kind: 'document_chunk',
+          document_id: `SRC-STRESS-${sIdx + 1}`,
+          chunk_id: `C-${segIdx + 1}`,
+        },
+        title: `段落 ${segIdx + 1}`,
+        page: segIdx + 1,
+        section: '正文',
+        available_at: '2026-03-01T00:00:00.000Z',
+        text: '测试片段正文。',
+      })),
+    }));
+
+    const syntheticMemories: MemoryRecordView[] = V13_TOPICS.map((topic, idx) => {
+      const memId = `MEM-ST-${idx + 1}`;
+      const srcIdx = idx % 20;
+      const snap = {
+        ...templateRec.current,
+        memory_id: memId,
+        company_id: 'COMP-STRESS',
+        version: (idx % 3) + 1,
+        changed_at: `2026-03-${String((idx % 20) + 1).padStart(2, '0')}T10:00:00.000Z`,
+        memory_category: topic.category,
+        topic_key: topic.key,
+        title: `${topic.label}压力记录`,
+        impression: `${topic.label}摘要`,
+        related_memory_ids: idx > 0 ? [`MEM-ST-${idx}`] : [],
+        source_refs: [
+          {
+            marker: '[S1]',
+            anchor: `ST-${srcIdx + 1}-1`,
+            ref: {
+              kind: 'document_chunk' as const,
+              document_id: `SRC-STRESS-${srcIdx + 1}`,
+              chunk_id: 'C-1',
+            },
+          },
+        ],
+      };
+      return {
+        memory_id: memId,
+        company_id: 'COMP-STRESS',
+        current: snap,
+        versions: [snap],
+        is_as_of_historical: false,
+      };
+    });
+
+    const stressProfile: CompanyProfileView = {
+      ...baseProfile,
+      memories: syntheticMemories,
+      library_memories: syntheticMemories,
+      all_memories_count: 41,
+    };
+
+    const stressEvents: MemoryEventView[] = Array.from({ length: 60 }, (_, idx) => {
+      const target = syntheticMemories[idx % 20]!;
+      const day = String((idx % 20) + 1).padStart(2, '0');
+      return {
+        event_id: `EVT-ST-${idx + 1}`,
+        operation_id: `OP-ST-${idx + 1}`,
+        company_id: 'COMP-STRESS',
+        memory_id: target.memory_id,
+        memory_title: target.current.title,
+        memory_category: target.current.memory_category,
+        topic_key: target.current.topic_key,
+        action: idx % 5 === 0 ? 'ADD' : 'UPDATE',
+        subtype: idx % 5 === 0 ? 'new' : 'refine',
+        from_version: idx % 5 === 0 ? null : 1,
+        to_version: (idx % 3) + 1,
+        changed_at: `2026-03-${day}T12:00:00.000Z`,
+        actor: {
+          type: idx % 3 === 0 ? 'human' : idx % 3 === 1 ? 'agent' : 'system',
+          id: 'actor-1',
+          label: '测试主体',
+        },
+        change_reason: '压力演进',
+        diff_summary: '测试变更摘要',
+        diff_highlights: [],
+        evidence_anchors: [],
+        before_snapshot: null,
+        after_snapshot: target.current,
+      };
+    });
+
+    const puzzle = buildTopicPuzzleGrid(stressProfile, null);
+    expect(puzzle.totalTopics).toBe(41);
+    expect(puzzle.coveredTopics).toBe(41);
+
+    const trace = buildProvenanceTraceGraph({
+      profile: stressProfile,
+      synthesis: null,
+      sources: syntheticSources,
+      asOf: null,
+      scope: 'all',
+      includeInvalidated: false,
+    });
+    expect(trace.activeMemories).toHaveLength(41);
+    expect(trace.sources).toHaveLength(20);
+    expect(trace.relationEdges).toHaveLength(40);
+
+    const rail = buildEvolutionTimelineLayout(stressEvents, null);
+    expect(rail.nodes).toHaveLength(60);
+    expect(Number.isFinite(rail.totalWidth)).toBe(true);
+    for (let i = 1; i < rail.nodes.length; i += 1) {
+      expect(rail.nodes[i]!.x).toBeGreaterThan(rail.nodes[i - 1]!.x);
+    }
+
+    const swim = buildEvolutionSwimlaneModel(stressEvents, null);
+    expect(swim.lanes).toHaveLength(20);
+    expect(Number.isFinite(swim.totalWidth)).toBe(true);
+    expect(Number.isFinite(swim.totalHeight)).toBe(true);
+    expect(swim.actorCounts.total).toBe(60);
+  });
 });
 
 describe('Workbench visualization UI interactions', () => {
@@ -495,5 +816,160 @@ describe('Workbench visualization UI interactions', () => {
     const trustBar = within(library).getByLabelText('来源可信分层与证据贡献概览');
     expect(within(trustBar).getByText('来源可信分层')).toBeTruthy();
     expect(within(trustBar).getByText('证据贡献度（支撑正式记忆）')).toBeTruthy();
+  });
+
+  it('displays data_incomplete independently of risk_count and separates PARTIAL companies in UI (Major-01, Minor-01)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const { getInitialSnapshot: _omitSnapshot, ...baseWithoutSnapshot } = base;
+    const partialServices: WorkbenchServices = {
+      ...baseWithoutSnapshot,
+      query: {
+        ...base.query,
+        listCompanyCardSummaries: async (signal) => {
+          const res = await base.query.listCompanyCardSummaries(signal);
+          if (!res.data) return res;
+          return {
+            ...res,
+            data: res.data.map((card) =>
+              card.company.company_id === 'COMP-XUYANG'
+                ? {
+                    ...card,
+                    profile: { ...card.profile, data_incomplete: true },
+                  }
+                : card,
+            ),
+          };
+        },
+        getCompanyProfile: async (companyId, asOf) => {
+          const res = await base.query.getCompanyProfile(companyId, asOf);
+          if (companyId === 'COMP-XUYANG' && res.data) {
+            return {
+              ...res,
+              data: { ...res.data, data_incomplete: true },
+            };
+          }
+          return res;
+        },
+      },
+    };
+
+    render(createElement(App, { services: partialServices }));
+    await user.click(await screen.findByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+
+    // Strip distinguishes partial reads from complete-only P0 average (5/6)
+    const strip = await within(library).findByLabelText('企业记忆库全局概览');
+    expect(await within(strip).findByText('已读取有效记忆')).toBeTruthy();
+    expect(within(strip).getByText('完整企业 P0 均覆（5/6）')).toBeTruthy();
+    expect(within(strip).getByText('数据不完整 1 家')).toBeTruthy();
+
+    // Matrix shows complete-only footer (5/6) AND renders BOTH 风险1 and 数据不完整 for 旭阳新材
+    const matrix = within(library).getByLabelText('多企业五类主题覆盖热力矩阵');
+    expect(within(matrix).getByText('完整均覆 (5/6)')).toBeTruthy();
+    const xuyangRow = within(matrix)
+      .getByRole('rowheader', { name: /旭阳新材/ })
+      .closest('tr')!;
+    expect(within(xuyangRow).getByText('风险1')).toBeTruthy();
+    expect(within(xuyangRow).getByText('数据不完整')).toBeTruthy();
+
+    // Level 1 card renders BOTH 风险 1 and 数据不完整
+    const wall = within(library).getByLabelText('企业卡片墙');
+    const xuyangCard = within(wall).getByRole('button', { name: /旭阳新材/ });
+    expect(within(xuyangCard).getByText('风险 1')).toBeTruthy();
+    expect(within(xuyangCard).getByText('数据不完整')).toBeTruthy();
+
+    // Level 2 profile overview renders BOTH 活跃风险 1 and 数据不完整 note
+    await user.click(xuyangCard);
+    const overview = await within(library).findByLabelText('单企业记忆覆盖与状态概览');
+    expect(within(overview).getByRole('button', { name: /活跃风险 1/ })).toBeTruthy();
+    expect(within(overview).getByText('数据不完整（仅统计已读）')).toBeTruthy();
+  });
+
+  it('resets evolution actionFilter when switching companies (Minor-02) and supports keyboard focus tooltips with aria-describedby (Minor-03)', async () => {
+    const user = userEvent.setup();
+    render(createElement(App));
+
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+
+    // 1. Set evolution filter to INVALIDATE on 旭阳新材, then switch to 星澜光电装备
+    await user.click(await within(library).findByRole('tab', { name: /演进/ }));
+    await user.click(within(library).getByRole('button', { name: '失效' }));
+    expect(within(library).getAllByText(/收购华南某特种树脂厂/).length).toBeGreaterThan(0);
+
+    await user.click(within(library).getByRole('button', { name: '全部企业' }));
+    await user.click(within(library).getByRole('button', { name: /星澜光电装备/ }));
+    await user.click(await within(library).findByRole('tab', { name: /演进/ }));
+    // Filter reset to ALL -> 星澜光电装备's non-invalidated events render cleanly
+    expect(within(library).queryByText('暂无演进记录')).toBeNull();
+    expect(within(library).getByLabelText('版本演进交互时间轴')).toBeTruthy();
+
+    // 2. Keyboard focus in ProvenanceTraceGraph shows full tooltip linked via aria-describedby
+    await user.click(within(library).getByRole('tab', { name: '溯源脉络' }));
+    const traceView = within(library).getByLabelText('记忆溯源脉络视图');
+    const synthCol = within(traceView).getByLabelText('溯源列：第六类综合观察');
+    const firstSynthBtn = within(synthCol).getAllByRole('button')[0]!;
+    fireEvent.focus(firstSynthBtn);
+    const tooltip = screen.getByRole('tooltip');
+    expect(firstSynthBtn.getAttribute('aria-describedby')).toBe(tooltip.getAttribute('id'));
+    expect(tooltip.textContent).toContain('第六类综合观察');
+    fireEvent.blur(firstSynthBtn);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(firstSynthBtn.getAttribute('aria-describedby')).toBeNull();
+  });
+
+  it('surfaces stale synthesis citations without false linking in ProvenanceTraceGraph UI (Major-02)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const staleSynthServices: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getCompanySynthesis: async (companyId, asOf) => {
+          const res = await base.query.getCompanySynthesis(companyId, asOf);
+          if (companyId === 'COMP-XUYANG' && res.data) {
+            return {
+              ...res,
+              data: {
+                ...res.data,
+                dimensions: [
+                  {
+                    key: 'stale_dim',
+                    title: '过期主营业务观察',
+                    summary: '仅引用主营业务旧版 v1。',
+                    highlights: [],
+                    citations: [
+                      {
+                        memory_id: 'MEM-001',
+                        version: 1, // MEM-001 current is v2
+                        title: '主营业务',
+                        category: 'company_profile',
+                        topic_key: 'main_business',
+                        verification_status: 'verified',
+                        risk_status: null,
+                      },
+                    ],
+                  },
+                ],
+              },
+            };
+          }
+          return res;
+        },
+      },
+    };
+
+    render(createElement(App, { services: staleSynthServices }));
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    await user.click(await within(library).findByRole('tab', { name: '溯源脉络' }));
+
+    const traceView = within(library).getByLabelText('记忆溯源脉络视图');
+    expect(within(traceView).getByText(/检测到综合观察包含 1 处历史版本引用/)).toBeTruthy();
+    expect(within(traceView).getByText('无可验证引用')).toBeTruthy();
+    expect(within(traceView).getByText('综合观察引用 (0)')).toBeTruthy();
   });
 });

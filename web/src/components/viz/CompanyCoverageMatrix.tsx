@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { CompanyCardSummaryView } from '../../services/memory-client.js';
 import type { MemoryCategory } from '../../services/taxonomy.js';
 import {
@@ -19,9 +19,9 @@ function getHeatLevel(coveragePct: number, coveredTopics: number): 0 | 1 | 2 | 3
 
 /**
  * Level 1 Multi-Company Directory: "企业 × 五类主题覆盖热力矩阵" (Swiss Heatmap Grid).
- * Uses W3C ARIA grid semantics (role="grid" / "rowheader" / "gridcell") with pure Navy
- * intensity encoding, corner micro-dots for disputes/risks, Rice-Paper hover popover,
- * and single-click deep drill-down into a specific company + category.
+ * - Uses W3C ARIA grid semantics (role="grid" / "rowheader" / "gridcell") + aria-describedby tooltips.
+ * - Excludes data_incomplete companies from footer average denominators so PARTIAL data never skews formal averages.
+ * - Displays data_incomplete badges independently of risk counts.
  */
 export function CompanyCoverageMatrix({
   companyCards,
@@ -34,25 +34,31 @@ export function CompanyCoverageMatrix({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [popover, setPopover] = useState<VizPopoverData | null>(null);
+  const [activeTargetKey, setActiveTargetKey] = useState<string | null>(null);
+  const tooltipId = useId();
 
   const matrix = useMemo(() => computeCompanyCoverageMatrix(companyCards), [companyCards]);
 
   if (matrix.rows.length === 0) return null;
 
-  const avgCorePct = Math.round(
-    matrix.rows.reduce((sum, r) => sum + r.corePct, 0) / Math.max(1, matrix.rows.length),
-  );
   const alertCompanies = matrix.rows.filter(
     (r) => r.disputedCount > 0 || r.riskCount > 0 || r.dataIncomplete,
   ).length;
+  const hasIncomplete = matrix.incompleteCompanyCount > 0;
+
+  const clearPopover = () => {
+    setActiveTargetKey(null);
+    setPopover(null);
+  };
 
   const showCellPopover = (
+    key: string,
     el: HTMLElement,
     row: CompanyMatrixRow,
     cell: MatrixCategoryCell,
   ) => {
     const badges: VizPopoverBadge[] = [
-      { label: `有效 ${cell.activeCount} 条`, tone: 'navy' },
+      { label: `${row.dataIncomplete ? '已读' : '有效'} ${cell.activeCount} 条`, tone: 'navy' },
     ];
     if (cell.disputedCount > 0) {
       badges.push({ label: `争议 ${cell.disputedCount}`, tone: 'disputed' });
@@ -60,7 +66,11 @@ export function CompanyCoverageMatrix({
     if (cell.riskCount > 0) {
       badges.push({ label: `风险 ${cell.riskCount}`, tone: 'risk' });
     }
+    if (row.dataIncomplete) {
+      badges.push({ label: '数据不完整', tone: 'invalidated' });
+    }
 
+    setActiveTargetKey(key);
     setPopover({
       anchorRect: el.getBoundingClientRect(),
       kicker: `${row.companyName} · ${cell.label}`,
@@ -69,28 +79,33 @@ export function CompanyCoverageMatrix({
           ? `已覆盖 ${cell.coveredTopics}/${cell.totalTopics} 主题（${cell.coveragePct}%）`
           : `暂未沉淀（0/${cell.totalTopics}）`,
       badges,
-      summary:
-        cell.coveredTopics > 0
+      summary: row.dataIncomplete
+        ? `该企业画像返回不完整，当前仅统计已获取的 ${cell.activeCount} 条记录（未计入完整均覆）。`
+        : cell.coveredTopics > 0
           ? `当前沉淀 ${cell.activeCount} 条有效记忆；点击色块直接定位至该企业的「${cell.shortLabel}」分类视图。`
           : `该企业在「${cell.label}」维度尚无有效记忆记录，可在对话或上传文档后持续补全。`,
       hint: `点击进入「${row.companyName} · ${cell.shortLabel}」`,
     });
   };
 
-  const showRowPopover = (el: HTMLElement, row: CompanyMatrixRow) => {
+  const showRowPopover = (key: string, el: HTMLElement, row: CompanyMatrixRow) => {
     const badges: VizPopoverBadge[] = [
-      { label: `有效 ${row.activeCount} 条`, tone: 'navy' },
+      { label: `${row.dataIncomplete ? '已读' : '有效'} ${row.activeCount} 条`, tone: 'navy' },
       { label: `P0 ${row.coreCovered}/${row.coreTotal}`, tone: 'verified' },
     ];
     if (row.disputedCount > 0) badges.push({ label: `争议 ${row.disputedCount}`, tone: 'disputed' });
     if (row.riskCount > 0) badges.push({ label: `风险 ${row.riskCount}`, tone: 'risk' });
+    if (row.dataIncomplete) badges.push({ label: '数据不完整', tone: 'invalidated' });
 
+    setActiveTargetKey(key);
     setPopover({
       anchorRect: el.getBoundingClientRect(),
       kicker: row.sector,
       title: row.companyName,
       badges,
-      summary: `核心 P0 主题覆盖率 ${row.corePct}%，当前已归档 ${row.activeCount} 条有效长期记忆。`,
+      summary: row.dataIncomplete
+        ? `画像数据不完整：当前已读取 ${row.activeCount} 条有效记忆，未计入完整企业平均覆盖率。`
+        : `核心 P0 主题覆盖率 ${row.corePct}%，当前已归档 ${row.activeCount} 条有效长期记忆。`,
       hint: `点击进入「${row.companyName}」企业记忆库`,
     });
   };
@@ -99,7 +114,7 @@ export function CompanyCoverageMatrix({
     <section
       className="panel-card viz-matrix-card"
       aria-label="多企业五类主题覆盖热力矩阵"
-      onMouseLeave={() => setPopover(null)}
+      onMouseLeave={clearPopover}
     >
       <div className="viz-matrix-head">
         <div className="viz-col-head">
@@ -133,7 +148,7 @@ export function CompanyCoverageMatrix({
             className="subtle-tool-btn viz-matrix-toggle"
             aria-expanded={!collapsed}
             onClick={() => {
-              setPopover(null);
+              clearPopover();
               setCollapsed((v) => !v);
             }}
           >
@@ -167,122 +182,154 @@ export function CompanyCoverageMatrix({
             </thead>
 
             <tbody>
-              {matrix.rows.map((row) => (
-                <tr key={row.companyId} role="row" className="viz-matrix-tr">
-                  <th
-                    scope="row"
-                    role="rowheader"
-                    tabIndex={0}
-                    className="viz-matrix-company-cell"
-                    aria-label={`进入 ${row.companyName} 记忆库`}
-                    onClick={() => {
-                      setPopover(null);
-                      onSelectCompany(row.companyId);
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setPopover(null);
-                        onSelectCompany(row.companyId);
-                      }
-                    }}
-                    onMouseEnter={(e) => showRowPopover(e.currentTarget, row)}
-                    onFocus={(e) => showRowPopover(e.currentTarget, row)}
-                    onMouseLeave={() => setPopover(null)}
-                    onBlur={() => setPopover(null)}
+              {matrix.rows.map((row) => {
+                const rowKey = `row:${row.companyId}`;
+                return (
+                  <tr
+                    key={row.companyId}
+                    role="row"
+                    className={`viz-matrix-tr ${row.dataIncomplete ? 'is-incomplete-row' : ''}`}
                   >
-                    <span className="viz-matrix-company-name">{row.companyName}</span>
-                    <span className="viz-matrix-company-count">{row.activeCount}条</span>
-                  </th>
+                    <th
+                      scope="row"
+                      role="rowheader"
+                      tabIndex={0}
+                      className="viz-matrix-company-cell"
+                      aria-label={`进入 ${row.companyName} 记忆库`}
+                      aria-describedby={activeTargetKey === rowKey ? tooltipId : undefined}
+                      onClick={() => {
+                        clearPopover();
+                        onSelectCompany(row.companyId);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          clearPopover();
+                          onSelectCompany(row.companyId);
+                        }
+                      }}
+                      onMouseEnter={(e) => showRowPopover(rowKey, e.currentTarget, row)}
+                      onFocus={(e) => showRowPopover(rowKey, e.currentTarget, row)}
+                      onMouseLeave={clearPopover}
+                      onBlur={clearPopover}
+                    >
+                      <span className="viz-matrix-company-name">{row.companyName}</span>
+                      <span className="viz-matrix-company-count">
+                        {row.dataIncomplete ? `已读${row.activeCount}条` : `${row.activeCount}条`}
+                      </span>
+                    </th>
 
-                  {row.cells.map((cell) => {
-                    const lvl = getHeatLevel(cell.coveragePct, cell.coveredTopics);
-                    const cellAria = `${row.companyName} ${cell.shortLabel} 已覆盖 ${cell.coveredTopics}/${cell.totalTopics} 主题${cell.disputedCount > 0 ? ` 含争议 ${cell.disputedCount}` : ''}${cell.riskCount > 0 ? ` 含风险 ${cell.riskCount}` : ''}`;
-                    return (
-                      <td
-                        key={cell.category}
-                        role="gridcell"
-                        tabIndex={0}
-                        className="viz-matrix-td"
-                        aria-label={cellAria}
-                        onClick={() => {
-                          setPopover(null);
-                          onSelectCompanyCategory(row.companyId, cell.category);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            setPopover(null);
+                    {row.cells.map((cell) => {
+                      const cellKey = `cell:${row.companyId}:${cell.category}`;
+                      const lvl = getHeatLevel(cell.coveragePct, cell.coveredTopics);
+                      const cellAria = `${row.companyName} ${cell.shortLabel} 已覆盖 ${cell.coveredTopics}/${cell.totalTopics} 主题${cell.disputedCount > 0 ? ` 含争议 ${cell.disputedCount}` : ''}${cell.riskCount > 0 ? ` 含风险 ${cell.riskCount}` : ''}${row.dataIncomplete ? ' 数据不完整' : ''}`;
+                      return (
+                        <td
+                          key={cell.category}
+                          role="gridcell"
+                          tabIndex={0}
+                          className="viz-matrix-td"
+                          aria-label={cellAria}
+                          aria-describedby={activeTargetKey === cellKey ? tooltipId : undefined}
+                          onClick={() => {
+                            clearPopover();
                             onSelectCompanyCategory(row.companyId, cell.category);
-                          }
-                        }}
-                        onMouseEnter={(e) => showCellPopover(e.currentTarget, row, cell)}
-                        onFocus={(e) => showCellPopover(e.currentTarget, row, cell)}
-                        onMouseLeave={() => setPopover(null)}
-                        onBlur={() => setPopover(null)}
-                      >
-                        <span className={`viz-heat-cell lvl-${lvl}`}>
-                          <span className="viz-heat-val">
-                            {cell.coveredTopics > 0
-                              ? `${cell.coveredTopics}/${cell.totalTopics}`
-                              : '—'}
-                          </span>
-                          {(cell.disputedCount > 0 || cell.riskCount > 0) && (
-                            <span className="viz-heat-corner-dots" aria-hidden="true">
-                              {cell.disputedCount > 0 && <i className="viz-micro-dot is-disputed" />}
-                              {cell.riskCount > 0 && <i className="viz-micro-dot is-risk" />}
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              clearPopover();
+                              onSelectCompanyCategory(row.companyId, cell.category);
+                            }
+                          }}
+                          onMouseEnter={(e) => showCellPopover(cellKey, e.currentTarget, row, cell)}
+                          onFocus={(e) => showCellPopover(cellKey, e.currentTarget, row, cell)}
+                          onMouseLeave={clearPopover}
+                          onBlur={clearPopover}
+                        >
+                          <span
+                            className={`viz-heat-cell lvl-${lvl} ${row.dataIncomplete ? 'is-partial-cell' : ''}`}
+                          >
+                            <span className="viz-heat-val">
+                              {cell.coveredTopics > 0
+                                ? `${cell.coveredTopics}/${cell.totalTopics}`
+                                : '—'}
                             </span>
+                            {(cell.disputedCount > 0 || cell.riskCount > 0) && (
+                              <span className="viz-heat-corner-dots" aria-hidden="true">
+                                {cell.disputedCount > 0 && <i className="viz-micro-dot is-disputed" />}
+                                {cell.riskCount > 0 && <i className="viz-micro-dot is-risk" />}
+                              </span>
+                            )}
+                          </span>
+                        </td>
+                      );
+                    })}
+
+                    <td className="viz-matrix-p0-cell">
+                      <span className="viz-matrix-p0-num">
+                        {row.coreCovered}/{row.coreTotal}
+                      </span>
+                      <span className="viz-matrix-p0-bar" aria-hidden="true">
+                        <span style={{ width: `${row.corePct}%` }} />
+                      </span>
+                    </td>
+
+                    <td className="viz-matrix-alert-cell">
+                      {row.disputedCount > 0 || row.riskCount > 0 || row.dataIncomplete ? (
+                        <span className="viz-matrix-alert-dots">
+                          {row.disputedCount > 0 && (
+                            <span className="viz-matrix-tag is-disputed">争议{row.disputedCount}</span>
+                          )}
+                          {row.riskCount > 0 && (
+                            <span className="viz-matrix-tag is-risk">风险{row.riskCount}</span>
+                          )}
+                          {row.dataIncomplete && (
+                            <span className="viz-matrix-tag is-incomplete">数据不完整</span>
                           )}
                         </span>
-                      </td>
-                    );
-                  })}
-
-                  <td className="viz-matrix-p0-cell">
-                    <span className="viz-matrix-p0-num">
-                      {row.coreCovered}/{row.coreTotal}
-                    </span>
-                    <span className="viz-matrix-p0-bar" aria-hidden="true">
-                      <span style={{ width: `${row.corePct}%` }} />
-                    </span>
-                  </td>
-
-                  <td className="viz-matrix-alert-cell">
-                    {row.disputedCount > 0 || row.riskCount > 0 || row.dataIncomplete ? (
-                      <span className="viz-matrix-alert-dots">
-                        {row.disputedCount > 0 && (
-                          <span className="viz-matrix-tag is-disputed">争议{row.disputedCount}</span>
-                        )}
-                        {row.riskCount > 0 && (
-                          <span className="viz-matrix-tag is-risk">风险{row.riskCount}</span>
-                        )}
-                        {row.dataIncomplete && row.riskCount === 0 && (
-                          <span className="viz-matrix-tag is-incomplete">待补</span>
-                        )}
-                      </span>
-                    ) : (
-                      <span className="viz-matrix-clean">—</span>
-                    )}
-                  </td>
-                </tr>
-              ))}
+                      ) : (
+                        <span className="viz-matrix-clean">—</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
 
             <tfoot>
               <tr role="row" className="viz-matrix-tfoot-row">
-                <th scope="row" className="viz-matrix-foot-label">
-                  全库均覆
+                <th
+                  scope="row"
+                  className="viz-matrix-foot-label"
+                  title={
+                    hasIncomplete
+                      ? `仅统计数据完整的 ${matrix.completeCompanyCount} 家企业，排除 ${matrix.incompleteCompanyCount} 家不完整企业`
+                      : undefined
+                  }
+                >
+                  {hasIncomplete
+                    ? `完整均覆 (${matrix.completeCompanyCount}/${matrix.rows.length})`
+                    : '全库均覆'}
                 </th>
                 {matrix.categoryAverages.map((avg) => (
                   <td key={avg.category} className="viz-matrix-foot-cell">
-                    <span className="viz-matrix-foot-pct">{avg.avgCoveragePct}%</span>
-                    <span className="viz-matrix-foot-bar" aria-hidden="true">
-                      <span style={{ width: `${avg.avgCoveragePct}%` }} />
-                    </span>
+                    {avg.avgCoveragePct !== null ? (
+                      <>
+                        <span className="viz-matrix-foot-pct">{avg.avgCoveragePct}%</span>
+                        <span className="viz-matrix-foot-bar" aria-hidden="true">
+                          <span style={{ width: `${avg.avgCoveragePct}%` }} />
+                        </span>
+                      </>
+                    ) : (
+                      <span className="viz-matrix-clean">待补</span>
+                    )}
                   </td>
                 ))}
                 <td className="viz-matrix-foot-cell">
-                  <span className="viz-matrix-foot-pct">{avgCorePct}%</span>
+                  <span className="viz-matrix-foot-pct">
+                    {matrix.avgCorePct !== null ? `${matrix.avgCorePct}%` : '待补'}
+                  </span>
                 </td>
                 <td className="viz-matrix-foot-cell">
                   <span className="viz-matrix-foot-alert">
@@ -295,7 +342,7 @@ export function CompanyCoverageMatrix({
         </div>
       )}
 
-      <VizHoverPopover data={popover} />
+      <VizHoverPopover id={tooltipId} data={popover} />
     </section>
   );
 }

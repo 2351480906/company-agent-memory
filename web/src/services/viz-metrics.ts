@@ -65,14 +65,26 @@ export type WallQuickFilter = 'all' | 'alerts' | 'disputed' | 'risk' | 'pending'
 
 export interface LibraryWallOverviewMetrics {
   companyCount: number;
+  completeCompanyCount: number;
+  companiesWithIncompleteData: number;
+  hasIncompleteData: boolean;
   totalActiveMemories: number;
+  completeActiveMemories: number;
+  incompleteActiveMemories: number;
+  /** Strictly averaged over complete companies only (0 if no complete company exists). */
   avgCoreCoveragePct: number;
+  /** Strictly averaged over complete companies only; null when all companies are incomplete or empty. */
+  completeAvgCoreCoveragePct: number | null;
+  /** Verification breakdown across all retrieved active memories. */
   verification: VerificationBreakdown;
+  /** Verification breakdown strictly across complete companies only. */
+  completeVerification: VerificationBreakdown;
   totalActiveRisks: number;
+  completeActiveRisks: number;
+  incompleteKnownRisks: number;
   companiesWithDispute: number;
   companiesWithRisk: number;
   companiesWithPending: number;
-  companiesWithIncompleteData: number;
 }
 
 export type ProfileChartFocus =
@@ -134,11 +146,27 @@ export interface TraceMemoryNode {
   record: MemoryRecordView;
 }
 
+export interface TraceStaleSynthesisCitation {
+  memoryId: string;
+  citedVersion: number;
+  currentVersion: number;
+  topicLabel: string;
+}
+
 export interface TraceSynthesisNode {
   key: string;
   title: string;
   summary: string;
+  /** Displayed active memory IDs whose exact version matches the synthesis citation. */
   citedMemoryIds: string[];
+  /** Exact-version active citations hidden only because scope === 'focus'. */
+  hiddenValidCitationCount: number;
+  /** Citations pointing to a different version than the memory's current active version (never wired). */
+  staleVersionCitations: TraceStaleSynthesisCitation[];
+  /** Citations referencing invalidated or unavailable memories (never wired). */
+  unverifiableCitationCount: number;
+  /** True iff at least one citation strictly matches an active memory at the exact cited version. */
+  hasVerifiableCitations: boolean;
 }
 
 export interface TraceSourceToMemoryEdge {
@@ -177,6 +205,7 @@ export interface ProvenanceTraceGraphModel {
   totalActiveMemoryCount: number;
   focusMemoryCount: number;
   availableInvalidatedCount: number;
+  staleSynthesisCitationCount: number;
   effectiveScope: TraceGraphScope;
   fallbackToAllReason: boolean;
 }
@@ -279,39 +308,69 @@ export function computeProfileVizMetrics(profile: CompanyProfileView): ProfileVi
 export function computeLibraryWallMetrics(
   companyCards: readonly CompanyCardSummaryView[],
 ): LibraryWallOverviewMetrics {
-  let totalActiveMemories = 0;
-  let corePctSum = 0;
+  let completeCompanyCount = 0;
+  let companiesWithIncompleteData = 0;
+  let completeActiveMemories = 0;
+  let incompleteActiveMemories = 0;
+  let completeCorePctSum = 0;
+
   let verified = 0;
   let pending = 0;
   let unverified = 0;
   let disputed = 0;
-  let totalActiveRisks = 0;
+
+  let completeVerified = 0;
+  let completePending = 0;
+  let completeUnverified = 0;
+  let completeDisputed = 0;
+
+  let completeActiveRisks = 0;
+  let incompleteKnownRisks = 0;
   let companiesWithDispute = 0;
   let companiesWithRisk = 0;
   let companiesWithPending = 0;
-  let companiesWithIncompleteData = 0;
 
   for (const { profile } of companyCards) {
-    totalActiveMemories += profile.memories.length;
-    corePctSum += profile.core_coverage_pct;
     const vb = computeVerificationBreakdown(profile.memories);
     verified += vb.verified;
     pending += vb.pending;
     unverified += vb.unverified;
     disputed += vb.disputed;
-    totalActiveRisks += profile.risk_count;
+
+    if (profile.data_incomplete) {
+      companiesWithIncompleteData += 1;
+      incompleteActiveMemories += profile.memories.length;
+      incompleteKnownRisks += profile.risk_count;
+    } else {
+      completeCompanyCount += 1;
+      completeActiveMemories += profile.memories.length;
+      completeCorePctSum += profile.core_coverage_pct;
+      completeVerified += vb.verified;
+      completePending += vb.pending;
+      completeUnverified += vb.unverified;
+      completeDisputed += vb.disputed;
+      completeActiveRisks += profile.risk_count;
+    }
 
     if (profile.disputed_count > 0) companiesWithDispute += 1;
     if (profile.risk_count > 0) companiesWithRisk += 1;
     if (vb.pending > 0 || vb.unverified > 0) companiesWithPending += 1;
-    if (profile.data_incomplete) companiesWithIncompleteData += 1;
   }
+
+  const totalActiveMemories = completeActiveMemories + incompleteActiveMemories;
+  const completeAvgCoreCoveragePct =
+    completeCompanyCount > 0 ? Math.round(completeCorePctSum / completeCompanyCount) : null;
 
   return {
     companyCount: companyCards.length,
+    completeCompanyCount,
+    companiesWithIncompleteData,
+    hasIncompleteData: companiesWithIncompleteData > 0,
     totalActiveMemories,
-    avgCoreCoveragePct:
-      companyCards.length > 0 ? Math.round(corePctSum / companyCards.length) : 0,
+    completeActiveMemories,
+    incompleteActiveMemories,
+    avgCoreCoveragePct: completeAvgCoreCoveragePct ?? 0,
+    completeAvgCoreCoveragePct,
     verification: {
       total: totalActiveMemories,
       verified,
@@ -319,11 +378,19 @@ export function computeLibraryWallMetrics(
       unverified,
       disputed,
     },
-    totalActiveRisks,
+    completeVerification: {
+      total: completeActiveMemories,
+      verified: completeVerified,
+      pending: completePending,
+      unverified: completeUnverified,
+      disputed: completeDisputed,
+    },
+    totalActiveRisks: completeActiveRisks + incompleteKnownRisks,
+    completeActiveRisks,
+    incompleteKnownRisks,
     companiesWithDispute,
     companiesWithRisk,
     companiesWithPending,
-    companiesWithIncompleteData,
   };
 }
 
@@ -672,33 +739,100 @@ export function buildProvenanceTraceGraph(params: {
     }
   }
 
-  // 5. Build Active Memory -> 6th-category Synthesis dimension edges (NEVER link invalidated memories!)
+  // 5. Build Active Memory -> 6th-category Synthesis dimension edges
+  // Strictly enforce exact (memory_id, version) matching; NEVER connect invalidated memories
+  // or wire a synthesis citing vN onto a newer/different active version vM!
+  const allActiveById = new Map(allActive.map((rec) => [rec.memory_id, rec]));
   const synthesisNodes: TraceSynthesisNode[] = [];
   const synthesisEdges: TraceMemoryToSynthesisEdge[] = [];
+  let staleSynthesisCitationCount = 0;
 
   if (synthesis) {
     const dimWithAvgRank = synthesis.dimensions.map((dim) => {
-      const seenMem = new Set<string>();
-      const validCitations = dim.citations.filter((ref) => {
-        if (!chosenActiveIds.has(ref.memory_id)) return false;
-        if (seenMem.has(ref.memory_id)) return false;
-        seenMem.add(ref.memory_id);
-        return true;
-      });
+      const seenCitationKeys = new Set<string>();
+      const validCitations: typeof dim.citations = [];
+      const staleVersionCitations: TraceStaleSynthesisCitation[] = [];
+      let hiddenValidCitationCount = 0;
+      let unverifiableCitationCount = 0;
+
+      for (const ref of dim.citations) {
+        const citeKey = `${ref.memory_id}@v${ref.version}`;
+        if (seenCitationKeys.has(citeKey)) continue;
+        seenCitationKeys.add(citeKey);
+
+        const displayedActive = activeNodeMap.get(ref.memory_id);
+        if (displayedActive) {
+          if (displayedActive.version === ref.version) {
+            validCitations.push(ref);
+          } else {
+            staleVersionCitations.push({
+              memoryId: ref.memory_id,
+              citedVersion: ref.version,
+              currentVersion: displayedActive.version,
+              topicLabel:
+                TOPIC_MAP[ref.topic_key]?.label ??
+                displayedActive.topicLabel ??
+                ref.topic_key,
+            });
+          }
+          continue;
+        }
+
+        const fullActive = allActiveById.get(ref.memory_id);
+        if (fullActive) {
+          if (fullActive.current.version === ref.version) {
+            hiddenValidCitationCount += 1;
+          } else {
+            staleVersionCitations.push({
+              memoryId: ref.memory_id,
+              citedVersion: ref.version,
+              currentVersion: fullActive.current.version,
+              topicLabel:
+                TOPIC_MAP[ref.topic_key]?.label ??
+                TOPIC_MAP[fullActive.current.topic_key]?.label ??
+                ref.topic_key,
+            });
+          }
+          continue;
+        }
+
+        // Not present in active memories (e.g., invalidated or missing) -> unverifiable
+        unverifiableCitationCount += 1;
+      }
+
+      staleSynthesisCitationCount += staleVersionCitations.length;
+
       const ranks = validCitations.map((ref) => memoryRank.get(ref.memory_id) ?? 0);
       const avgRank =
         ranks.length > 0 ? ranks.reduce((s, v) => s + v, 0) / ranks.length : Number.MAX_SAFE_INTEGER;
-      return { dim, validCitations, avgRank };
+      return {
+        dim,
+        validCitations,
+        hiddenValidCitationCount,
+        staleVersionCitations,
+        unverifiableCitationCount,
+        avgRank,
+      };
     });
 
     dimWithAvgRank.sort((a, b) => a.avgRank - b.avgRank);
 
-    for (const { dim, validCitations } of dimWithAvgRank) {
+    for (const {
+      dim,
+      validCitations,
+      hiddenValidCitationCount,
+      staleVersionCitations,
+      unverifiableCitationCount,
+    } of dimWithAvgRank) {
       synthesisNodes.push({
         key: dim.key,
         title: dim.title,
         summary: dim.summary,
         citedMemoryIds: validCitations.map((ref) => ref.memory_id),
+        hiddenValidCitationCount,
+        staleVersionCitations,
+        unverifiableCitationCount,
+        hasVerifiableCitations: validCitations.length + hiddenValidCitationCount > 0,
       });
       for (const ref of validCitations) {
         const isCaution =
@@ -708,7 +842,7 @@ export function buildProvenanceTraceGraph(params: {
           ref.risk_status === 'identified' ||
           ref.risk_status === 'under_review';
         synthesisEdges.push({
-          id: `${ref.memory_id}::${dim.key}`,
+          id: `${ref.memory_id}@v${ref.version}::${dim.key}`,
           memoryId: ref.memory_id,
           version: ref.version,
           dimensionKey: dim.key,
@@ -729,6 +863,7 @@ export function buildProvenanceTraceGraph(params: {
     totalActiveMemoryCount: allActive.length,
     focusMemoryCount: focusCandidates.length,
     availableInvalidatedCount: allInvalidated.length,
+    staleSynthesisCitationCount,
     effectiveScope,
     fallbackToAllReason,
   };
@@ -1218,10 +1353,16 @@ export interface CompanyMatrixRow {
 
 export interface CompanyMatrixModel {
   rows: CompanyMatrixRow[];
+  completeCompanyCount: number;
+  incompleteCompanyCount: number;
+  /** Core P0 average strictly over complete companies only; null if 0 complete companies exist. */
+  avgCorePct: number | null;
   categoryAverages: Array<{
     category: MemoryCategory;
     shortLabel: string;
-    avgCoveragePct: number;
+    /** Strictly averaged over complete companies only; null if 0 complete companies exist. */
+    avgCoveragePct: number | null;
+    sampleCompanyCount: number;
     totalTopics: number;
     companiesCoveredCount: number;
   }>;
@@ -1229,6 +1370,8 @@ export interface CompanyMatrixModel {
 
 /**
  * Deterministic Company x 5-Category Heatmap Matrix for Level 1 Multi-Company Directory.
+ * Excludes data_incomplete companies from library average coverage denominators so PARTIAL
+ * HTTP responses never distort formal averages.
  */
 export function computeCompanyCoverageMatrix(
   companyCards: readonly CompanyCardSummaryView[],
@@ -1248,20 +1391,40 @@ export function computeCompanyCoverageMatrix(
     cells: computeCategoryCoverageMetrics(profile),
   }));
 
+  const completeRows = rows.filter((row) => !row.dataIncomplete);
+  const completeCompanyCount = completeRows.length;
+  const incompleteCompanyCount = rows.length - completeCompanyCount;
+
+  const avgCorePct =
+    completeCompanyCount > 0
+      ? Math.round(
+          completeRows.reduce((sum, r) => sum + r.corePct, 0) / completeCompanyCount,
+        )
+      : null;
+
   const categoryAverages = MEMORY_CATEGORIES.map((cat, idx) => {
-    const sum = rows.reduce((acc, row) => acc + (row.cells[idx]?.coveragePct ?? 0), 0);
-    const coveredCompanies = rows.filter((row) => (row.cells[idx]?.coveredTopics ?? 0) > 0).length;
+    const sum = completeRows.reduce((acc, row) => acc + (row.cells[idx]?.coveragePct ?? 0), 0);
+    const coveredCompanies = completeRows.filter(
+      (row) => (row.cells[idx]?.coveredTopics ?? 0) > 0,
+    ).length;
     const totalTopics = rows[0]?.cells[idx]?.totalTopics ?? 0;
     return {
       category: cat.key,
       shortLabel: cat.shortLabel,
-      avgCoveragePct: rows.length > 0 ? Math.round(sum / rows.length) : 0,
+      avgCoveragePct: completeCompanyCount > 0 ? Math.round(sum / completeCompanyCount) : null,
+      sampleCompanyCount: completeCompanyCount,
       totalTopics,
       companiesCoveredCount: coveredCompanies,
     };
   });
 
-  return { rows, categoryAverages };
+  return {
+    rows,
+    completeCompanyCount,
+    incompleteCompanyCount,
+    avgCorePct,
+    categoryAverages,
+  };
 }
 
 export type TopicTileState = 'gap' | 'covered' | 'disputed' | 'risk' | 'tracking';

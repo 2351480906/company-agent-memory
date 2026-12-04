@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { CompanyProfileView, MemoryRecordView } from '../../services/memory-client.js';
 import {
   buildTopicPuzzleGrid,
@@ -28,6 +28,13 @@ export function TopicCoverageGrid({
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [popover, setPopover] = useState<VizPopoverData | null>(null);
+  const [describedKey, setDescribedKey] = useState<string | null>(null);
+  const tooltipId = useId();
+
+  const clearPopover = () => {
+    setPopover(null);
+    setDescribedKey(null);
+  };
 
   const grid = useMemo(() => buildTopicPuzzleGrid(profile, asOf), [profile, asOf]);
 
@@ -36,6 +43,7 @@ export function TopicCoverageGrid({
     group: TopicPuzzleCategoryGroup,
     tile: TopicPuzzleTile,
   ) => {
+    setDescribedKey(tile.topicKey);
     if (tile.primaryRecord) {
       const snap = tile.primaryRecord.current;
       const badges: VizPopoverBadge[] = [];
@@ -75,7 +83,7 @@ export function TopicCoverageGrid({
     <section
       className="panel-card viz-puzzle-card"
       aria-label="41 主题覆盖全景拼图"
-      onMouseLeave={() => setPopover(null)}
+      onMouseLeave={clearPopover}
     >
       <div className="viz-puzzle-head">
         <div className="viz-col-head">
@@ -160,8 +168,9 @@ export function TopicCoverageGrid({
                       key={tile.topicKey}
                       className={`viz-puzzle-tile is-${tile.state} ${tile.isCoreP0 ? 'is-p0' : ''}`}
                       aria-label={`主题格：${tile.label}（${stateLabel}）`}
+                      aria-describedby={describedKey === tile.topicKey ? tooltipId : undefined}
                       onClick={() => {
-                        setPopover(null);
+                        clearPopover();
                         if (tile.primaryRecord) {
                           onOpenMemory(tile.primaryRecord, 0);
                         } else {
@@ -170,8 +179,8 @@ export function TopicCoverageGrid({
                       }}
                       onMouseEnter={(e) => showTilePopover(e.currentTarget, group, tile)}
                       onFocus={(e) => showTilePopover(e.currentTarget, group, tile)}
-                      onMouseLeave={() => setPopover(null)}
-                      onBlur={() => setPopover(null)}
+                      onMouseLeave={clearPopover}
+                      onBlur={clearPopover}
                     >
                       {(tile.state === 'disputed' ||
                         tile.state === 'risk' ||
@@ -204,7 +213,7 @@ export function TopicCoverageGrid({
         </div>
       )}
 
-      <VizHoverPopover data={popover} />
+      <VizHoverPopover id={tooltipId} data={popover} />
     </section>
   );
 }

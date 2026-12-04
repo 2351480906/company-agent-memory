@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { CompanyProfileView } from '../../services/memory-client.js';
 import type { VerificationStatus } from '../../services/taxonomy.js';
 import {
@@ -70,6 +70,13 @@ export function CompanyProfileOverviewCard({
   onOpenGaps: () => void;
 }) {
   const [popover, setPopover] = useState<VizPopoverData | null>(null);
+  const [describedStatus, setDescribedStatus] = useState<VerificationStatus | null>(null);
+  const tooltipId = useId();
+
+  const clearPopover = () => {
+    setPopover(null);
+    setDescribedStatus(null);
+  };
 
   const metrics = computeProfileVizMetrics(profile);
   const { verification } = metrics;
@@ -113,7 +120,7 @@ export function CompanyProfileOverviewCard({
     <section
       className={`panel-card viz-profile-overview ${compact ? 'is-compact' : ''}`}
       aria-label="单企业记忆覆盖与状态概览"
-      onMouseLeave={() => setPopover(null)}
+      onMouseLeave={clearPopover}
     >
       <div className="viz-profile-grid">
         {/* LEFT COLUMN: 5-Category Coverage Bars */}
@@ -269,10 +276,12 @@ export function CompanyProfileOverviewCard({
                         key={status}
                         className={`viz-mini-pill ${isSelected ? 'is-active' : ''}`}
                         aria-pressed={isSelected}
+                        aria-describedby={describedStatus === status ? tooltipId : undefined}
                         disabled={count === 0}
                         onClick={() => toggleFocus(target)}
                         onMouseEnter={(e) => {
                           if (count === 0) return;
+                          setDescribedStatus(status);
                           setPopover({
                             anchorRect: e.currentTarget.getBoundingClientRect(),
                             kicker: '核验状态筛选',
@@ -281,7 +290,19 @@ export function CompanyProfileOverviewCard({
                             hint: isSelected ? '点击取消筛选' : '点击联动筛选下方记忆卡片',
                           });
                         }}
-                        onMouseLeave={() => setPopover(null)}
+                        onFocus={(e) => {
+                          if (count === 0) return;
+                          setDescribedStatus(status);
+                          setPopover({
+                            anchorRect: e.currentTarget.getBoundingClientRect(),
+                            kicker: '核验状态筛选',
+                            title: `${label} · ${count} 条（${pct}%）`,
+                            badges: [{ label: `${pct}%`, tone: badgeTone }],
+                            hint: isSelected ? '点击取消筛选' : '点击联动筛选下方记忆卡片',
+                          });
+                        }}
+                        onMouseLeave={clearPopover}
+                        onBlur={clearPopover}
                       >
                         <i className={`viz-dot ${dotClass}`} aria-hidden="true" />
                         <span>
@@ -317,16 +338,21 @@ export function CompanyProfileOverviewCard({
             {riskStatusUnknown && metrics.activeRiskCount === 0 ? (
               <span className="viz-ortho-note">风险信息待确认</span>
             ) : (
-              <button
-                type="button"
-                className={`viz-filter-chip is-risk ${focus.kind === 'active_risk' ? 'is-active' : ''}`}
-                aria-pressed={focus.kind === 'active_risk'}
-                disabled={metrics.activeRiskCount === 0}
-                onClick={() => toggleFocus({ kind: 'active_risk' })}
-              >
-                <i className="viz-dot tone-risk" aria-hidden="true" />
-                <span>活跃风险 {metrics.activeRiskCount}</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className={`viz-filter-chip is-risk ${focus.kind === 'active_risk' ? 'is-active' : ''}`}
+                  aria-pressed={focus.kind === 'active_risk'}
+                  disabled={metrics.activeRiskCount === 0}
+                  onClick={() => toggleFocus({ kind: 'active_risk' })}
+                >
+                  <i className="viz-dot tone-risk" aria-hidden="true" />
+                  <span>活跃风险 {metrics.activeRiskCount}</span>
+                </button>
+                {riskStatusUnknown && (
+                  <span className="viz-ortho-note">数据不完整（仅统计已读）</span>
+                )}
+              </>
             )}
 
             <button
@@ -370,7 +396,7 @@ export function CompanyProfileOverviewCard({
         </div>
       )}
 
-      <VizHoverPopover data={popover} />
+      <VizHoverPopover id={tooltipId} data={popover} />
     </section>
   );
 }

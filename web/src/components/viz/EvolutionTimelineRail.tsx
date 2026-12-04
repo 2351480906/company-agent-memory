@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { MemoryEventView } from '../../services/memory-client.js';
 import {
   EVENT_ACTION_LABELS,
@@ -82,6 +82,13 @@ export function EvolutionTimelineRail({
   const scrollRef = useRef<HTMLDivElement>(null);
   const [uncontrolledViewMode, setUncontrolledViewMode] = useState<'rail' | 'swimlane'>('rail');
   const [popover, setPopover] = useState<VizPopoverData | null>(null);
+  const [describedEventId, setDescribedEventId] = useState<string | null>(null);
+  const tooltipId = useId();
+
+  const clearPopover = () => {
+    setPopover(null);
+    setDescribedEventId(null);
+  };
 
   const layout = useMemo(() => buildEvolutionTimelineLayout(events, asOf), [events, asOf]);
   const swimlane = useMemo(() => buildEvolutionSwimlaneModel(events, asOf), [events, asOf]);
@@ -117,6 +124,7 @@ export function EvolutionTimelineRail({
   ) => {
     const actionLabel = EVENT_ACTION_LABELS[event.action];
     const subtypeLabel = EVENT_SUBTYPE_LABELS[event.subtype];
+    setDescribedEventId(event.event_id);
     setPopover({
       anchorRect: el.getBoundingClientRect(),
       kicker: `${fullDate} · ${event.actor.label || actorTypeLabel(event.actor.type)}`,
@@ -190,7 +198,7 @@ export function EvolutionTimelineRail({
     <section
       className="panel-card viz-timeline-card"
       aria-label="版本演进交互时间轴"
-      onMouseLeave={() => setPopover(null)}
+      onMouseLeave={clearPopover}
     >
       <div className="viz-timeline-head">
         <div className="viz-col-head">
@@ -395,6 +403,7 @@ export function EvolutionTimelineRail({
                   tabIndex={0}
                   aria-label={ariaLabel}
                   aria-pressed={isSelected}
+                  aria-describedby={describedEventId === event.event_id ? tooltipId : undefined}
                   onClick={() => onSelectEvent(event.event_id)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
@@ -420,8 +429,8 @@ export function EvolutionTimelineRail({
                       item.versionLabel,
                     )
                   }
-                  onMouseLeave={() => setPopover(null)}
-                  onBlur={() => setPopover(null)}
+                  onMouseLeave={clearPopover}
+                  onBlur={clearPopover}
                 >
                   {/* Invisible comfortable click target */}
                   <rect x={item.x - 46} y={10} width={92} height={90} fill="transparent" />
@@ -634,6 +643,7 @@ export function EvolutionTimelineRail({
                         tabIndex={0}
                         aria-label={ariaLabel}
                         aria-pressed={isSelected}
+                        aria-describedby={describedEventId === event.event_id ? tooltipId : undefined}
                         onClick={() => onSelectEvent(event.event_id)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter' || e.key === ' ') {
@@ -659,8 +669,8 @@ export function EvolutionTimelineRail({
                             node.versionLabel,
                           )
                         }
-                        onMouseLeave={() => setPopover(null)}
-                        onBlur={() => setPopover(null)}
+                        onMouseLeave={clearPopover}
+                        onBlur={clearPopover}
                       >
                         <rect x={node.x - 18} y={lane.y - 17} width={36} height={34} fill="transparent" />
 
@@ -698,7 +708,7 @@ export function EvolutionTimelineRail({
         )}
       </div>
 
-      <VizHoverPopover data={popover} />
+      <VizHoverPopover id={tooltipId} data={popover} />
     </section>
   );
 }

@@ -1632,14 +1632,13 @@
   display: flex;
   flex-direction: column;
   gap: 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
-.viz-popover.is-above {
-  transform: translateY(-100%);
-}
-
+.viz-popover.is-above,
 .viz-popover.is-below {
-  transform: translateY(0);
+  transform: none;
 }
 
 .viz-popover-top {
@@ -2933,4 +2932,44 @@
     padding-top: 10px;
     border-top: 1px solid var(--border-hairline);
   }
+}
+
+
+/* ============================================================================
+   15. PR #22 Review Rectifications: Partial Data & Stale Synthesis Accents
+   ============================================================================ */
+.viz-wall-stat-sub {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  margin-left: 3px;
+}
+
+.viz-heat-cell.is-partial-cell {
+  border-style: dashed;
+  border-color: var(--st-pending-bd);
+}
+
+.viz-trace-stale-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--st-pending-bd);
+  background: var(--st-pending-bg);
+  color: var(--st-pending-fg);
+  font-size: 11.5px;
+}
+
+.viz-trace-node.is-synthesis.is-unverified-synth {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas);
+  opacity: 0.78;
+}
+
+.viz-trace-node.is-synthesis.is-unverified-synth .viz-trace-synth-title {
+  color: var(--text-muted);
 }

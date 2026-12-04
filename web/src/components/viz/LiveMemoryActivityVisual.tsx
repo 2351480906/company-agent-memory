@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { AutoMemoryCaptureView, TurnPipelineStage } from '../../services/chat-types.js';
 import type {
   CompanyProfileView,
@@ -144,6 +144,8 @@ export function LiveMemoryActivityVisual({
 }) {
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const [popover, setPopover] = useState<VizPopoverData | null>(null);
+  const [describedKey, setDescribedKey] = useState<string | null>(null);
+  const tooltipId = useId();
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [boxes, setBoxes] = useState<Record<string, BoxCoord>>({});
@@ -238,11 +240,19 @@ export function LiveMemoryActivityVisual({
     return map;
   }, [profile.library_memories, profile.memories]);
 
+  const clearPopover = () => {
+    setHoveredKey(null);
+    setPopover(null);
+    setDescribedKey(null);
+  };
+
   const openPopover = (
     el: Element,
     payload: Omit<VizPopoverData, 'anchorRect'>,
+    targetKey?: string,
   ) => {
     const rect = el.getBoundingClientRect();
+    setDescribedKey(targetKey ?? null);
     setPopover({
       anchorRect: {
         left: rect.left,
@@ -275,10 +285,7 @@ export function LiveMemoryActivityVisual({
     <section
       className="panel-card viz-live-map-card"
       aria-label="实时企业记忆脉络图"
-      onMouseLeave={() => {
-        setHoveredKey(null);
-        setPopover(null);
-      }}
+      onMouseLeave={clearPopover}
     >
       <div className="viz-col-head">
         <span className="viz-col-title">
@@ -297,20 +304,28 @@ export function LiveMemoryActivityVisual({
           const isUpdated = cat.updatedCount > 0;
           const isRecalled = cat.recalledCount > 0;
           const fillPct = cat.coveredTopics > 0 ? Math.max(12, cat.coveragePct) : 0;
+          const catKey = `cat:${cat.category}`;
+          const showCatDetail = (el: HTMLElement) =>
+            openPopover(
+              el,
+              {
+                kicker: 'V1.3 记忆分类',
+                title: cat.shortLabel,
+                summary: `已覆盖 ${cat.coveredTopics}/${cat.totalTopics} 主题（当前有效 ${cat.activeCount} 条）。`,
+                hint: '点击切换至「印象」筛选该分类',
+              },
+              catKey,
+            );
           return (
             <button
               type="button"
               key={cat.category}
+              aria-describedby={describedKey === catKey ? tooltipId : undefined}
               className={`viz-live-cat-cell ${isUpdated ? 'is-updated' : isRecalled ? 'is-recalled' : ''}`}
-              onMouseEnter={(e) =>
-                openPopover(e.currentTarget, {
-                  kicker: 'V1.3 记忆分类',
-                  title: cat.shortLabel,
-                  summary: `已覆盖 ${cat.coveredTopics}/${cat.totalTopics} 主题（当前有效 ${cat.activeCount} 条）。`,
-                  hint: '点击切换至「印象」筛选该分类',
-                })
-              }
-              onMouseLeave={() => setPopover(null)}
+              onMouseEnter={(e) => showCatDetail(e.currentTarget)}
+              onFocus={(e) => showCatDetail(e.currentTarget)}
+              onMouseLeave={clearPopover}
+              onBlur={clearPopover}
               onClick={() => onSelectCategory?.(cat.category)}
             >
               <div className="viz-live-cat-top">
@@ -388,25 +403,33 @@ export function LiveMemoryActivityVisual({
                   model.sources.map((src) => {
                     const key = `src:${src.sourceId}`;
                     const isDim = highlight !== null && !highlight.nodes.has(key);
+                    const showSrcDetail = (el: HTMLElement) => {
+                      setHoveredKey(key);
+                      openPopover(
+                        el,
+                        {
+                          kicker:
+                            src.sourceKind === 'context'
+                              ? '对话 / 人工底稿'
+                              : `权威文档 · ${src.kindLabel}`,
+                          title: src.title,
+                          summary: `本轮引用 ${src.anchorCount} 处原文锚点。`,
+                          hint: '点击跳转原始出处定位',
+                        },
+                        key,
+                      );
+                    };
                     return (
                       <button
                         type="button"
                         key={src.sourceId}
                         data-live-node={key}
+                        aria-describedby={describedKey === key ? tooltipId : undefined}
                         className={`viz-flow-pill is-source is-oneline ${isDim ? 'is-dimmed' : ''}`}
-                        onMouseEnter={(e) => {
-                          setHoveredKey(key);
-                          openPopover(e.currentTarget, {
-                            kicker: src.sourceKind === 'context' ? '对话 / 人工底稿' : `权威文档 · ${src.kindLabel}`,
-                            title: src.title,
-                            summary: `本轮引用 ${src.anchorCount} 处原文锚点。`,
-                            hint: '点击跳转原始出处定位',
-                          });
-                        }}
-                        onMouseLeave={() => {
-                          setHoveredKey(null);
-                          setPopover(null);
-                        }}
+                        onMouseEnter={(e) => showSrcDetail(e.currentTarget)}
+                        onFocus={(e) => showSrcDetail(e.currentTarget)}
+                        onMouseLeave={clearPopover}
+                        onBlur={clearPopover}
                         onClick={() => {
                           if (src.firstAnchor) onOpenAnchor?.(src.sourceId, src.firstAnchor);
                         }}
@@ -438,38 +461,43 @@ export function LiveMemoryActivityVisual({
                     : mem.isRecalled
                       ? 'is-recalled'
                       : '';
+                  const showFocalDetail = (el: HTMLElement) => {
+                    setHoveredKey(key);
+                    openPopover(
+                      el,
+                      {
+                        kicker: `${CATEGORY_MAP[mem.category].shortLabel} · v${mem.version}`,
+                        title: mem.topicLabel,
+                        badges: [
+                          ...(mem.isUpdated ? [{ label: '已更新', tone: 'verified' as const }] : []),
+                          ...(!mem.isUpdated && mem.isRecalled
+                            ? [{ label: '本轮命中', tone: 'navy' as const }]
+                            : []),
+                          ...(mem.verificationStatus === 'disputed'
+                            ? [{ label: '存在争议', tone: 'disputed' as const }]
+                            : []),
+                          ...(mem.isActiveRisk
+                            ? [{ label: '活跃风险', tone: 'risk' as const }]
+                            : []),
+                        ],
+                        summary: mem.impression,
+                        hint: '点击打开记忆详情抽屉',
+                      },
+                      key,
+                    );
+                  };
                   return (
                     <button
                       type="button"
                       key={mem.memoryId}
                       data-live-node={key}
+                      aria-describedby={describedKey === key ? tooltipId : undefined}
                       className={`viz-flow-pill is-focal is-oneline ${stateClass} ${isDim ? 'is-dimmed' : ''}`}
                       aria-label={`记忆节点：${mem.topicLabel} v${mem.version}${mem.isUpdated ? '（本轮更新）' : mem.isRecalled ? '（本轮召回）' : ''}`}
-                      onMouseEnter={(e) => {
-                        setHoveredKey(key);
-                        openPopover(e.currentTarget, {
-                          kicker: `${CATEGORY_MAP[mem.category].shortLabel} · v${mem.version}`,
-                          title: mem.topicLabel,
-                          badges: [
-                            ...(mem.isUpdated ? [{ label: '已更新', tone: 'verified' as const }] : []),
-                            ...(!mem.isUpdated && mem.isRecalled
-                              ? [{ label: '本轮命中', tone: 'navy' as const }]
-                              : []),
-                            ...(mem.verificationStatus === 'disputed'
-                              ? [{ label: '存在争议', tone: 'disputed' as const }]
-                              : []),
-                            ...(mem.isActiveRisk
-                              ? [{ label: '活跃风险', tone: 'risk' as const }]
-                              : []),
-                          ],
-                          summary: mem.impression,
-                          hint: '点击打开记忆详情抽屉',
-                        });
-                      }}
-                      onMouseLeave={() => {
-                        setHoveredKey(null);
-                        setPopover(null);
-                      }}
+                      onMouseEnter={(e) => showFocalDetail(e.currentTarget)}
+                      onFocus={(e) => showFocalDetail(e.currentTarget)}
+                      onMouseLeave={clearPopover}
+                      onBlur={clearPopover}
                       onClick={() => onOpenMemory(mem.record, 0)}
                     >
                       <span className="viz-oneline-text is-bold">{mem.topicLabel}</span>
@@ -494,34 +522,39 @@ export function LiveMemoryActivityVisual({
                   model.relatedMemories.map((mem) => {
                     const key = `rel:${mem.memoryId}`;
                     const isDim = highlight !== null && !highlight.nodes.has(key);
+                    const showRelDetail = (el: HTMLElement) => {
+                      setHoveredKey(key);
+                      openPopover(
+                        el,
+                        {
+                          kicker: `关联记忆 · v${mem.version}`,
+                          title: mem.topicLabel,
+                          badges: [
+                            ...(mem.isActiveRisk
+                              ? [{ label: '活跃风险', tone: 'risk' as const }]
+                              : []),
+                            ...(mem.verificationStatus === 'disputed'
+                              ? [{ label: '存在争议', tone: 'disputed' as const }]
+                              : []),
+                          ],
+                          summary: mem.impression,
+                          hint: '点击打开关联记忆详情',
+                        },
+                        key,
+                      );
+                    };
                     return (
                       <button
                         type="button"
                         key={mem.memoryId}
                         data-live-node={key}
+                        aria-describedby={describedKey === key ? tooltipId : undefined}
                         className={`viz-flow-pill is-related is-oneline ${mem.isActiveRisk ? 'has-risk' : mem.verificationStatus === 'disputed' ? 'has-dispute' : ''} ${isDim ? 'is-dimmed' : ''}`}
                         aria-label={`关联节点：${mem.topicLabel} v${mem.version}`}
-                        onMouseEnter={(e) => {
-                          setHoveredKey(key);
-                          openPopover(e.currentTarget, {
-                            kicker: `关联记忆 · v${mem.version}`,
-                            title: mem.topicLabel,
-                            badges: [
-                              ...(mem.isActiveRisk
-                                ? [{ label: '活跃风险', tone: 'risk' as const }]
-                                : []),
-                              ...(mem.verificationStatus === 'disputed'
-                                ? [{ label: '存在争议', tone: 'disputed' as const }]
-                                : []),
-                            ],
-                            summary: mem.impression,
-                            hint: '点击打开关联记忆详情',
-                          });
-                        }}
-                        onMouseLeave={() => {
-                          setHoveredKey(null);
-                          setPopover(null);
-                        }}
+                        onMouseEnter={(e) => showRelDetail(e.currentTarget)}
+                        onFocus={(e) => showRelDetail(e.currentTarget)}
+                        onMouseLeave={clearPopover}
+                        onBlur={clearPopover}
                         onClick={() => onOpenMemory(mem.record, 0)}
                       >
                         <span className="viz-oneline-text">{mem.topicLabel}</span>
@@ -648,16 +681,42 @@ export function LiveMemoryActivityVisual({
                         role="button"
                         tabIndex={0}
                         aria-label={`提取候选：${topicLabel}`}
+                        aria-describedby={describedKey === `ext:${cap.event_id}` ? tooltipId : undefined}
                         onMouseEnter={(e) =>
-                          openPopover(e.currentTarget, {
-                            kicker: `① 记忆提取 · ${catShort}`,
-                            title: topicLabel,
-                            badges: [{ label: '提取增量', tone: 'verified' }],
-                            summary: cap.extracted_delta,
-                            hint: '点击查看完整记忆详情',
-                          })
+                          openPopover(
+                            e.currentTarget,
+                            {
+                              kicker: `① 记忆提取 · ${catShort}`,
+                              title: topicLabel,
+                              badges: [{ label: '提取增量', tone: 'verified' }],
+                              summary: cap.extracted_delta,
+                              hint: '点击查看完整记忆详情',
+                            },
+                            `ext:${cap.event_id}`,
+                          )
                         }
-                        onMouseLeave={() => setPopover(null)}
+                        onFocus={(e) =>
+                          openPopover(
+                            e.currentTarget,
+                            {
+                              kicker: `① 记忆提取 · ${catShort}`,
+                              title: topicLabel,
+                              badges: [{ label: '提取增量', tone: 'verified' }],
+                              summary: cap.extracted_delta,
+                              hint: '点击查看完整记忆详情',
+                            },
+                            `ext:${cap.event_id}`,
+                          )
+                        }
+                        onMouseLeave={clearPopover}
+                        onBlur={clearPopover}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            if (targetRecord) onOpenMemory(targetRecord, 0);
+                            else onOpenCompanyMemory?.(cap.company_id, cap.memory_id);
+                          }
+                        }}
                         onClick={() => {
                           if (targetRecord) onOpenMemory(targetRecord, 0);
                           else onOpenCompanyMemory?.(cap.company_id, cap.memory_id);
@@ -688,14 +747,33 @@ export function LiveMemoryActivityVisual({
                       {/* Left Bottom Node: Recalled Prior Snapshot */}
                       <g
                         className="viz-svg-interactive"
+                        tabIndex={0}
+                        aria-label={cap.from_version ? `比对旧版：${topicLabel} v${cap.from_version}` : '新建主题：尚无既有记忆'}
+                        aria-describedby={describedKey === `prev:${cap.event_id}` ? tooltipId : undefined}
                         onMouseEnter={(e) =>
-                          openPopover(e.currentTarget, {
-                            kicker: cap.from_version ? `比对旧版 · v${cap.from_version}` : '新建主题',
-                            title: cap.from_version ? `${topicLabel} v${cap.from_version}` : '尚无既有记忆',
-                            summary: cap.before_impression ?? '当前企业在该主题下无历史快照，将直接新建 v1。',
-                          })
+                          openPopover(
+                            e.currentTarget,
+                            {
+                              kicker: cap.from_version ? `比对旧版 · v${cap.from_version}` : '新建主题',
+                              title: cap.from_version ? `${topicLabel} v${cap.from_version}` : '尚无既有记忆',
+                              summary: cap.before_impression ?? '当前企业在该主题下无历史快照，将直接新建 v1。',
+                            },
+                            `prev:${cap.event_id}`,
+                          )
                         }
-                        onMouseLeave={() => setPopover(null)}
+                        onFocus={(e) =>
+                          openPopover(
+                            e.currentTarget,
+                            {
+                              kicker: cap.from_version ? `比对旧版 · v${cap.from_version}` : '新建主题',
+                              title: cap.from_version ? `${topicLabel} v${cap.from_version}` : '尚无既有记忆',
+                              summary: cap.before_impression ?? '当前企业在该主题下无历史快照，将直接新建 v1。',
+                            },
+                            `prev:${cap.event_id}`,
+                          )
+                        }
+                        onMouseLeave={clearPopover}
+                        onBlur={clearPopover}
                       >
                         <rect
                           x="4"
@@ -734,21 +812,57 @@ export function LiveMemoryActivityVisual({
                                 ? `命中更新动作：${EVENT_ACTION_LABELS[cap.action]} · ${EVENT_SUBTYPE_LABELS[cap.subtype]}`
                                 : undefined
                             }
+                            aria-describedby={
+                              isWinner && describedKey === `act:${cap.event_id}` ? tooltipId : undefined
+                            }
                             onMouseEnter={
                               isWinner
                                 ? (e) =>
-                                    openPopover(e.currentTarget, {
-                                      kicker: '② 五动作分流判定',
-                                      title: `${EVENT_ACTION_LABELS[cap.action]} · ${EVENT_SUBTYPE_LABELS[cap.subtype]}`,
-                                      diff: {
-                                        before: cap.before_impression,
-                                        after: cap.extracted_delta,
+                                    openPopover(
+                                      e.currentTarget,
+                                      {
+                                        kicker: '② 五动作分流判定',
+                                        title: `${EVENT_ACTION_LABELS[cap.action]} · ${EVENT_SUBTYPE_LABELS[cap.subtype]}`,
+                                        diff: {
+                                          before: cap.before_impression,
+                                          after: cap.extracted_delta,
+                                        },
+                                        hint: '点击跳转版本演进完整对比',
                                       },
-                                      hint: '点击跳转版本演进完整对比',
-                                    })
+                                      `act:${cap.event_id}`,
+                                    )
                                 : undefined
                             }
-                            onMouseLeave={isWinner ? () => setPopover(null) : undefined}
+                            onFocus={
+                              isWinner
+                                ? (e) =>
+                                    openPopover(
+                                      e.currentTarget,
+                                      {
+                                        kicker: '② 五动作分流判定',
+                                        title: `${EVENT_ACTION_LABELS[cap.action]} · ${EVENT_SUBTYPE_LABELS[cap.subtype]}`,
+                                        diff: {
+                                          before: cap.before_impression,
+                                          after: cap.extracted_delta,
+                                        },
+                                        hint: '点击跳转版本演进完整对比',
+                                      },
+                                      `act:${cap.event_id}`,
+                                    )
+                                : undefined
+                            }
+                            onMouseLeave={isWinner ? clearPopover : undefined}
+                            onBlur={isWinner ? clearPopover : undefined}
+                            onKeyDown={
+                              isWinner
+                                ? (e) => {
+                                    if (e.key === 'Enter' || e.key === ' ') {
+                                      e.preventDefault();
+                                      onOpenEvent?.(cap.event_id);
+                                    }
+                                  }
+                                : undefined
+                            }
                             onClick={isWinner ? () => onOpenEvent?.(cap.event_id) : undefined}
                           >
                             <rect
@@ -781,31 +895,72 @@ export function LiveMemoryActivityVisual({
                         role="button"
                         tabIndex={0}
                         aria-label={`版本链生长：${cap.from_version ? `v${cap.from_version}→v${cap.to_version}` : `v${cap.to_version}`}`}
+                        aria-describedby={describedKey === `ver:${cap.event_id}` ? tooltipId : undefined}
                         onMouseEnter={(e) =>
-                          openPopover(e.currentTarget, {
-                            kicker: '③ 不可变版本追加落库',
-                            title: `${topicLabel} · ${cap.from_version ? `v${cap.from_version} → v${cap.to_version}` : `新建 v${cap.to_version}`}`,
-                            badges: [
-                              {
-                                label:
-                                  cap.action === 'FLAG_DISPUTE'
-                                    ? '存在争议'
-                                    : cap.action === 'INVALIDATE'
-                                      ? '已失效归档'
-                                      : '已自动沉淀',
-                                tone:
-                                  cap.action === 'FLAG_DISPUTE'
-                                    ? 'disputed'
-                                    : cap.action === 'INVALIDATE'
-                                      ? 'invalidated'
-                                      : 'verified',
-                              },
-                            ],
-                            summary: cap.after_impression,
-                            hint: '点击打开记忆详情与完整历史快照',
-                          })
+                          openPopover(
+                            e.currentTarget,
+                            {
+                              kicker: '③ 不可变版本追加落库',
+                              title: `${topicLabel} · ${cap.from_version ? `v${cap.from_version} → v${cap.to_version}` : `新建 v${cap.to_version}`}`,
+                              badges: [
+                                {
+                                  label:
+                                    cap.action === 'FLAG_DISPUTE'
+                                      ? '存在争议'
+                                      : cap.action === 'INVALIDATE'
+                                        ? '已失效归档'
+                                        : '已自动沉淀',
+                                  tone:
+                                    cap.action === 'FLAG_DISPUTE'
+                                      ? 'disputed'
+                                      : cap.action === 'INVALIDATE'
+                                        ? 'invalidated'
+                                        : 'verified',
+                                },
+                              ],
+                              summary: cap.after_impression,
+                              hint: '点击打开记忆详情与完整历史快照',
+                            },
+                            `ver:${cap.event_id}`,
+                          )
                         }
-                        onMouseLeave={() => setPopover(null)}
+                        onFocus={(e) =>
+                          openPopover(
+                            e.currentTarget,
+                            {
+                              kicker: '③ 不可变版本追加落库',
+                              title: `${topicLabel} · ${cap.from_version ? `v${cap.from_version} → v${cap.to_version}` : `新建 v${cap.to_version}`}`,
+                              badges: [
+                                {
+                                  label:
+                                    cap.action === 'FLAG_DISPUTE'
+                                      ? '存在争议'
+                                      : cap.action === 'INVALIDATE'
+                                        ? '已失效归档'
+                                        : '已自动沉淀',
+                                  tone:
+                                    cap.action === 'FLAG_DISPUTE'
+                                      ? 'disputed'
+                                      : cap.action === 'INVALIDATE'
+                                        ? 'invalidated'
+                                        : 'verified',
+                                },
+                              ],
+                              summary: cap.after_impression,
+                              hint: '点击打开记忆详情与完整历史快照',
+                            },
+                            `ver:${cap.event_id}`,
+                          )
+                        }
+                        onMouseLeave={clearPopover}
+                        onBlur={clearPopover}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            if (targetRecord) onOpenMemory(targetRecord, 0);
+                            else onOpenCompanyMemory?.(cap.company_id, cap.memory_id);
+                          }
+                        }}
                         onClick={() => {
                           if (targetRecord) onOpenMemory(targetRecord, 0);
                           else onOpenCompanyMemory?.(cap.company_id, cap.memory_id);
@@ -916,15 +1071,43 @@ export function LiveMemoryActivityVisual({
                                 role="button"
                                 tabIndex={0}
                                 aria-label={`受影响关联记忆：${relLabel}`}
-                                onMouseEnter={(e) =>
-                                  openPopover(e.currentTarget, {
-                                    kicker: `关联记忆 · v${rel.current.version}`,
-                                    title: relLabel,
-                                    summary: rel.current.impression ?? rel.current.title,
-                                    hint: '点击打开关联记忆详情',
-                                  })
+                                aria-describedby={
+                                  describedKey === `imp:${cap.event_id}:${rel.memory_id}`
+                                    ? tooltipId
+                                    : undefined
                                 }
-                                onMouseLeave={() => setPopover(null)}
+                                onMouseEnter={(e) =>
+                                  openPopover(
+                                    e.currentTarget,
+                                    {
+                                      kicker: `关联记忆 · v${rel.current.version}`,
+                                      title: relLabel,
+                                      summary: rel.current.impression ?? rel.current.title,
+                                      hint: '点击打开关联记忆详情',
+                                    },
+                                    `imp:${cap.event_id}:${rel.memory_id}`,
+                                  )
+                                }
+                                onFocus={(e) =>
+                                  openPopover(
+                                    e.currentTarget,
+                                    {
+                                      kicker: `关联记忆 · v${rel.current.version}`,
+                                      title: relLabel,
+                                      summary: rel.current.impression ?? rel.current.title,
+                                      hint: '点击打开关联记忆详情',
+                                    },
+                                    `imp:${cap.event_id}:${rel.memory_id}`,
+                                  )
+                                }
+                                onMouseLeave={clearPopover}
+                                onBlur={clearPopover}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    onOpenMemory(rel, 0);
+                                  }
+                                }}
                                 onClick={() => onOpenMemory(rel, 0)}
                               >
                                 <rect
@@ -981,7 +1164,7 @@ export function LiveMemoryActivityVisual({
         )
       )}
 
-      <VizHoverPopover data={popover} />
+      <VizHoverPopover id={tooltipId} data={popover} />
     </section>
   );
 }

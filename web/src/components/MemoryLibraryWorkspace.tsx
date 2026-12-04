@@ -187,6 +187,10 @@ export function MemoryLibraryWorkspace({
     }
   }, [selectedCompanyId, asOf]);
 
+  useEffect(() => {
+    setActionFilter('ALL');
+  }, [selectedCompanyId]);
+
   const openCompanyProfile = (companyId: string, initialCategory?: MemoryCategory) => {
     pendingFocusRef.current = initialCategory
       ? { companyId, focus: { kind: 'category', category: initialCategory } }
@@ -196,6 +200,7 @@ export function MemoryLibraryWorkspace({
     setMemSearch('');
     setVerificationFilter('all');
     setLifecycleFilter('active');
+    setActionFilter('ALL');
     setShowFilters(false);
     setShowGaps(false);
   };
@@ -412,8 +417,10 @@ export function MemoryLibraryWorkspace({
                       {p.risk_count > 0 && (
                         <span className="status-badge tone-risk">风险 {p.risk_count}</span>
                       )}
-                      {p.data_incomplete && p.risk_count === 0 && (
-                        <span className="status-badge tone-pending">风险信息不完整</span>
+                      {p.data_incomplete && (
+                        <span className="status-badge tone-pending">
+                          {p.risk_count === 0 ? '风险信息不完整' : '数据不完整'}
+                        </span>
                       )}
                       {p.disputed_count === 0 && p.risk_count === 0 && !p.data_incomplete && (
                         <span className="wall-card-clean">
@@ -594,8 +601,12 @@ export function MemoryLibraryWorkspace({
               {profile.risk_count === 0 && <span>当前数据不足以判断“无风险”。</span>}
             </div>
           )}
-          {riskStatusUnknown && profile.risk_count === 0 && (
-            <div className="status-badge tone-pending">风险信息不完整，不能据此判断无风险</div>
+          {riskStatusUnknown && (
+            <div className="status-badge tone-pending">
+              {profile.risk_count === 0
+                ? '风险信息不完整，不能据此判断无风险'
+                : '部分企业记忆数据不完整，当前统计与风险仅反映已获取记录'}
+            </div>
           )}
 
           {/* Crisp 4-Tab Bar */}

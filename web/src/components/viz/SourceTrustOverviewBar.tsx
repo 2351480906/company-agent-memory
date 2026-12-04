@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useId, useMemo, useState } from 'react';
 import type { MemoryRecordView, SourceDocumentView } from '../../services/memory-client.js';
 import { computeSourceTrustMetrics } from '../../services/viz-metrics.js';
 import { VizHoverPopover, type VizPopoverBadge, type VizPopoverData } from './VizHoverPopover.js';
@@ -24,6 +24,13 @@ export function SourceTrustOverviewBar({
   onSelectSource: (sourceId: string) => void;
 }) {
   const [popover, setPopover] = useState<VizPopoverData | null>(null);
+  const [describedSourceId, setDescribedSourceId] = useState<string | null>(null);
+  const tooltipId = useId();
+
+  const clearPopover = () => {
+    setPopover(null);
+    setDescribedSourceId(null);
+  };
 
   const metrics = useMemo(
     () => computeSourceTrustMetrics(sources, activeMemories, asOf),
@@ -41,7 +48,7 @@ export function SourceTrustOverviewBar({
     <section
       className={`panel-card viz-source-overview ${compact ? 'is-compact' : ''}`}
       aria-label="来源可信分层与证据贡献概览"
-      onMouseLeave={() => setPopover(null)}
+      onMouseLeave={clearPopover}
     >
       <div className="viz-source-col">
         <div className="viz-col-head">
@@ -124,6 +131,7 @@ export function SourceTrustOverviewBar({
                   },
                   { label: `${item.segmentCount} 段`, tone: 'invalidated' },
                 ];
+                setDescribedSourceId(item.sourceId);
                 setPopover({
                   anchorRect: el.getBoundingClientRect(),
                   kicker: item.kindLabel,
@@ -141,14 +149,15 @@ export function SourceTrustOverviewBar({
                   type="button"
                   key={item.sourceId}
                   className={`viz-contrib-row ${isSelected ? 'is-selected' : ''}`}
+                  aria-describedby={describedSourceId === item.sourceId ? tooltipId : undefined}
                   onClick={() => {
-                    setPopover(null);
+                    clearPopover();
                     onSelectSource(item.sourceId);
                   }}
                   onMouseEnter={(e) => showItemPopover(e.currentTarget)}
                   onFocus={(e) => showItemPopover(e.currentTarget)}
-                  onMouseLeave={() => setPopover(null)}
-                  onBlur={() => setPopover(null)}
+                  onMouseLeave={clearPopover}
+                  onBlur={clearPopover}
                 >
                   <span className="viz-contrib-name">{item.title}</span>
                   <span className="viz-contrib-track" aria-hidden="true">
@@ -167,7 +176,7 @@ export function SourceTrustOverviewBar({
         </div>
       )}
 
-      <VizHoverPopover data={popover} />
+      <VizHoverPopover id={tooltipId} data={popover} />
     </section>
   );
 }
