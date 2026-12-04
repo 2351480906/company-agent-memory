@@ -16,6 +16,7 @@ data/**
 !data/companies/.gitkeep
 !data/users/
 !data/users/.gitkeep
+.local-sim-data/
 *.db
 *.db-shm
 *.db-wal

@@ -15,6 +15,7 @@ import {
   type VerificationStatus,
 } from '../services/taxonomy.js';
 import { resolveRelatedMemoryRecords } from '../services/viz-metrics.js';
+import { getSourceProvenancePrefix } from '../services/source-provenance.js';
 import { formatMemoryBusinessTime, validateMemoryEditContent } from '../services/validation.js';
 import { ChevronRightIcon, CloseIcon, EditIcon, ExternalLinkIcon } from './Icons.js';
 import { FourDimStatusBadges } from './StatusBadges.js';
@@ -112,7 +113,7 @@ export function MemoryDetailDrawer({
           </span>
         );
       }
-      const syntheticPrefix = resolved.source.synthetic_note ? '【虚构材料】' : '';
+      const syntheticPrefix = getSourceProvenancePrefix(resolved.source);
       return (
         <button
           type="button"
@@ -500,7 +501,7 @@ export function MemoryDetailDrawer({
                   <span className="citation-code">{binding.marker}</span>
                   <div className="evidence-row-copy">
                     <b>
-                      {resolved.source.synthetic_note ? '【虚构材料】' : ''}
+                      {getSourceProvenancePrefix(resolved.source)}
                       {resolved.source.title}（{resolved.source.kind_label}）
                     </b>
                     <small>

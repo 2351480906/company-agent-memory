@@ -21,6 +21,7 @@ import type {
   CompanyOverview,
   CompanyProfileView,
   CompanySynthesisView,
+  LocalSimulationStatus,
   MemoryEventView,
   MemoryRecordView,
   MemorySnapshotView,
@@ -29,12 +30,14 @@ import type {
   ResearchQueryInput,
   ResearchQueryView,
   ResolvedAnchor,
+  SourceDataOrigin,
   SourceDocumentView,
   SourceSegmentView,
   SynthesisCitationRef,
   WorkbenchError,
   WorkbenchErrorCode,
 } from './memory-client.js';
+import { getSourceProvenancePrefix } from './source-provenance.js';
 import { buildCompanySynthesisFromProfile } from './synthesis-builder.js';
 import {
   CATEGORY_MAP,
@@ -158,6 +161,13 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   readonly mode = 'demo' as const;
   private datasets: CompanyDataset[];
   private dynamicSeq = 1;
+  private customMeta: {
+    label: string;
+    scope: string | null;
+    complianceNotice: string | null;
+    dataOrigin: SourceDataOrigin;
+    synthetic: boolean;
+  } | null = null;
 
   constructor() {
     this.datasets = cloneDatasets();
@@ -166,6 +176,46 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   resetDemoState(): void {
     this.datasets = cloneDatasets();
     this.dynamicSeq = 1;
+    this.customMeta = null;
+  }
+
+  loadCustomDatasets(
+    datasets: CompanyDataset[],
+    meta?: {
+      label?: string;
+      scope?: string | null;
+      complianceNotice?: string | null;
+      dataOrigin?: SourceDataOrigin;
+      synthetic?: boolean;
+    },
+  ): LocalSimulationStatus {
+    if (!Array.isArray(datasets) || datasets.length === 0) {
+      throw new WorkbenchDomainError('INVALID_INPUT', '数据包至少需要包含 1 家企业。');
+    }
+    this.datasets = structuredClone(datasets);
+    this.dynamicSeq = 1;
+    const dataOrigin: SourceDataOrigin = meta?.dataOrigin ?? (meta?.synthetic ? 'synthetic' : 'unknown');
+    const synthetic = meta?.synthetic ?? dataOrigin === 'synthetic';
+    this.customMeta = {
+      label: meta?.label?.trim() || `本地数据包（${datasets.length} 家企业）`,
+      scope: meta?.scope ?? null,
+      complianceNotice: meta?.complianceNotice ?? null,
+      dataOrigin,
+      synthetic,
+    };
+    return this.getLocalSimulationStatus();
+  }
+
+  getLocalSimulationStatus(): LocalSimulationStatus {
+    return {
+      active: this.customMeta !== null,
+      label: this.customMeta?.label ?? null,
+      scope: this.customMeta?.scope ?? null,
+      complianceNotice: this.customMeta?.complianceNotice ?? null,
+      companyCount: this.datasets.length,
+      dataOrigin: this.customMeta?.dataOrigin ?? 'synthetic',
+      synthetic: this.customMeta?.synthetic ?? true,
+    };
   }
 
   private getDataset(companyId: string): CompanyDataset {
@@ -176,15 +226,22 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   detectCompaniesFromText(text: string): string[] {
     const lower = text.toLowerCase();
     const found: string[] = [];
+    const availableIds = new Set(this.datasets.map((ds) => ds.company.company_id));
     const add = (id: string) => {
-      if (!found.includes(id)) found.push(id);
+      if (availableIds.has(id) && !found.includes(id)) found.push(id);
     };
 
     for (const ds of this.datasets) {
       const c = ds.company;
+      const codeTokens = c.code
+        .split(/[\/、,\s]+/)
+        .map((t) => t.trim().toLowerCase())
+        .filter((t) => t.length >= 4);
       if (
         lower.includes(c.name.toLowerCase()) ||
+        (c.short_name && lower.includes(c.short_name.toLowerCase())) ||
         lower.includes(c.code.toLowerCase()) ||
+        codeTokens.some((tok) => lower.includes(tok)) ||
         lower.includes(c.company_id.toLowerCase())
       ) {
         add(c.company_id);
@@ -250,9 +307,17 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     for (const evt of dataset.events) {
       if (!isTimestampAtOrBefore(evt.changed_at, asOf)) continue;
       const history = dataset.memory_histories[evt.memory_id] ?? [];
-      const afterSnap = history.find((item) => item.version === evt.to_version);
+      // Defense-in-depth: also enforce as_of cutoff on both after_snapshot and before_snapshot
+      const afterSnap = history.find(
+        (item) => item.version === evt.to_version && isTimestampAtOrBefore(item.changed_at, asOf),
+      );
       if (!afterSnap) continue;
-      const beforeSnap = evt.from_version ? (history.find((item) => item.version === evt.from_version) ?? null) : null;
+      const beforeSnap = evt.from_version
+        ? (history.find(
+            (item) => item.version === evt.from_version && isTimestampAtOrBefore(item.changed_at, asOf),
+          ) ?? null)
+        : null;
+      if (evt.from_version !== null && !beforeSnap) continue;
       out.push({ ...evt, before_snapshot: beforeSnap, after_snapshot: afterSnap });
     }
     return out;
@@ -922,7 +987,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     const searchScopeIds = targetIds.length > 0 ? targetIds : this.datasets.map((d) => d.company.company_id);
 
     if (intent === 'capture') {
-      const captureTarget = targetIds[0] ?? 'COMP-XUYANG';
+      const captureTarget = targetIds[0] ?? this.datasets[0]?.company.company_id ?? 'COMP-XUYANG';
       const company = this.getCompany(captureTarget);
       const captured = this.autoCaptureFromInput(captureTarget, params.text);
       const assistantMessage: ChatMessageView = {
@@ -947,7 +1012,8 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     }
 
     if (intent === 'synthesis') {
-      const synthIds = targetIds.length > 0 ? targetIds : ['COMP-XUYANG'];
+      const fallbackCompanyId = this.datasets[0]?.company.company_id;
+      const synthIds = targetIds.length > 0 ? targetIds : fallbackCompanyId ? [fallbackCompanyId] : [];
       const sections: string[] = [];
       const allRefs: Array<SynthesisCitationRef & { company_id: string }> = [];
       for (const cid of synthIds) {
@@ -1191,6 +1257,56 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   }
 
   createPresetSessions(): ChatSessionView[] {
+    if (this.customMeta !== null) {
+      const loaded = this.datasets.slice(0, 2);
+      if (loaded.length === 0) return [];
+      const companyRefs = loaded.map((ds) => ({
+        company_id: ds.company.company_id,
+        name: ds.company.name,
+      }));
+      const recalled: MemoryRecordView[] = [];
+      const sections: string[] = [];
+      for (const ds of loaded) {
+        const profile = this.getCompanyProfile(ds.company.company_id, null);
+        const pick =
+          profile.memories.find((m) => isActiveRisk(m.current.memory_type, m.current.risk_status)) ??
+          profile.memories.find((m) => m.current.memory_category === 'tracking_issue') ??
+          profile.memories[0];
+        if (pick) recalled.push(pick);
+        const line = pick
+          ? `• ${TOPIC_MAP[pick.current.topic_key]?.label ?? pick.current.topic_key}：${pick.current.impression ?? pick.current.title}`
+          : `• 当前有效记忆 ${profile.memories.length} 条，核心 P0 覆盖 ${profile.core_topics_covered}/${profile.core_topics_total}。`;
+        sections.push(`【${ds.company.name}（${ds.company.code}）】\n${line}`);
+      }
+      return [
+        {
+          id: 'session-local-overview',
+          title: `${loaded.map((d) => d.company.short_name || d.company.name).join(' & ')} · 跨企业研审概览`,
+          updated_at: '刚刚',
+          mentioned_company_ids: loaded.map((d) => d.company.company_id),
+          messages: [
+            {
+              id: 'preset-local-u-1',
+              role: 'user',
+              timestamp: '刚刚',
+              text: `概览 ${loaded.map((d) => d.company.name).join('、')} 的长期记忆与重点跟踪事项。`,
+              detected_companies: companyRefs,
+            },
+            {
+              id: 'preset-local-a-1',
+              role: 'assistant',
+              timestamp: '刚刚',
+              detected_companies: companyRefs,
+              answer_kind: 'long_term_memory',
+              text: sections.join('\n\n'),
+              recalled_memories: recalled,
+              diagnostics: ['单对话多企业记忆对比视图 · 可在右侧记忆面板随时切换企业'],
+            },
+          ],
+        },
+      ];
+    }
+
     const xyMem7 = this.getMemoryRecord('COMP-XUYANG', 'MEM-007', null);
     const xyMem8 = this.getMemoryRecord('COMP-XUYANG', 'MEM-008', null);
     const xyMem10 = this.getMemoryRecord('COMP-XUYANG', 'MEM-010', null);
@@ -1303,9 +1419,27 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     const sources = this.listSources(companyId, asOf);
     const cutoffLabel = asOf ? `历史截止时点 ${asOf}` : `当前最新（截至 ${profile.company.latest_cutoff_label}）`;
 
+    const isRealLocalDisclosure =
+      this.customMeta !== null &&
+      this.customMeta.dataOrigin === 'real_disclosure' &&
+      !this.customMeta.synthetic;
+    const isUnknownLocal =
+      this.customMeta !== null &&
+      this.customMeta.dataOrigin === 'unknown' &&
+      !this.customMeta.synthetic;
     const lines: string[] = [
-      `# ${escapeMarkdownInline(profile.company.name)} · 演示企业画像`,
-      `> 虚构案例（${escapeMarkdownInline(profile.company.code)}）。基于前端演示数据生成，未连接正式记忆库，不代表真实企业信息。`,
+      `# ${escapeMarkdownInline(profile.company.name)} · ${
+        isRealLocalDisclosure
+          ? '本地公开资料画像'
+          : isUnknownLocal
+            ? '待核验本地数据包画像'
+            : '演示企业画像'
+      }`,
+      isRealLocalDisclosure
+        ? `> 企业代码：${escapeMarkdownInline(profile.company.code)}。基于本地公开资料数据包生成，未连接正式后端记忆库。`
+        : isUnknownLocal
+          ? `> 【来源待核验】企业代码：${escapeMarkdownInline(profile.company.code)}。基于未声明来源属性的本地数据包生成，未连接正式记忆库。`
+          : `> 【虚构材料】虚构案例（${escapeMarkdownInline(profile.company.code)}）。基于前端演示/合成数据生成，未连接正式记忆库，不代表真实企业信息。`,
       `> 视图口径：${cutoffLabel} · 生成时间：${profile.generated_at} · 仅汇总前五类当前有效正式记忆（不含第六类综合观察与已失效记忆）。`,
     ];
 
@@ -1348,10 +1482,10 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     );
 
     lines.push(
-      '## 演示来源清单',
+      isRealLocalDisclosure ? '## 来源清单' : '## 演示来源清单',
       ...sources.map(
         (source) =>
-          `### ${escapeMarkdownInline(source.id)} · ${escapeMarkdownInline(source.title)}（${escapeMarkdownInline(source.kind_label)}）\n${source.segments
+          `### ${escapeMarkdownInline(source.id)} · ${getSourceProvenancePrefix(source)}${escapeMarkdownInline(source.title)}（${escapeMarkdownInline(source.kind_label)}）\n${source.segments
             .map(
               (seg) =>
                 `**${escapeMarkdownInline(seg.anchor)} · ${escapeMarkdownInline(seg.title)}**\n${formatMarkdownBlockquote(seg.text)}`,

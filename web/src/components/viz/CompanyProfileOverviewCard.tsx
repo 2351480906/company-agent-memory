@@ -48,7 +48,7 @@ const VERIFICATION_SEGMENTS: readonly {
 
 /**
  * Swiss-minimalist dual-column profile overview card for Level 2 "记忆印象" and Right Panel "印象".
- * - Left: 5-category topic coverage horizontal bars with dispute/risk micro-dots.
+ * - Left: Compact 5-category topic coverage horizontal bars with dispute/risk micro-dots.
  * - Right: Pure inline SVG verification status Donut Ring + interactive legend pills,
  *   P0 core coverage bar, and strictly orthogonal active risk / open tracking / invalidated archive chips.
  */
@@ -123,11 +123,11 @@ export function CompanyProfileOverviewCard({
       onMouseLeave={clearPopover}
     >
       <div className="viz-profile-grid">
-        {/* LEFT COLUMN: 5-Category Coverage Bars */}
+        {/* LEFT COLUMN: Compact 5-Category Coverage Bars */}
         <div className="viz-profile-col">
           <div className="viz-col-head">
             <span className="viz-col-title">五类主题覆盖</span>
-            <span className="viz-col-sub">点击分类联动筛选下方卡片</span>
+            <span className="viz-col-sub">点击分类联动筛选下方档案</span>
           </div>
 
           <div className="viz-cat-bars" role="group" aria-label="按五类记忆分类筛选">
@@ -191,7 +191,7 @@ export function CompanyProfileOverviewCard({
                   height={ringSize}
                   viewBox={`0 0 ${ringSize} ${ringSize}`}
                   role="img"
-                  aria-label={`核验状态环形分布：共 ${verification.total} 条有效记忆，已核实 ${verification.verified} 条，存在争议 ${verification.disputed} 条`}
+                  aria-label={`核验状态环形分布：共 ${verification.total} 条有效记忆，已核实 ${verification.verified} 条，待复核 ${verification.pending} 条，未核实 ${verification.unverified} 条，存在争议 ${verification.disputed} 条`}
                 >
                   <circle
                     cx={center}

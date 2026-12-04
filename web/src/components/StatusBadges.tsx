@@ -53,7 +53,10 @@ export function FourDimStatusBadges({
   );
 }
 
-/** High-signal exception-only badges for scannable list surfaces (no pending/unverified approval noise). */
+/**
+ * Compact status badges for scannable list surfaces preserving all orthogonal non-verified
+ * states (invalidated, disputed, pending, unverified, active risk, open/terminated tracking).
+ */
 export function ExceptionBadges({ snapshot }: { snapshot: MemorySnapshotView }) {
   const activeRisk = isActiveRisk(snapshot.memory_type, snapshot.risk_status);
   return (
@@ -64,12 +67,28 @@ export function ExceptionBadges({ snapshot }: { snapshot: MemorySnapshotView }) 
       {snapshot.verification_status === 'disputed' && (
         <span className="status-badge tone-disputed">争议</span>
       )}
-      {activeRisk && <span className="status-badge tone-risk">风险</span>}
+      {snapshot.verification_status === 'pending' && (
+        <span className="status-badge tone-pending">待复核</span>
+      )}
+      {snapshot.verification_status === 'unverified' && (
+        <span className="status-badge tone-unverified">未核实</span>
+      )}
+      {activeRisk && snapshot.risk_status && (
+        <span className="status-badge tone-risk" title={RISK_LABELS[snapshot.risk_status]}>
+          {RISK_LABELS[snapshot.risk_status]}
+        </span>
+      )}
+      {snapshot.tracking_status && snapshot.tracking_status === 'terminated' && (
+        <span className="status-badge tone-risk">{TRACKING_LABELS.terminated}</span>
+      )}
       {snapshot.tracking_status &&
         snapshot.tracking_status !== 'completed' &&
         snapshot.tracking_status !== 'terminated' && (
           <span className="status-badge tone-tracking">{TRACKING_LABELS[snapshot.tracking_status]}</span>
         )}
+      {activeRisk && snapshot.tracking_status === 'completed' && (
+        <span className="status-badge tone-tracking">{TRACKING_LABELS.completed}</span>
+      )}
     </span>
   );
 }
@@ -99,12 +118,14 @@ export function MemoryCard({
   record,
   onOpen,
   highlighted = false,
+  pulsed = false,
   variant = 'row',
 }: {
   record: MemoryRecordView;
   onOpen: () => void;
   showCategory?: boolean;
   highlighted?: boolean;
+  pulsed?: boolean;
   variant?: 'tile' | 'row';
 }) {
   const snap = record.current;
@@ -114,6 +135,7 @@ export function MemoryCard({
 
   const stateClasses = [
     highlighted ? 'is-highlighted' : '',
+    pulsed ? 'is-pulse-highlight' : '',
     snap.verification_status === 'disputed' ? 'is-disputed' : '',
     activeRisk ? 'is-risk' : '',
     snap.lifecycle_status === 'invalidated' ? 'is-invalidated' : '',
@@ -140,16 +162,16 @@ export function MemoryCard({
 
   return (
     <button type="button" className={`memory-row-btn ${stateClasses}`} onClick={onOpen}>
-      <div className="memory-row-head">
-        <span className="memory-row-topic">{topicLabel}</span>
-        <div className="memory-row-right">
-          <ExceptionBadges snapshot={snap} />
-          <span className="memory-row-chev" aria-hidden="true">
-            <ChevronRightIcon size={14} />
-          </span>
-        </div>
-      </div>
-      <p className="memory-row-impression">{impression}</p>
+      <span className="memory-row-inline">
+        <strong className="memory-row-topic">{topicLabel}：</strong>
+        <span className="memory-row-impression">{impression}</span>
+      </span>
+      <span className="memory-row-right">
+        <ExceptionBadges snapshot={snap} />
+        <span className="memory-row-chev" aria-hidden="true">
+          <ChevronRightIcon size={12} />
+        </span>
+      </span>
     </button>
   );
 }

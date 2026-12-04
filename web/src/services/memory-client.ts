@@ -96,6 +96,8 @@ export interface SourceSegmentView {
   text: string;
 }
 
+export type SourceDataOrigin = 'real_disclosure' | 'synthetic' | 'unknown';
+
 export interface SourceDocumentView {
   id: string;
   company_id: string;
@@ -108,6 +110,10 @@ export interface SourceDocumentView {
   available_at: string; // UTC ISO (.000Z)
   report_period: ReportPeriod | null;
   synthetic_note: string;
+  /** Explicit structured provenance origin; free-text synthetic_note can never upgrade synthetic/unknown data to real. */
+  data_origin?: SourceDataOrigin | undefined;
+  /** Explicit structured synthetic flag; defaults conservative for external bundles lacking provenance declarations. */
+  synthetic?: boolean | undefined;
   segments: SourceSegmentView[];
 }
 
@@ -398,6 +404,23 @@ export interface AgentConversationService {
   ): Promise<ServiceResult<TurnExecutionResult>>;
 }
 
+/** Local-only simulation dataset status & runtime switcher (demo mode only; never persisted). */
+export interface LocalSimulationStatus {
+  active: boolean;
+  label: string | null;
+  scope: string | null;
+  complianceNotice: string | null;
+  companyCount: number;
+  dataOrigin: SourceDataOrigin;
+  synthetic: boolean;
+}
+
+export interface LocalSimulationController {
+  getStatus(): LocalSimulationStatus;
+  loadFromJsonText(jsonText: string, sourceName?: string): Promise<ServiceResult<LocalSimulationStatus>>;
+  resetToDefault(): Promise<ServiceResult<LocalSimulationStatus>>;
+}
+
 /** Top-level injectable service bundle consumed by App. */
 export interface WorkbenchServices {
   readonly mode: 'demo' | 'production';
@@ -407,6 +430,8 @@ export interface WorkbenchServices {
   readonly query: MemoryQueryService;
   readonly mutation: MemoryMutationService;
   readonly agent: AgentConversationService;
+  /** Optional local-only runtime dataset loader (present in demo mode only; omitted in production HTTP mode). */
+  readonly localSimulation?: LocalSimulationController | undefined;
   /** Optional synchronous snapshot for zero-flicker demo/SSR bootstrap; production async adapters omit this. */
   getInitialSnapshot?: () => {
     companies: CompanyOverview[];

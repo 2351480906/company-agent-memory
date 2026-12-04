@@ -4,7 +4,7 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
-import App, { PDF_POLL_CONFIG, TURN_ANIMATION_CONFIG } from '../../web/src/App.js';
+import App, { PDF_POLL_CONFIG, TURN_ANIMATION_CONFIG } from './test-demo-app.js';
 import { demoMemoryClient } from '../../web/src/services/demo-memory-client.js';
 import { createDemoWorkbenchServices } from '../../web/src/services/workbench-services.js';
 import type { WorkbenchServices } from '../../web/src/services/memory-client.js';
@@ -135,6 +135,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
     const library = screen.getByLabelText('企业记忆库工作台');
     await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    await user.click(await within(library).findByRole('button', { name: /展开底层正式记忆档案/ }));
     await user.click(await within(library).findByRole('button', { name: /主营业务.*改性复合新材与树脂基材/ }));
     expect(await screen.findByText('记忆详情读取失败：权威记忆文件无法读取')).toBeTruthy();
     expect(screen.queryByRole('dialog')).toBeNull();
@@ -177,7 +178,8 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
 
     expect(within(library).getAllByText(/新签 1\.15 亿元半导体封测视觉检测设备框架订单/).length).toBeGreaterThanOrEqual(1);
 
-    // Expand collapsible information gaps
+    // Expand underlying formal archive & collapsible information gaps
+    await user.click(within(library).getByRole('button', { name: /展开底层正式记忆档案/ }));
     await user.click(within(library).getByRole('button', { name: /信息缺口/ }));
     expect(within(library).getAllByText(/P0 ·/).length).toBeGreaterThan(0);
 
@@ -346,6 +348,8 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
 
     await user.selectOptions(within(library).getByLabelText('记忆库历史时间点'), '2026-03-20T23:59:59.000Z');
     expect(await within(library).findByText(/历史快照回放中/)).toBeTruthy();
+    expect((await within(library).findAllByText(/市场传闻拟.*收购华南特种树脂厂/)).length).toBeGreaterThanOrEqual(1);
+    await user.click(within(library).getByRole('button', { name: /展开底层正式记忆档案/ }));
     expect((await within(library).findAllByText(/市场传闻拟.*收购华南特种树脂厂/)).length).toBeGreaterThanOrEqual(2);
   });
 

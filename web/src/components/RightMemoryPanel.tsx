@@ -9,7 +9,10 @@ import type {
   MemoryRecordView,
   SourceDocumentView,
 } from '../services/memory-client.js';
-import { resolveAnchorFromSources } from '../services/workbench-services.js';
+import {
+  getSourceProvenancePrefix,
+  resolveAnchorFromSources,
+} from '../services/source-provenance.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,
@@ -24,6 +27,7 @@ import {
 } from '../services/taxonomy.js';
 import {
   applyProfileChartFilter,
+  getVisibleAsOfSelectOptions,
   type ProfileChartFocus,
 } from '../services/viz-metrics.js';
 import {
@@ -81,6 +85,7 @@ export function RightMemoryPanel({
   events,
   sources,
   highlightedMemoryIds,
+  pulsedMemoryId = null,
   latestCaptures,
   turnTraces,
   activeEventId,
@@ -128,6 +133,7 @@ export function RightMemoryPanel({
   events: MemoryEventView[];
   sources: SourceDocumentView[];
   highlightedMemoryIds: string[];
+  pulsedMemoryId?: string | null | undefined;
   latestCaptures: AutoMemoryCaptureView[];
   turnTraces: LiveMemoryTraceView[];
   activeEventId: string | null;
@@ -166,11 +172,14 @@ export function RightMemoryPanel({
   const [memSearch, setMemSearch] = useState('');
   const [showGaps, setShowGaps] = useState(false);
   const [actionFilter, setActionFilter] = useState<EventAction | 'ALL'>('ALL');
+  const [selectedEvolutionDate, setSelectedEvolutionDate] = useState<string | null>(null);
   const panelFileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setPanelChartFocus({ kind: 'none' });
     setCatFilter('all');
+    setActionFilter('ALL');
+    setSelectedEvolutionDate(null);
   }, [companyId, asOf]);
 
   if (mode === 'collapsed') {
@@ -505,8 +514,15 @@ export function RightMemoryPanel({
   const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
   const visibleEvents =
     actionFilter === 'ALL' ? events : events.filter((evt) => evt.action === actionFilter);
+  const dateFilteredEvents = selectedEvolutionDate
+    ? visibleEvents.filter((evt) => evt.changed_at.slice(0, 10) === selectedEvolutionDate)
+    : visibleEvents;
+  const effectiveListEvents = dateFilteredEvents.length > 0 ? dateFilteredEvents : visibleEvents;
   const currentEvent =
-    visibleEvents.find((evt) => evt.event_id === activeEventId) ?? visibleEvents[0] ?? null;
+    effectiveListEvents.find((evt) => evt.event_id === activeEventId) ??
+    visibleEvents.find((evt) => evt.event_id === activeEventId) ??
+    effectiveListEvents[0] ??
+    null;
 
   const {
     visibleSources,
@@ -544,6 +560,7 @@ export function RightMemoryPanel({
                 onSelectCompany(event.target.value || null);
                 setCatFilter('all');
                 setPanelChartFocus({ kind: 'none' });
+                setActionFilter('ALL');
                 setMemSearch('');
               }}
             >
@@ -559,7 +576,7 @@ export function RightMemoryPanel({
               value={asOf ?? ''}
               onChange={(event) => onChangeAsOf(event.target.value || null)}
             >
-              {company.as_of_presets.map((preset) => (
+              {getVisibleAsOfSelectOptions(company.as_of_presets, asOf).map((preset) => (
                 <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
                   {preset.label}
                 </option>
@@ -647,24 +664,45 @@ export function RightMemoryPanel({
       </div>
 
       <div className="panel-scroll">
-        {/* TAB 1: LIVE TURN ACTIVITY (Two-phase recall + inline diff + collapsible session history) */}
+        {/* TAB 1: LIVE TURN ACTIVITY (Unified latest trace + dual-track visual + collapsible history) */}
         {activeTab === 'activity' && (
           <>
             {turnTraces.length > 0 ? (
-              <div className="trace-feed-stack">
-                {turnTraces.map((trace, idx) => (
-                  <TurnMemoryTraceCard
-                    key={trace.turn_id}
-                    trace={trace}
-                    defaultExpanded={idx === 0}
-                    onQuickVerifyCapture={onQuickVerifyCapture}
-                    onOpenCompanyMemory={onOpenCompanyMemory}
-                    onOpenEvent={(eventId) => {
-                      onSelectEvent(eventId);
-                      onChangeTab('evolution');
-                    }}
-                  />
-                ))}
+              <div className="live-activity-bundle">
+                <TurnMemoryTraceCard
+                  key={turnTraces[0]!.turn_id}
+                  trace={turnTraces[0]!}
+                  defaultExpanded
+                  onQuickVerifyCapture={onQuickVerifyCapture}
+                  onOpenCompanyMemory={onOpenCompanyMemory}
+                  onOpenEvent={(eventId) => {
+                    onSelectEvent(eventId);
+                    onChangeTab('evolution');
+                  }}
+                />
+                <LiveMemoryActivityVisual
+                  profile={profile}
+                  sources={sources}
+                  recalledMemoryIds={liveRecalledIds}
+                  updatedMemoryIds={liveUpdatedIds}
+                  captures={
+                    latestTurn?.captures.filter((c) => c.company_id === companyId) ?? companyCaptures
+                  }
+                  turnStage={latestTurn?.stage}
+                  asOf={asOf}
+                  onOpenMemory={onOpenMemory}
+                  onOpenCompanyMemory={onOpenCompanyMemory}
+                  onOpenEvent={(eventId) => {
+                    onSelectEvent(eventId);
+                    onChangeTab('evolution');
+                  }}
+                  onOpenAnchor={onOpenAnchor}
+                  onSelectCategory={(cat) => {
+                    setCatFilter(cat);
+                    setPanelChartFocus({ kind: 'category', category: cat });
+                    onChangeTab('profile');
+                  }}
+                />
               </div>
             ) : (
               <>
@@ -696,45 +734,62 @@ export function RightMemoryPanel({
                     </button>
                   </div>
 
-                  <div className="memory-row-list">
+                  <div className="memory-group-card">
                     {(touchedMemories.length > 0 ? touchedMemories : profile.memories.slice(0, 5)).map(
                       (rec) => (
                         <MemoryCard
                           key={rec.memory_id}
                           record={rec}
                           highlighted={highlightedSet.has(rec.memory_id)}
+                          pulsed={pulsedMemoryId === rec.memory_id}
                           onOpen={() => onOpenMemory(rec, 0)}
                         />
                       ),
                     )}
                   </div>
                 </section>
+
+                <LiveMemoryActivityVisual
+                  profile={profile}
+                  sources={sources}
+                  recalledMemoryIds={liveRecalledIds}
+                  updatedMemoryIds={liveUpdatedIds}
+                  captures={companyCaptures}
+                  turnStage={latestTurn?.stage}
+                  asOf={asOf}
+                  onOpenMemory={onOpenMemory}
+                  onOpenCompanyMemory={onOpenCompanyMemory}
+                  onOpenEvent={(eventId) => {
+                    onSelectEvent(eventId);
+                    onChangeTab('evolution');
+                  }}
+                  onOpenAnchor={onOpenAnchor}
+                  onSelectCategory={(cat) => {
+                    setCatFilter(cat);
+                    setPanelChartFocus({ kind: 'category', category: cat });
+                    onChangeTab('profile');
+                  }}
+                />
               </>
             )}
 
-            <LiveMemoryActivityVisual
-              profile={profile}
-              sources={sources}
-              recalledMemoryIds={liveRecalledIds}
-              updatedMemoryIds={liveUpdatedIds}
-              captures={
-                latestTurn?.captures.filter((c) => c.company_id === companyId) ?? companyCaptures
-              }
-              turnStage={latestTurn?.stage}
-              asOf={asOf}
-              onOpenMemory={onOpenMemory}
-              onOpenCompanyMemory={onOpenCompanyMemory}
-              onOpenEvent={(eventId) => {
-                onSelectEvent(eventId);
-                onChangeTab('evolution');
-              }}
-              onOpenAnchor={onOpenAnchor}
-              onSelectCategory={(cat) => {
-                setCatFilter(cat);
-                setPanelChartFocus({ kind: 'category', category: cat });
-                onChangeTab('profile');
-              }}
-            />
+            {turnTraces.length > 1 && (
+              <div className="trace-feed-stack is-history-stack">
+                {turnTraces.slice(1).map((trace) => (
+                  <TurnMemoryTraceCard
+                    key={trace.turn_id}
+                    trace={trace}
+                    defaultExpanded={false}
+                    onQuickVerifyCapture={onQuickVerifyCapture}
+                    onOpenCompanyMemory={onOpenCompanyMemory}
+                    onOpenEvent={(eventId) => {
+                      onSelectEvent(eventId);
+                      onChangeTab('evolution');
+                    }}
+                  />
+                ))}
+              </div>
+            )}
 
             {events.length > 0 && (
               <div className="viz-activity-footer">
@@ -833,13 +888,17 @@ export function RightMemoryPanel({
               if (items.length === 0) return null;
               return (
                 <section key={cat.key} className="memory-group">
-                  <h3 className="memory-group-title">{cat.label}</h3>
-                  <div className="memory-row-list">
+                  <div className="memory-group-head-row">
+                    <h3 className="memory-group-title">{cat.label}</h3>
+                    <span className="memory-group-count">{items.length}</span>
+                  </div>
+                  <div className="memory-group-card">
                     {items.map((rec) => (
                       <MemoryCard
                         key={rec.memory_id}
                         record={rec}
                         highlighted={highlightedSet.has(rec.memory_id)}
+                        pulsed={pulsedMemoryId === rec.memory_id}
                         onOpen={() => onOpenMemory(rec, 0)}
                       />
                     ))}
@@ -899,7 +958,10 @@ export function RightMemoryPanel({
                   type="button"
                   key={key}
                   className={`pill-btn ${actionFilter === key ? 'active' : ''}`}
-                  onClick={() => setActionFilter(key)}
+                  onClick={() => {
+                    setActionFilter(key);
+                    setSelectedEvolutionDate(null);
+                  }}
                 >
                   {label}
                 </button>
@@ -915,12 +977,29 @@ export function RightMemoryPanel({
                 <EvolutionTimelineRail
                   events={visibleEvents}
                   activeEventId={currentEvent.event_id}
+                  selectedDate={selectedEvolutionDate}
                   asOf={asOf}
                   onSelectEvent={onSelectEvent}
+                  onSelectDate={setSelectedEvolutionDate}
                 />
 
+                {selectedEvolutionDate && dateFilteredEvents.length > 0 && (
+                  <div className="evolution-date-filter-banner" role="status">
+                    <span>
+                      仅看 <b>{selectedEvolutionDate}</b>（{dateFilteredEvents.length} 项）
+                    </span>
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => setSelectedEvolutionDate(null)}
+                    >
+                      全部日期
+                    </button>
+                  </div>
+                )}
+
                 <div className="memory-row-list is-scrollable-events">
-                  {visibleEvents.map((evt) => (
+                  {effectiveListEvents.map((evt) => (
                     <button
                       type="button"
                       key={evt.event_id}
@@ -1116,7 +1195,7 @@ export function RightMemoryPanel({
                     >
                       <SourceKindTag kind={doc.source_kind} compact />
                       <span>
-                        {doc.synthetic_note ? '【虚构材料】' : ''}
+                        {getSourceProvenancePrefix(doc)}
                         {doc.title}
                       </span>
                     </button>

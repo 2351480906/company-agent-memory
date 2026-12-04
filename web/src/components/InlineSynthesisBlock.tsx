@@ -23,37 +23,96 @@ function citationLabel(ref: SynthesisCitationRef): string {
 export function InlineSynthesisBlock({
   synthesis,
   compact = false,
+  singleLine = false,
   onOpenMemoryVersion,
 }: {
   synthesis: CompanySynthesisView;
   compact?: boolean;
+  singleLine?: boolean;
   onOpenMemoryVersion: (memoryId: string, version: number) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [textExpanded, setTextExpanded] = useState(false);
 
   const uniqueCautions = Array.from(
     new Map(synthesis.caution_memories.map((ref) => [`${ref.memory_id}@v${ref.version}`, ref])).values(),
   );
 
-  return (
-    <div className={`inline-synth ${compact ? 'is-compact' : ''}`} aria-label="第六类综合观察">
-      <div className="inline-synth-meta">
-        <span className="inline-synth-tag" title={synthesis.disclaimer}>
-          <SynthesisIcon size={12} />
-          <span>综合观察</span>
-        </span>
-        <button
-          type="button"
-          className="inline-synth-toggle"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((v) => !v)}
-        >
-          <span>{expanded ? '收起依据' : `引用依据 (${synthesis.source_memories.length} 条)`}</span>
-          {expanded ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
-        </button>
-      </div>
+  const showFullText = expanded || textExpanded;
+  const isSingleLineCollapsed = singleLine && !showFullText;
+  const isLongStance = synthesis.overall_stance.length > 52;
 
-      <p className="inline-synth-text">{synthesis.overall_stance}</p>
+  return (
+    <div
+      className={`inline-synth ${compact ? 'is-compact' : ''} ${singleLine ? 'is-single-line' : ''} ${expanded ? 'is-expanded' : ''} ${showFullText ? 'is-text-expanded' : ''}`}
+      aria-label="第六类综合观察"
+    >
+      {isSingleLineCollapsed ? (
+        <div className="inline-synth-single-row">
+          <span className="inline-synth-tag" title={synthesis.disclaimer}>
+            <SynthesisIcon size={12} />
+            <span>综合观察</span>
+          </span>
+          <p className="inline-synth-text is-clamped-one" title={synthesis.overall_stance}>
+            {synthesis.overall_stance}
+          </p>
+          <div className="inline-synth-actions">
+            <button
+              type="button"
+              className="inline-synth-toggle"
+              aria-expanded={showFullText}
+              onClick={() => setTextExpanded(true)}
+            >
+              <span>展开全文</span>
+              <ChevronDownIcon size={12} />
+            </button>
+            <button
+              type="button"
+              className="inline-synth-toggle"
+              aria-expanded={expanded}
+              onClick={() => setExpanded((v) => !v)}
+            >
+              <span>引用依据 ({synthesis.source_memories.length} 条)</span>
+              <ChevronDownIcon size={13} />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          <div className="inline-synth-meta">
+            <span className="inline-synth-tag" title={synthesis.disclaimer}>
+              <SynthesisIcon size={12} />
+              <span>综合观察</span>
+            </span>
+            <div className="inline-synth-actions">
+              {(isLongStance || singleLine) && !expanded && (
+                <button
+                  type="button"
+                  className="inline-synth-toggle"
+                  aria-expanded={textExpanded}
+                  onClick={() => setTextExpanded((v) => !v)}
+                >
+                  <span>{textExpanded ? '收起全文' : '展开全文'}</span>
+                  {textExpanded ? <ChevronUpIcon size={12} /> : <ChevronDownIcon size={12} />}
+                </button>
+              )}
+              <button
+                type="button"
+                className="inline-synth-toggle"
+                aria-expanded={expanded}
+                onClick={() => setExpanded((v) => !v)}
+              >
+                <span>{expanded ? '收起依据' : `引用依据 (${synthesis.source_memories.length} 条)`}</span>
+                {expanded ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
+              </button>
+            </div>
+          </div>
+
+          <p className={`inline-synth-text ${showFullText ? 'is-unclamped' : ''}`}>
+            {synthesis.overall_stance}
+          </p>
+        </>
+      )}
 
       {expanded && (
         <div className="inline-synth-drawer">

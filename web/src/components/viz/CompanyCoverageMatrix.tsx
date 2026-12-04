@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import type { CompanyCardSummaryView } from '../../services/memory-client.js';
 import type { MemoryCategory } from '../../services/taxonomy.js';
 import {
@@ -25,21 +25,86 @@ function getHeatLevel(coveragePct: number, coveredTopics: number): 0 | 1 | 2 | 3
  */
 export function CompanyCoverageMatrix({
   companyCards,
+  hoveredCompanyId = null,
+  onHoverCompany,
   onSelectCompany,
   onSelectCompanyCategory,
 }: {
   companyCards: readonly CompanyCardSummaryView[];
+  hoveredCompanyId?: string | null | undefined;
+  onHoverCompany?: ((companyId: string | null) => void) | undefined;
   onSelectCompany: (companyId: string) => void;
   onSelectCompanyCategory: (companyId: string, category: MemoryCategory) => void;
 }) {
   const [collapsed, setCollapsed] = useState(false);
   const [popover, setPopover] = useState<VizPopoverData | null>(null);
   const [activeTargetKey, setActiveTargetKey] = useState<string | null>(null);
+  const [focusedCoord, setFocusedCoord] = useState<{ row: number; col: number }>({ row: 0, col: 0 });
+  const cellRefs = useRef<Map<string, HTMLElement>>(new Map());
   const tooltipId = useId();
 
   const matrix = useMemo(() => computeCompanyCoverageMatrix(companyCards), [companyCards]);
 
   if (matrix.rows.length === 0) return null;
+
+  const rowCount = matrix.rows.length;
+  // Cover ALL visible columns in every grid row: company rowheader + 5 categories + P0 coverage + alert column
+  const colCount = 1 + (matrix.rows[0]?.cells.length ?? 0) + 2;
+
+  const registerGridCell = (rowIdx: number, colIdx: number) => (el: HTMLElement | null) => {
+    const key = `${rowIdx}:${colIdx}`;
+    if (el) cellRefs.current.set(key, el);
+    else cellRefs.current.delete(key);
+  };
+
+  const focusGridCell = (rowIdx: number, colIdx: number) => {
+    const clampedRow = Math.max(0, Math.min(rowCount - 1, rowIdx));
+    const clampedCol = Math.max(0, Math.min(colCount - 1, colIdx));
+    setFocusedCoord({ row: clampedRow, col: clampedCol });
+    cellRefs.current.get(`${clampedRow}:${clampedCol}`)?.focus();
+  };
+
+  const handleGridKeyDown = (
+    e: React.KeyboardEvent<HTMLElement>,
+    rowIdx: number,
+    colIdx: number,
+    onActivate: () => void,
+  ) => {
+    switch (e.key) {
+      case 'ArrowRight':
+        e.preventDefault();
+        focusGridCell(rowIdx, colIdx + 1);
+        return;
+      case 'ArrowLeft':
+        e.preventDefault();
+        focusGridCell(rowIdx, colIdx - 1);
+        return;
+      case 'ArrowDown':
+        e.preventDefault();
+        focusGridCell(rowIdx + 1, colIdx);
+        return;
+      case 'ArrowUp':
+        e.preventDefault();
+        focusGridCell(rowIdx - 1, colIdx);
+        return;
+      case 'Home':
+        e.preventDefault();
+        focusGridCell(e.ctrlKey ? 0 : rowIdx, 0);
+        return;
+      case 'End':
+        e.preventDefault();
+        focusGridCell(e.ctrlKey ? rowCount - 1 : rowIdx, colCount - 1);
+        return;
+      case 'Enter':
+      case ' ':
+        e.preventDefault();
+        clearPopover();
+        onActivate();
+        return;
+      default:
+        return;
+    }
+  };
 
   const alertCompanies = matrix.rows.filter(
     (r) => r.disputedCount > 0 || r.riskCount > 0 || r.dataIncomplete,
@@ -49,6 +114,7 @@ export function CompanyCoverageMatrix({
   const clearPopover = () => {
     setActiveTargetKey(null);
     setPopover(null);
+    onHoverCompany?.(null);
   };
 
   const showCellPopover = (
@@ -182,35 +248,49 @@ export function CompanyCoverageMatrix({
             </thead>
 
             <tbody>
-              {matrix.rows.map((row) => {
+              {matrix.rows.map((row, rowIdx) => {
                 const rowKey = `row:${row.companyId}`;
+                const isRowHovered = hoveredCompanyId === row.companyId;
+                const safeFocusedRow = Math.min(focusedCoord.row, rowCount - 1);
+                const safeFocusedCol = Math.min(focusedCoord.col, colCount - 1);
+                const isRowHeaderFocused = safeFocusedRow === rowIdx && safeFocusedCol === 0;
                 return (
                   <tr
                     key={row.companyId}
                     role="row"
-                    className={`viz-matrix-tr ${row.dataIncomplete ? 'is-incomplete-row' : ''}`}
+                    className={`viz-matrix-tr ${row.dataIncomplete ? 'is-incomplete-row' : ''} ${isRowHovered ? 'is-hovered-row' : ''}`}
+                    onMouseEnter={() => onHoverCompany?.(row.companyId)}
+                    onMouseLeave={() => onHoverCompany?.(null)}
                   >
                     <th
+                      ref={registerGridCell(rowIdx, 0)}
                       scope="row"
                       role="rowheader"
-                      tabIndex={0}
+                      tabIndex={isRowHeaderFocused ? 0 : -1}
                       className="viz-matrix-company-cell"
                       aria-label={`进入 ${row.companyName} 记忆库`}
                       aria-describedby={activeTargetKey === rowKey ? tooltipId : undefined}
                       onClick={() => {
+                        setFocusedCoord({ row: rowIdx, col: 0 });
                         clearPopover();
                         onSelectCompany(row.companyId);
                       }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === ' ') {
-                          e.preventDefault();
-                          clearPopover();
-                          onSelectCompany(row.companyId);
-                        }
+                      onKeyDown={(e) =>
+                        handleGridKeyDown(e, rowIdx, 0, () => onSelectCompany(row.companyId))
+                      }
+                      onMouseEnter={(e) => {
+                        onHoverCompany?.(row.companyId);
+                        showRowPopover(rowKey, e.currentTarget, row);
                       }}
-                      onMouseEnter={(e) => showRowPopover(rowKey, e.currentTarget, row)}
-                      onFocus={(e) => showRowPopover(rowKey, e.currentTarget, row)}
-                      onMouseLeave={clearPopover}
+                      onFocus={(e) => {
+                        setFocusedCoord({ row: rowIdx, col: 0 });
+                        onHoverCompany?.(row.companyId);
+                        showRowPopover(rowKey, e.currentTarget, row);
+                      }}
+                      onMouseLeave={() => {
+                        setActiveTargetKey(null);
+                        setPopover(null);
+                      }}
                       onBlur={clearPopover}
                     >
                       <span className="viz-matrix-company-name">{row.companyName}</span>
@@ -219,32 +299,44 @@ export function CompanyCoverageMatrix({
                       </span>
                     </th>
 
-                    {row.cells.map((cell) => {
+                    {row.cells.map((cell, catIdx) => {
+                      const colIdx = catIdx + 1;
                       const cellKey = `cell:${row.companyId}:${cell.category}`;
                       const lvl = getHeatLevel(cell.coveragePct, cell.coveredTopics);
                       const cellAria = `${row.companyName} ${cell.shortLabel} 已覆盖 ${cell.coveredTopics}/${cell.totalTopics} 主题${cell.disputedCount > 0 ? ` 含争议 ${cell.disputedCount}` : ''}${cell.riskCount > 0 ? ` 含风险 ${cell.riskCount}` : ''}${row.dataIncomplete ? ' 数据不完整' : ''}`;
+                      const isCellFocused = safeFocusedRow === rowIdx && safeFocusedCol === colIdx;
                       return (
                         <td
+                          ref={registerGridCell(rowIdx, colIdx)}
                           key={cell.category}
                           role="gridcell"
-                          tabIndex={0}
+                          tabIndex={isCellFocused ? 0 : -1}
                           className="viz-matrix-td"
                           aria-label={cellAria}
                           aria-describedby={activeTargetKey === cellKey ? tooltipId : undefined}
                           onClick={() => {
+                            setFocusedCoord({ row: rowIdx, col: colIdx });
                             clearPopover();
                             onSelectCompanyCategory(row.companyId, cell.category);
                           }}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              clearPopover();
-                              onSelectCompanyCategory(row.companyId, cell.category);
-                            }
+                          onKeyDown={(e) =>
+                            handleGridKeyDown(e, rowIdx, colIdx, () =>
+                              onSelectCompanyCategory(row.companyId, cell.category),
+                            )
+                          }
+                          onMouseEnter={(e) => {
+                            onHoverCompany?.(row.companyId);
+                            showCellPopover(cellKey, e.currentTarget, row, cell);
                           }}
-                          onMouseEnter={(e) => showCellPopover(cellKey, e.currentTarget, row, cell)}
-                          onFocus={(e) => showCellPopover(cellKey, e.currentTarget, row, cell)}
-                          onMouseLeave={clearPopover}
+                          onFocus={(e) => {
+                            setFocusedCoord({ row: rowIdx, col: colIdx });
+                            onHoverCompany?.(row.companyId);
+                            showCellPopover(cellKey, e.currentTarget, row, cell);
+                          }}
+                          onMouseLeave={() => {
+                            setActiveTargetKey(null);
+                            setPopover(null);
+                          }}
                           onBlur={clearPopover}
                         >
                           <span
@@ -266,32 +358,88 @@ export function CompanyCoverageMatrix({
                       );
                     })}
 
-                    <td className="viz-matrix-p0-cell">
-                      <span className="viz-matrix-p0-num">
-                        {row.coreCovered}/{row.coreTotal}
-                      </span>
-                      <span className="viz-matrix-p0-bar" aria-hidden="true">
-                        <span style={{ width: `${row.corePct}%` }} />
-                      </span>
-                    </td>
+                    {(() => {
+                      const p0ColIdx = 1 + row.cells.length;
+                      const alertColIdx = p0ColIdx + 1;
+                      const isP0Focused = safeFocusedRow === rowIdx && safeFocusedCol === p0ColIdx;
+                      const isAlertFocused = safeFocusedRow === rowIdx && safeFocusedCol === alertColIdx;
+                      const alertParts = [
+                        row.disputedCount > 0 ? `争议 ${row.disputedCount}` : null,
+                        row.riskCount > 0 ? `风险 ${row.riskCount}` : null,
+                        row.dataIncomplete ? '数据不完整' : null,
+                      ].filter(Boolean);
+                      const alertAria = `${row.companyName} 关注提示：${alertParts.length > 0 ? alertParts.join('，') : '无异常'}`;
+                      return (
+                        <>
+                          <td
+                            ref={registerGridCell(rowIdx, p0ColIdx)}
+                            role="gridcell"
+                            tabIndex={isP0Focused ? 0 : -1}
+                            className="viz-matrix-p0-cell"
+                            aria-label={`${row.companyName} 核心 P0 覆盖 ${row.coreCovered}/${row.coreTotal}（${row.corePct}%）`}
+                            onClick={() => {
+                              setFocusedCoord({ row: rowIdx, col: p0ColIdx });
+                              clearPopover();
+                              onSelectCompany(row.companyId);
+                            }}
+                            onKeyDown={(e) =>
+                              handleGridKeyDown(e, rowIdx, p0ColIdx, () => onSelectCompany(row.companyId))
+                            }
+                            onFocus={() => {
+                              setFocusedCoord({ row: rowIdx, col: p0ColIdx });
+                              onHoverCompany?.(row.companyId);
+                            }}
+                          >
+                            <span className="viz-matrix-p0-num">
+                              {row.coreCovered}/{row.coreTotal}
+                            </span>
+                            <span className="viz-matrix-p0-bar" aria-hidden="true">
+                              <span style={{ width: `${row.corePct}%` }} />
+                            </span>
+                          </td>
 
-                    <td className="viz-matrix-alert-cell">
-                      {row.disputedCount > 0 || row.riskCount > 0 || row.dataIncomplete ? (
-                        <span className="viz-matrix-alert-dots">
-                          {row.disputedCount > 0 && (
-                            <span className="viz-matrix-tag is-disputed">争议{row.disputedCount}</span>
-                          )}
-                          {row.riskCount > 0 && (
-                            <span className="viz-matrix-tag is-risk">风险{row.riskCount}</span>
-                          )}
-                          {row.dataIncomplete && (
-                            <span className="viz-matrix-tag is-incomplete">数据不完整</span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="viz-matrix-clean">—</span>
-                      )}
-                    </td>
+                          <td
+                            ref={registerGridCell(rowIdx, alertColIdx)}
+                            role="gridcell"
+                            tabIndex={isAlertFocused ? 0 : -1}
+                            className="viz-matrix-alert-cell"
+                            aria-label={alertAria}
+                            onClick={() => {
+                              setFocusedCoord({ row: rowIdx, col: alertColIdx });
+                              clearPopover();
+                              onSelectCompany(row.companyId);
+                            }}
+                            onKeyDown={(e) =>
+                              handleGridKeyDown(e, rowIdx, alertColIdx, () =>
+                                onSelectCompany(row.companyId),
+                              )
+                            }
+                            onFocus={() => {
+                              setFocusedCoord({ row: rowIdx, col: alertColIdx });
+                              onHoverCompany?.(row.companyId);
+                            }}
+                          >
+                            {row.disputedCount > 0 || row.riskCount > 0 || row.dataIncomplete ? (
+                              <span className="viz-matrix-alert-dots">
+                                {row.disputedCount > 0 && (
+                                  <span className="viz-matrix-tag is-disputed">
+                                    争议{row.disputedCount}
+                                  </span>
+                                )}
+                                {row.riskCount > 0 && (
+                                  <span className="viz-matrix-tag is-risk">风险{row.riskCount}</span>
+                                )}
+                                {row.dataIncomplete && (
+                                  <span className="viz-matrix-tag is-incomplete">数据不完整</span>
+                                )}
+                              </span>
+                            ) : (
+                              <span className="viz-matrix-clean">—</span>
+                            )}
+                          </td>
+                        </>
+                      );
+                    })()}
                   </tr>
                 );
               })}

@@ -12,8 +12,33 @@ export function isValidReportPeriod(value: string): value is ReportPeriod {
   return REPORT_PERIOD_PATTERN.test(value);
 }
 
+/**
+ * Parses a V1.3 frozen `utcSchema` timestamp (`YYYY-MM-DDTHH:mm:ss.SSSZ`, exact 3-digit milliseconds).
+ * Verifies exact calendar date round-trip via `new Date(ms).toISOString() === value` so rolled-over
+ * invalid dates like `2026-02-31T00:00:00.000Z` and non-millisecond timestamps are rejected.
+ */
+export function parseStrictUtcMillis(value: string): number | null {
+  if (!UTC_MILLIS_PATTERN.test(value)) return null;
+  const ms = Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  if (new Date(ms).toISOString() !== value) return null;
+  return ms;
+}
+
 export function isValidUtcMillis(value: string): boolean {
-  return UTC_MILLIS_PATTERN.test(value) && Number.isFinite(Date.parse(value));
+  return parseStrictUtcMillis(value) !== null;
+}
+
+/**
+ * Compares two UTC ISO timestamps numerically by parsed epoch milliseconds (never raw lexicographical order).
+ */
+export function compareUtcTimestamps(a: string, b: string): number {
+  const msA = Date.parse(a);
+  const msB = Date.parse(b);
+  if (Number.isFinite(msA) && Number.isFinite(msB)) {
+    return msA - msB;
+  }
+  return a.localeCompare(b);
 }
 
 /**

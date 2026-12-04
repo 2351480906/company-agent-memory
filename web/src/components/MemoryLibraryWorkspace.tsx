@@ -8,7 +8,10 @@ import type {
   MemoryRecordView,
   SourceDocumentView,
 } from '../services/memory-client.js';
-import { resolveAnchorFromSources } from '../services/workbench-services.js';
+import {
+  getSourceProvenancePrefix,
+  resolveAnchorFromSources,
+} from '../services/source-provenance.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,
@@ -17,9 +20,7 @@ import {
 import {
   CATEGORY_MAP,
   LIFECYCLE_LABELS,
-  MEMORY_CATEGORIES,
   TOPIC_MAP,
-  TOPIC_ORDER,
   VERIFICATION_LABELS,
   type EventAction,
   type LifecycleStatus,
@@ -29,6 +30,7 @@ import {
 import { filterMemoryLibraryRecords } from '../services/memory-library-filter.js';
 import {
   applyProfileChartFilter,
+  getPreferredScrollBehavior,
   type ProfileChartFocus,
   type WallQuickFilter,
 } from '../services/viz-metrics.js';
@@ -47,6 +49,7 @@ import {
   UploadIcon,
 } from './Icons.js';
 import { InlineSynthesisBlock } from './InlineSynthesisBlock.js';
+import { ExecutiveBriefCard } from './ExecutiveBriefCard.js';
 import {
   filterSourcesByQueryAndKind,
   formatSourceListDate,
@@ -57,10 +60,13 @@ import {
   SourceKindTag,
   type SourceKindFilter,
 } from './SourceProvenanceView.js';
-import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadges.js';
+import { EventActionBadge, FourDimStatusBadges } from './StatusBadges.js';
+import { IntegratedMemoryDossier } from './IntegratedMemoryDossier.js';
+import { AsOfTimelineBar } from './viz/AsOfTimelineBar.js';
 import { CompanyCoverageMiniBar, LibraryOverviewStrip } from './viz/LibraryOverviewStrip.js';
 import { CompanyCoverageMatrix } from './viz/CompanyCoverageMatrix.js';
 import { CompanyProfileOverviewCard } from './viz/CompanyProfileOverviewCard.js';
+import { CompanyTopicRelationMap } from './viz/CompanyTopicRelationMap.js';
 import { TopicCoverageGrid } from './viz/TopicCoverageGrid.js';
 import { EvolutionTimelineRail } from './viz/EvolutionTimelineRail.js';
 import { ProvenanceTraceGraph } from './viz/ProvenanceTraceGraph.js';
@@ -161,35 +167,47 @@ export function MemoryLibraryWorkspace({
 }) {
   const [companyQuery, setCompanyQuery] = useState('');
   const [wallFilter, setWallFilter] = useState<WallQuickFilter>('all');
+  const [hoveredMatrixCompanyId, setHoveredMatrixCompanyId] = useState<string | null>(null);
 
   const [showFilters, setShowFilters] = useState(false);
   const [showGaps, setShowGaps] = useState(false);
+  const [showDetailArchive, setShowDetailArchive] = useState(false);
   const [memSearch, setMemSearch] = useState('');
   const [verificationFilter, setVerificationFilter] = useState<VerificationStatus | 'all'>('all');
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleStatus | 'all'>('active');
   const [chartFocus, setChartFocus] = useState<ProfileChartFocus>({ kind: 'none' });
+  const [profileViewMode, setProfileViewMode] = useState<'dossier' | 'map'>('dossier');
   const [actionFilter, setActionFilter] = useState<EventAction | 'ALL'>('ALL');
-  const [evolutionViewMode, setEvolutionViewMode] = useState<'rail' | 'swimlane'>('rail');
+  const [selectedEvolutionDate, setSelectedEvolutionDate] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const gapsRef = useRef<HTMLDivElement>(null);
   const pendingFocusRef = useRef<{ companyId: string; focus: ProfileChartFocus } | null>(null);
+  const prevCompanyIdRef = useRef<string | null>(selectedCompanyId);
 
   useEffect(() => {
+    const companyChanged = prevCompanyIdRef.current !== selectedCompanyId;
+    prevCompanyIdRef.current = selectedCompanyId;
+
     if (
       selectedCompanyId &&
       pendingFocusRef.current &&
       pendingFocusRef.current.companyId === selectedCompanyId
     ) {
       setChartFocus(pendingFocusRef.current.focus);
+      setShowDetailArchive(true);
       pendingFocusRef.current = null;
     } else {
       setChartFocus({ kind: 'none' });
+      if (companyChanged) {
+        setShowDetailArchive(false);
+      }
     }
+    if (companyChanged) {
+      setActionFilter('ALL');
+    }
+    setProfileViewMode('dossier');
+    setSelectedEvolutionDate(null);
   }, [selectedCompanyId, asOf]);
-
-  useEffect(() => {
-    setActionFilter('ALL');
-  }, [selectedCompanyId]);
 
   const openCompanyProfile = (companyId: string, initialCategory?: MemoryCategory) => {
     pendingFocusRef.current = initialCategory
@@ -319,11 +337,6 @@ export function MemoryLibraryWorkspace({
 
         <div className="library-scroll">
           <div className="library-wall-container">
-            <div className="wall-intro">
-              <h1>已归档企业记忆</h1>
-              <p>查看各企业核心印象、版本演进与原始出处</p>
-            </div>
-
             <LibraryOverviewStrip
               companyCards={companyCards}
               activeQuickFilter={wallFilter}
@@ -332,6 +345,8 @@ export function MemoryLibraryWorkspace({
 
             <CompanyCoverageMatrix
               companyCards={companyCards}
+              hoveredCompanyId={hoveredMatrixCompanyId}
+              onHoverCompany={setHoveredMatrixCompanyId}
               onSelectCompany={(companyId) => openCompanyProfile(companyId)}
               onSelectCompanyCategory={(companyId, category) =>
                 openCompanyProfile(companyId, category)
@@ -371,11 +386,13 @@ export function MemoryLibraryWorkspace({
             </div>
 
             <div className="company-wall-grid" aria-label="企业卡片墙">
-              {filteredCards.map(({ comp, profile: p, synthesis: s, pendingCount }) => (
+              {filteredCards.map(({ comp, profile: p, synthesis: s }) => (
                 <button
                   type="button"
                   key={comp.company_id}
-                  className="company-wall-card"
+                  className={`company-wall-card ${hoveredMatrixCompanyId === comp.company_id ? 'is-matrix-linked' : ''}`}
+                  onMouseEnter={() => setHoveredMatrixCompanyId(comp.company_id)}
+                  onMouseLeave={() => setHoveredMatrixCompanyId(null)}
                   onClick={() => {
                     onSelectCompany(comp.company_id);
                     onChangeTab('profile');
@@ -477,8 +494,15 @@ export function MemoryLibraryWorkspace({
   const riskStatusUnknown = profile.data_incomplete || Boolean(partialWarning);
   const visibleEvents =
     actionFilter === 'ALL' ? events : events.filter((evt) => evt.action === actionFilter);
+  const dateFilteredEvents = selectedEvolutionDate
+    ? visibleEvents.filter((evt) => evt.changed_at.slice(0, 10) === selectedEvolutionDate)
+    : visibleEvents;
+  const effectiveListEvents = dateFilteredEvents.length > 0 ? dateFilteredEvents : visibleEvents;
   const currentEvent =
-    visibleEvents.find((evt) => evt.event_id === activeEventId) ?? visibleEvents[0] ?? null;
+    effectiveListEvents.find((evt) => evt.event_id === activeEventId) ??
+    visibleEvents.find((evt) => evt.event_id === activeEventId) ??
+    effectiveListEvents[0] ??
+    null;
 
   const {
     visibleSources,
@@ -530,8 +554,8 @@ export function MemoryLibraryWorkspace({
 
       <div className="library-scroll">
         <div className="library-focused-container">
-          {/* Company Header with Inline 6th-Category Synthesis directly below company name */}
-          <section className="company-summary-head">
+          {/* Clean Company Header + Horizontal AsOf Milestone Time-Machine Bar */}
+          <section className="company-summary-head is-slim-head">
             <div className="company-summary-top">
               <div className="company-summary-title-group">
                 <h1>{profile.company.name}</h1>
@@ -539,18 +563,6 @@ export function MemoryLibraryWorkspace({
               </div>
 
               <div className="company-summary-actions">
-                <select
-                  className={`compact-asof-select ${asOf ? 'is-historical' : ''}`}
-                  aria-label="记忆库历史时间点"
-                  value={asOf ?? ''}
-                  onChange={(e) => onChangeAsOf(e.target.value || null)}
-                >
-                  {profile.company.as_of_presets.map((preset) => (
-                    <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
-                      {preset.label}
-                    </option>
-                  ))}
-                </select>
                 <button type="button" className="outline-button" onClick={onExportProfile}>
                   <DownloadIcon size={14} />
                   <span>导出画像</span>
@@ -566,27 +578,35 @@ export function MemoryLibraryWorkspace({
               </div>
             </div>
 
-            {synthesis ? (
-              <InlineSynthesisBlock
-                synthesis={synthesis}
-                onOpenMemoryVersion={onOpenMemoryVersion}
-              />
-            ) : (
-              <div className="edit-warning" role="status">
-                <span>综合观察未自动生成。以下仅展示后端已返回的正式记忆。</span>
-                {onGenerateSynthesis && <button type="button" className="outline-button" disabled={synthesisPending} onClick={onGenerateSynthesis}>{synthesisPending ? '生成中…' : '按需生成综合观察'}</button>}
-              </div>
-            )}
-          </section>
+            <AsOfTimelineBar
+              profile={profile}
+              asOf={asOf}
+              onChangeAsOf={onChangeAsOf}
+            />
 
-          {asOf && (
-            <div className="historical-banner" role="note">
-              <span>历史快照回放中（截至 {asOf.slice(0, 10)}）</span>
-              <button type="button" className="link-button" onClick={() => onChangeAsOf(null)}>
-                返回最新
-              </button>
-            </div>
-          )}
+            {activeTab !== 'profile' &&
+              (synthesis ? (
+                <InlineSynthesisBlock
+                  synthesis={synthesis}
+                  singleLine
+                  onOpenMemoryVersion={onOpenMemoryVersion}
+                />
+              ) : (
+                <div className="edit-warning" role="status">
+                  <span>综合观察未自动生成。以下仅展示后端已返回的正式记忆。</span>
+                  {onGenerateSynthesis && (
+                    <button
+                      type="button"
+                      className="outline-button"
+                      disabled={synthesisPending}
+                      onClick={onGenerateSynthesis}
+                    >
+                      {synthesisPending ? '生成中…' : '按需生成综合观察'}
+                    </button>
+                  )}
+                </div>
+              ))}
+          </section>
 
           {partialWarning && (
             <div className="edit-warning" role="status">
@@ -637,7 +657,11 @@ export function MemoryLibraryWorkspace({
               <button
                 type="button"
                 className="subtle-tool-btn"
-                onClick={() => setShowFilters((v) => !v)}
+                onClick={() => {
+                  const next = !showFilters;
+                  setShowFilters(next);
+                  if (next) setShowDetailArchive(true);
+                }}
               >
                 <SlidersIcon size={13} />
                 <span>{showFilters ? '收起筛选' : '筛选'}</span>
@@ -645,134 +669,187 @@ export function MemoryLibraryWorkspace({
             )}
           </div>
 
-          {/* TAB 1: SCANNABLE 5-CATEGORY IMPRESSION SECTIONS */}
+          {/* TAB 1: EXECUTIVE BRIEF FIRST + DEFAULT-COLLAPSED UNDERLYING FORMAL MEMORY ARCHIVE */}
           {activeTab === 'profile' && (
-            <div className="section-stack">
-              <CompanyProfileOverviewCard
+            <div className="section-stack is-brief-first">
+              <ExecutiveBriefCard
                 profile={profile}
-                riskStatusUnknown={riskStatusUnknown}
-                focus={chartFocus}
-                matchedCount={displayedMemories.length}
-                onChangeFocus={setChartFocus}
-                onOpenGaps={() => {
-                  setShowGaps(true);
-                  if (typeof gapsRef.current?.scrollIntoView === 'function') {
-                    gapsRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                  }
-                }}
-              />
-
-              {showFilters && (
-                <div className="panel-card compact-filter-bar">
-                  <input
-                    aria-label="记忆库关键词筛选"
-                    placeholder="按关键词筛选…"
-                    value={memSearch}
-                    onChange={(e) => setMemSearch(e.target.value)}
-                  />
-                  <select
-                    aria-label="核验状态筛选"
-                    value={verificationFilter}
-                    onChange={(e) => setVerificationFilter(e.target.value as VerificationStatus | 'all')}
-                  >
-                    <option value="all">全部核验状态</option>
-                    {Object.entries(VERIFICATION_LABELS).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    aria-label="生命周期筛选"
-                    value={lifecycleFilter}
-                    onChange={(e) => setLifecycleFilter(e.target.value as LifecycleStatus | 'all')}
-                  >
-                    <option value="active">{LIFECYCLE_LABELS.active}</option>
-                    <option value="all">含已失效</option>
-                    <option value="invalidated">仅已失效</option>
-                  </select>
-                </div>
-              )}
-
-              {MEMORY_CATEGORIES.map((cat) => {
-                const items = displayedMemories
-                  .filter((m) => m.current.memory_category === cat.key)
-                  .sort(
-                    (a, b) =>
-                      (TOPIC_ORDER[a.current.topic_key] ?? 999) -
-                      (TOPIC_ORDER[b.current.topic_key] ?? 999),
-                  );
-                if (items.length === 0) return null;
-                return (
-                  <section key={cat.key} className="memory-section">
-                    <div className="memory-section-head">
-                      <h3 className="memory-section-title">{cat.label}</h3>
-                      <span className="memory-section-count">{items.length}</span>
-                    </div>
-                    <div className="impression-tile-grid">
-                      {items.map((rec) => (
-                        <MemoryCard
-                          key={rec.memory_id}
-                          record={rec}
-                          variant="tile"
-                          onOpen={() => onOpenMemory(rec, 0)}
-                        />
-                      ))}
-                    </div>
-                  </section>
-                );
-              })}
-
-              {displayedMemories.length === 0 && (
-                <div className="panel-card empty-state">
-                  <b>暂无匹配记忆</b>
-                </div>
-              )}
-
-              <TopicCoverageGrid
-                profile={profile}
+                synthesis={synthesis}
+                synthesisPending={synthesisPending}
+                events={events}
                 asOf={asOf}
                 onOpenMemory={onOpenMemory}
-                onClickGap={() => {
-                  setShowGaps(true);
-                  if (typeof gapsRef.current?.scrollIntoView === 'function') {
-                    gapsRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-                  }
-                }}
+                onOpenMemoryVersion={onOpenMemoryVersion}
+                onGenerateSynthesis={onGenerateSynthesis}
               />
 
-              <div className="gaps-disclosure" ref={gapsRef}>
+              <div className="archive-disclosure-bar">
                 <button
                   type="button"
-                  className="gaps-disclosure-btn"
-                  onClick={() => setShowGaps((v) => !v)}
+                  className={`archive-disclosure-btn ${showDetailArchive ? 'is-open' : ''}`}
+                  aria-expanded={showDetailArchive}
+                  onClick={() => setShowDetailArchive((v) => !v)}
                 >
-                  <span>
-                    信息缺口 · 核心 P0 缺 {p0Gaps.length} 项（共 {profile.information_gaps.length} 个未覆盖主题）
+                  <span className="archive-disclosure-copy">
+                    <strong>
+                      {showDetailArchive
+                        ? '收起底层正式记忆档案'
+                        : `展开底层正式记忆档案（${profile.memories.length} 条 · 5 类主题）`}
+                    </strong>
+                    <small>
+                      {showDetailArchive
+                        ? '返回简洁的一页研判简报视图'
+                        : '查看五类覆盖分布、整合档案、主题关联图谱与 41 项主题拼图'}
+                    </small>
                   </span>
-                  <span className="inline-icon-label">
-                    <span>{showGaps ? '收起' : '展开查看'}</span>
-                    {showGaps ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
+                  <span className="archive-disclosure-icon" aria-hidden="true">
+                    {showDetailArchive ? <ChevronUpIcon size={15} /> : <ChevronDownIcon size={15} />}
                   </span>
                 </button>
-                {showGaps && (
-                  <div className="badge-row gaps-pill-list">
-                    {p0Gaps.map((g) => (
-                      <span key={g.topic_key} className="gap-pill is-p0">
-                        P0 · {g.label}
-                      </span>
-                    ))}
-                    {profile.information_gaps
-                      .filter((g) => !g.is_core_p0)
-                      .slice(0, 12)
-                      .map((g) => (
-                        <span key={g.topic_key} className="gap-pill">
-                          {CATEGORY_MAP[g.category].shortLabel} · {g.label}
-                        </span>
-                      ))}
-                  </div>
-                )}
               </div>
+
+              {showDetailArchive && (
+                <div className="section-stack archive-expanded-stack">
+                  <CompanyProfileOverviewCard
+                    profile={profile}
+                    riskStatusUnknown={riskStatusUnknown}
+                    focus={chartFocus}
+                    matchedCount={displayedMemories.length}
+                    onChangeFocus={setChartFocus}
+                    onOpenGaps={() => {
+                      setShowGaps(true);
+                      if (typeof gapsRef.current?.scrollIntoView === 'function') {
+                        gapsRef.current.scrollIntoView({ behavior: getPreferredScrollBehavior(), block: 'nearest' });
+                      }
+                    }}
+                  />
+
+                  {showFilters && (
+                    <div className="panel-card compact-filter-bar">
+                      <input
+                        aria-label="记忆库关键词筛选"
+                        placeholder="按关键词筛选…"
+                        value={memSearch}
+                        onChange={(e) => setMemSearch(e.target.value)}
+                      />
+                      <select
+                        aria-label="核验状态筛选"
+                        value={verificationFilter}
+                        onChange={(e) => setVerificationFilter(e.target.value as VerificationStatus | 'all')}
+                      >
+                        <option value="all">全部核验状态</option>
+                        {Object.entries(VERIFICATION_LABELS).map(([k, v]) => (
+                          <option key={k} value={k}>
+                            {v}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="生命周期筛选"
+                        value={lifecycleFilter}
+                        onChange={(e) => setLifecycleFilter(e.target.value as LifecycleStatus | 'all')}
+                      >
+                        <option value="active">{LIFECYCLE_LABELS.active}</option>
+                        <option value="all">含已失效</option>
+                        <option value="invalidated">仅已失效</option>
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="dossier-mode-bar">
+                    <div className="dossier-mode-tabs" role="tablist" aria-label="记忆印象展示模式">
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={profileViewMode === 'dossier'}
+                        className={`dossier-mode-tab ${profileViewMode === 'dossier' ? 'is-active' : ''}`}
+                        onClick={() => setProfileViewMode('dossier')}
+                      >
+                        整合档案 ({displayedMemories.length})
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        aria-selected={profileViewMode === 'map'}
+                        className={`dossier-mode-tab ${profileViewMode === 'map' ? 'is-active' : ''}`}
+                        onClick={() => setProfileViewMode('map')}
+                      >
+                        主题关联图谱
+                      </button>
+                    </div>
+                    <span className="dossier-mode-caption">
+                      {profileViewMode === 'dossier'
+                        ? '按五类业务语义结构化整合 · 点击任意条目查看详情与出处'
+                        : '以企业为中枢呈现五大域主题结构与真实关联链'}
+                    </span>
+                  </div>
+
+                  {displayedMemories.length === 0 ? (
+                    <div className="panel-card empty-state">
+                      <b>暂无匹配记忆</b>
+                    </div>
+                  ) : profileViewMode === 'map' ? (
+                    <CompanyTopicRelationMap
+                      profile={profile}
+                      memories={displayedMemories}
+                      asOf={asOf}
+                      onOpenMemory={onOpenMemory}
+                    />
+                  ) : (
+                    <IntegratedMemoryDossier
+                      memories={displayedMemories}
+                      asOf={asOf}
+                      showSpotlight={chartFocus.kind === 'none' && !hasCustomFilters}
+                      onOpenMemory={onOpenMemory}
+                    />
+                  )}
+
+                  <TopicCoverageGrid
+                    profile={profile}
+                    asOf={asOf}
+                    onOpenMemory={onOpenMemory}
+                    onClickGap={() => {
+                      setShowGaps(true);
+                      if (typeof gapsRef.current?.scrollIntoView === 'function') {
+                        gapsRef.current.scrollIntoView({ behavior: getPreferredScrollBehavior(), block: 'nearest' });
+                      }
+                    }}
+                  />
+
+                  <div className="gaps-disclosure" ref={gapsRef}>
+                    <button
+                      type="button"
+                      className="gaps-disclosure-btn"
+                      onClick={() => setShowGaps((v) => !v)}
+                    >
+                      <span>
+                        信息缺口 · 核心 P0 缺 {p0Gaps.length} 项（共 {profile.information_gaps.length} 个未覆盖主题）
+                      </span>
+                      <span className="inline-icon-label">
+                        <span>{showGaps ? '收起' : '展开查看'}</span>
+                        {showGaps ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
+                      </span>
+                    </button>
+                    {showGaps && (
+                      <div className="badge-row gaps-pill-list">
+                        {p0Gaps.map((g) => (
+                          <span key={g.topic_key} className="gap-pill is-p0">
+                            P0 · {g.label}
+                          </span>
+                        ))}
+                        {profile.information_gaps
+                          .filter((g) => !g.is_core_p0)
+                          .slice(0, 12)
+                          .map((g) => (
+                            <span key={g.topic_key} className="gap-pill">
+                              {CATEGORY_MAP[g.category].shortLabel} · {g.label}
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -793,7 +870,10 @@ export function MemoryLibraryWorkspace({
                     type="button"
                     key={k}
                     className={`pill-btn ${actionFilter === k ? 'active' : ''}`}
-                    onClick={() => setActionFilter(k)}
+                    onClick={() => {
+                      setActionFilter(k);
+                      setSelectedEvolutionDate(null);
+                    }}
                   >
                     {label}
                   </button>
@@ -809,16 +889,30 @@ export function MemoryLibraryWorkspace({
                   <EvolutionTimelineRail
                     events={visibleEvents}
                     activeEventId={currentEvent.event_id}
+                    selectedDate={selectedEvolutionDate}
                     asOf={asOf}
-                    allowSwimlane
-                    viewMode={evolutionViewMode}
-                    onChangeViewMode={setEvolutionViewMode}
+                    showActorBar
                     onSelectEvent={onSelectEvent}
+                    onSelectDate={setSelectedEvolutionDate}
                   />
 
                   <div className="library-split-pane">
                   <aside className="memory-row-list">
-                    {visibleEvents.map((evt) => (
+                    {selectedEvolutionDate && dateFilteredEvents.length > 0 && (
+                      <div className="evolution-date-filter-banner" role="status">
+                        <span>
+                          仅看 <b>{selectedEvolutionDate}</b>（{dateFilteredEvents.length} 项）
+                        </span>
+                        <button
+                          type="button"
+                          className="link-button"
+                          onClick={() => setSelectedEvolutionDate(null)}
+                        >
+                          全部日期
+                        </button>
+                      </div>
+                    )}
+                    {effectiveListEvents.map((evt) => (
                       <button
                         type="button"
                         key={evt.event_id}
@@ -1050,7 +1144,7 @@ export function MemoryLibraryWorkspace({
                           </small>
                         </div>
                         <b>
-                          {doc.synthetic_note ? '【虚构材料】' : ''}
+                          {getSourceProvenancePrefix(doc)}
                           {doc.title}
                         </b>
                         <small className="muted-copy">共 {doc.segments.length} 条片段</small>

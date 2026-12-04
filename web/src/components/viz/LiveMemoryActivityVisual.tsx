@@ -95,6 +95,22 @@ function clampShort(text: string, maxChars: number): string {
   return `${clean.slice(0, maxChars - 1)}…`;
 }
 
+function shortSourceKindBadge(sourceKind: 'document' | 'context', kindLabel: string): string {
+  if (sourceKind === 'context') return '底稿';
+  const clean = kindLabel.replace(/[（(][^）)]*[）)]/g, '').trim();
+  if (/半年报/.test(clean)) return '半年报';
+  if (/年报/.test(clean)) return '年报';
+  if (/招股/.test(clean)) return '招股书';
+  if (/审计/.test(clean)) return '审计';
+  if (/处罚/.test(clean)) return '处罚';
+  if (/摘牌|退市/.test(clean)) return '摘牌';
+  if (/问询/.test(clean)) return '问询';
+  if (/重组|并购/.test(clean)) return '重组';
+  if (/核查|保荐/.test(clean)) return '核查';
+  if (/公告/.test(clean)) return '公告';
+  return clampShort(clean || '文档', 4);
+}
+
 function buildVersionNodes(fromVer: number | null, toVer: number): number[] {
   if (toVer <= 1) return [1];
   if (toVer === 2) return [1, 2];
@@ -435,7 +451,7 @@ export function LiveMemoryActivityVisual({
                         }}
                       >
                         <span className="viz-oneline-tag">
-                          {src.sourceKind === 'context' ? '底稿' : src.kindLabel}
+                          {shortSourceKindBadge(src.sourceKind, src.kindLabel)}
                         </span>
                         <span className="viz-oneline-text">{src.title}</span>
                       </button>

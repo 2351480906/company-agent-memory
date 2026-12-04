@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 export interface VizPopoverBadge {
   label: string;
-  tone?: 'navy' | 'verified' | 'disputed' | 'risk' | 'tracking' | 'invalidated' | 'synth';
+  tone?: 'navy' | 'verified' | 'pending' | 'unverified' | 'disputed' | 'risk' | 'tracking' | 'invalidated' | 'synth';
 }
 
 export interface VizPopoverData {
@@ -26,6 +26,7 @@ export interface VizPopoverData {
   summary?: string | undefined;
   diff?: { before?: string | null; after: string } | undefined;
   hint?: string | undefined;
+  preferBelow?: boolean | undefined;
 }
 
 const POP_WIDTH = 292;
@@ -38,6 +39,7 @@ export function computeClampedPopoverPosition(
   anchorRect: VizPopoverData['anchorRect'],
   viewport: { width: number; height: number },
   measuredHeight: number,
+  preferBelow = false,
 ): {
   left: number;
   top: number;
@@ -60,7 +62,9 @@ export function computeClampedPopoverPosition(
   const naturalHeight = Math.max(48, measuredHeight || DEFAULT_FALLBACK_HEIGHT);
 
   let placement: 'above' | 'below';
-  if (spaceAbove >= naturalHeight + gap) {
+  if (preferBelow && spaceBelow >= naturalHeight + gap) {
+    placement = 'below';
+  } else if (spaceAbove >= naturalHeight + gap) {
     placement = 'above';
   } else if (spaceBelow >= naturalHeight + gap) {
     placement = 'below';
@@ -128,7 +132,12 @@ export function VizHoverPopover({
 
   if (!data) return null;
 
-  const pos = computeClampedPopoverPosition(data.anchorRect, viewport, measuredHeight);
+  const pos = computeClampedPopoverPosition(
+    data.anchorRect,
+    viewport,
+    measuredHeight,
+    Boolean(data.preferBelow),
+  );
 
   return (
     <div
