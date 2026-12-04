@@ -2621,12 +2621,7 @@
 }
 
 .viz-donut-slice {
-  cursor: pointer;
   transition: stroke-width 0.15s ease, opacity 0.15s ease;
-}
-
-.viz-donut-slice:hover {
-  filter: brightness(0.92);
 }
 
 .viz-verif-pills.is-grid {

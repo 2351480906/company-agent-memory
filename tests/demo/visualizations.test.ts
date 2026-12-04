@@ -16,6 +16,8 @@ import type {
 } from '../../web/src/services/memory-client.js';
 import { V13_TOPICS } from '../../web/src/services/taxonomy.js';
 import { computeClampedPopoverPosition } from '../../web/src/components/viz/VizHoverPopover.js';
+import { EvolutionTimelineRail } from '../../web/src/components/viz/EvolutionTimelineRail.js';
+import { TopicCoverageGrid } from '../../web/src/components/viz/TopicCoverageGrid.js';
 import {
   buildEvolutionSwimlaneModel,
   buildEvolutionTimelineLayout,
@@ -424,6 +426,62 @@ describe('V1.3 pure visualization metrics and temporal isolation', () => {
     const staleOnlyNode = graph.synthesisNodes.find((n) => n.key === 'dim_stale_only')!;
     expect(staleOnlyNode.citedMemoryIds).toHaveLength(0);
     expect(staleOnlyNode.hasVerifiableCitations).toBe(false);
+
+    // Mixed valid active + invalidated citation (Major-03): ONLY valid edge is wired, unverifiable is transparently tracked
+    const invalidatedRec = profile.library_memories.find(
+      (m) => m.current.lifecycle_status === 'invalidated',
+    )!;
+    const mixedInvalidSynth: CompanySynthesisView = {
+      ...baseSynth,
+      dimensions: [
+        {
+          key: 'dim_valid_plus_invalidated',
+          title: '混合有效与失效引用维度',
+          summary: '同时引用有效记忆与已失效记忆。',
+          highlights: [],
+          citations: [
+            {
+              memory_id: mem008.memory_id,
+              version: mem008.current.version,
+              title: mem008.current.title,
+              category: mem008.current.memory_category,
+              topic_key: mem008.current.topic_key,
+              verification_status: mem008.current.verification_status,
+              risk_status: mem008.current.risk_status,
+            },
+            {
+              memory_id: invalidatedRec.memory_id,
+              version: invalidatedRec.current.version,
+              title: invalidatedRec.current.title,
+              category: invalidatedRec.current.memory_category,
+              topic_key: invalidatedRec.current.topic_key,
+              verification_status: invalidatedRec.current.verification_status,
+              risk_status: invalidatedRec.current.risk_status,
+            },
+          ],
+        },
+      ],
+    };
+
+    const mixedGraph = buildProvenanceTraceGraph({
+      profile,
+      synthesis: mixedInvalidSynth,
+      sources,
+      asOf: null,
+      scope: 'all',
+      includeInvalidated: true,
+    });
+    expect(mixedGraph.synthesisEdges).toHaveLength(1);
+    expect(mixedGraph.synthesisEdges[0]!.memoryId).toBe(mem008.memory_id);
+    expect(mixedGraph.synthesisEdges.some((e) => e.memoryId === invalidatedRec.memory_id)).toBe(
+      false,
+    );
+    expect(mixedGraph.unverifiableSynthesisCitationCount).toBe(1);
+    const mixedInvNode = mixedGraph.synthesisNodes[0]!;
+    expect(mixedInvNode.hasVerifiableCitations).toBe(true);
+    expect(mixedInvNode.citedMemoryIds).toEqual([mem008.memory_id]);
+    expect(mixedInvNode.unverifiableCitationCount).toBe(1);
+    expect(mixedInvNode.unverifiableCitations[0]!.reason).toBe('invalidated');
   });
 
   it('clamps tall popover vertically & horizontally inside viewport bounds (Minor-03)', () => {
@@ -450,6 +508,18 @@ describe('V1.3 pure visualization metrics and temporal isolation', () => {
     expect(topPos.left).toBe(12);
     expect(topPos.top).toBeGreaterThanOrEqual(48);
     expect(topPos.top + Math.min(280, topPos.maxHeight)).toBeLessThanOrEqual(600 - 12);
+
+    // Ultra-narrow viewport 280x200 (Minor-04): NEVER exceeds real viewport width or height
+    const narrowPos = computeClampedPopoverPosition(
+      { left: 220, right: 270, top: 150, bottom: 185, width: 50, height: 35 },
+      { width: 280, height: 200 },
+      320,
+    );
+    expect(narrowPos.left).toBeGreaterThanOrEqual(0);
+    expect(narrowPos.width).toBeLessThanOrEqual(280);
+    expect(narrowPos.left + narrowPos.width).toBeLessThanOrEqual(280);
+    expect(narrowPos.top).toBeGreaterThanOrEqual(0);
+    expect(narrowPos.top + Math.min(320, narrowPos.maxHeight)).toBeLessThanOrEqual(200);
   });
 
   it('handles large-scale 41-memory / 20-source / 60-event SVG layout stress deterministically', () => {
@@ -581,6 +651,31 @@ describe('V1.3 pure visualization metrics and temporal isolation', () => {
     expect(Number.isFinite(swim.totalWidth)).toBe(true);
     expect(Number.isFinite(swim.totalHeight)).toBe(true);
     expect(swim.actorCounts.total).toBe(60);
+
+    // Verify actual React SVG component mounting at 41 memories / 60 events scale
+    const mounted = render(
+      createElement(
+        'div',
+        null,
+        createElement(TopicCoverageGrid, {
+          profile: stressProfile,
+          asOf: null,
+          onOpenMemory: () => {},
+          onClickGap: () => {},
+        }),
+        createElement(EvolutionTimelineRail, {
+          events: stressEvents,
+          activeEventId: stressEvents[0]!.event_id,
+          asOf: null,
+          allowSwimlane: true,
+          viewMode: 'swimlane',
+          onSelectEvent: () => {},
+        }),
+      ),
+    );
+    expect(within(mounted.container).getAllByRole('button', { name: /^主题格：/ })).toHaveLength(41);
+    const swimSvg = within(mounted.container).getByRole('group', { name: '按记忆分轨演进泳道图' });
+    expect(within(swimSvg).getAllByRole('button')).toHaveLength(60);
   });
 });
 
@@ -971,5 +1066,110 @@ describe('Workbench visualization UI interactions', () => {
     expect(within(traceView).getByText(/检测到综合观察包含 1 处历史版本引用/)).toBeTruthy();
     expect(within(traceView).getByText('无可验证引用')).toBeTruthy();
     expect(within(traceView).getByText('综合观察引用 (0)')).toBeTruthy();
+  });
+
+  it('transparently surfaces mixed valid + invalidated synthesis citations in UI & tooltip without wiring invalidated edge (Major-03)', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const xuyangProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', null);
+    const validRec = xuyangProfile.memories.find((m) => m.memory_id === 'MEM-008')!;
+    const invalidatedRec = xuyangProfile.library_memories.find(
+      (m) => m.current.lifecycle_status === 'invalidated',
+    )!;
+
+    const mixedSynthServices: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getCompanySynthesis: async (companyId, asOf) => {
+          const res = await base.query.getCompanySynthesis(companyId, asOf);
+          if (companyId === 'COMP-XUYANG' && res.data) {
+            return {
+              ...res,
+              data: {
+                ...res.data,
+                dimensions: [
+                  {
+                    key: 'mixed_valid_invalidated',
+                    title: '混合引用风险维度',
+                    summary: '同时引用有效集中度记忆与已失效并购传闻。',
+                    highlights: [],
+                    citations: [
+                      {
+                        memory_id: validRec.memory_id,
+                        version: validRec.current.version,
+                        title: validRec.current.title,
+                        category: validRec.current.memory_category,
+                        topic_key: validRec.current.topic_key,
+                        verification_status: validRec.current.verification_status,
+                        risk_status: validRec.current.risk_status,
+                      },
+                      {
+                        memory_id: invalidatedRec.memory_id,
+                        version: invalidatedRec.current.version,
+                        title: invalidatedRec.current.title,
+                        category: invalidatedRec.current.memory_category,
+                        topic_key: invalidatedRec.current.topic_key,
+                        verification_status: invalidatedRec.current.verification_status,
+                        risk_status: invalidatedRec.current.risk_status,
+                      },
+                    ],
+                  },
+                ],
+              },
+            };
+          }
+          return res;
+        },
+      },
+    };
+
+    render(createElement(App, { services: mixedSynthServices }));
+    await user.click(screen.getByRole('button', { name: /企业记忆库.*6 家/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    await user.click(await within(library).findByRole('tab', { name: '溯源脉络' }));
+
+    const traceView = within(library).getByLabelText('记忆溯源脉络视图');
+    // Only the 1 valid edge is wired; the 1 invalidated citation is explicitly disclosed
+    expect(within(traceView).getByText('综合观察引用 (1)')).toBeTruthy();
+    expect(within(traceView).getByText(/检测到综合观察包含 1 处不可验证引用/)).toBeTruthy();
+
+    const synthCol = within(traceView).getByLabelText('溯源列：第六类综合观察');
+    const mixedBtn = within(synthCol).getByRole('button', { name: /混合引用风险维度/ });
+    expect(within(mixedBtn).getByText('不可验证 1')).toBeTruthy();
+    expect(within(mixedBtn).getByText('1 条')).toBeTruthy();
+
+    // Tooltip on focus transparently reports BOTH valid and unverifiable counts
+    fireEvent.focus(mixedBtn);
+    const tooltip = screen.getByRole('tooltip');
+    expect(tooltip.textContent).toContain('同版引用 1 条');
+    expect(tooltip.textContent).toContain('不可验证 1');
+    expect(tooltip.textContent).toContain('已失效');
+    fireEvent.blur(mixedBtn);
+  });
+
+  it('supports keyboard focus tooltips & Enter activation on LiveMemoryActivityVisual write-track SVG nodes', async () => {
+    const user = userEvent.setup();
+    render(createElement(App));
+
+    const input = screen.getByLabelText('向企业研审 Agent 提问或输入新调研信息');
+    await user.type(input, '补充调研记录：旭阳新材 2026Q1 新增两家华东新能源主机厂复合结构件定点');
+    await user.click(screen.getByRole('button', { name: '发送消息' }));
+
+    const rightPanel = screen.getByLabelText('企业记忆面板');
+    const writeTrack = await within(rightPanel).findByLabelText('写轨道：记忆提取与更新判定');
+    const extractNode = within(writeTrack).getByRole('button', { name: /提取候选：主营业务/ });
+
+    // Focus reveals tooltip wired via aria-describedby
+    fireEvent.focus(extractNode);
+    const tooltip = screen.getByRole('tooltip');
+    expect(extractNode.getAttribute('aria-describedby')).toBe(tooltip.getAttribute('id'));
+    expect(tooltip.textContent).toContain('记忆提取');
+
+    // Pressing Enter on the SVG <g role="button"> opens MemoryDetailDrawer
+    fireEvent.keyDown(extractNode, { key: 'Enter' });
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByLabelText('单条记忆版本演进与局部溯源微链')).toBeTruthy();
   });
 });

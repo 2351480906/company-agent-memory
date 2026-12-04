@@ -153,6 +153,13 @@ export interface TraceStaleSynthesisCitation {
   topicLabel: string;
 }
 
+export interface TraceUnverifiableSynthesisCitation {
+  memoryId: string;
+  version: number;
+  topicLabel: string;
+  reason: 'invalidated' | 'unavailable';
+}
+
 export interface TraceSynthesisNode {
   key: string;
   title: string;
@@ -164,6 +171,8 @@ export interface TraceSynthesisNode {
   /** Citations pointing to a different version than the memory's current active version (never wired). */
   staleVersionCitations: TraceStaleSynthesisCitation[];
   /** Citations referencing invalidated or unavailable memories (never wired). */
+  unverifiableCitations: TraceUnverifiableSynthesisCitation[];
+  /** Count of unverifiable citations (always equals unverifiableCitations.length). */
   unverifiableCitationCount: number;
   /** True iff at least one citation strictly matches an active memory at the exact cited version. */
   hasVerifiableCitations: boolean;
@@ -206,6 +215,7 @@ export interface ProvenanceTraceGraphModel {
   focusMemoryCount: number;
   availableInvalidatedCount: number;
   staleSynthesisCitationCount: number;
+  unverifiableSynthesisCitationCount: number;
   effectiveScope: TraceGraphScope;
   fallbackToAllReason: boolean;
 }
@@ -743,17 +753,19 @@ export function buildProvenanceTraceGraph(params: {
   // Strictly enforce exact (memory_id, version) matching; NEVER connect invalidated memories
   // or wire a synthesis citing vN onto a newer/different active version vM!
   const allActiveById = new Map(allActive.map((rec) => [rec.memory_id, rec]));
+  const allInvalidatedById = new Map(allInvalidated.map((rec) => [rec.memory_id, rec]));
   const synthesisNodes: TraceSynthesisNode[] = [];
   const synthesisEdges: TraceMemoryToSynthesisEdge[] = [];
   let staleSynthesisCitationCount = 0;
+  let unverifiableSynthesisCitationCount = 0;
 
   if (synthesis) {
     const dimWithAvgRank = synthesis.dimensions.map((dim) => {
       const seenCitationKeys = new Set<string>();
       const validCitations: typeof dim.citations = [];
       const staleVersionCitations: TraceStaleSynthesisCitation[] = [];
+      const unverifiableCitations: TraceUnverifiableSynthesisCitation[] = [];
       let hiddenValidCitationCount = 0;
-      let unverifiableCitationCount = 0;
 
       for (const ref of dim.citations) {
         const citeKey = `${ref.memory_id}@v${ref.version}`;
@@ -796,11 +808,21 @@ export function buildProvenanceTraceGraph(params: {
           continue;
         }
 
-        // Not present in active memories (e.g., invalidated or missing) -> unverifiable
-        unverifiableCitationCount += 1;
+        // Not present in active memories (e.g., invalidated or missing) -> explicitly tracked, never wired
+        const inv = allInvalidatedById.get(ref.memory_id);
+        unverifiableCitations.push({
+          memoryId: ref.memory_id,
+          version: ref.version,
+          topicLabel:
+            TOPIC_MAP[ref.topic_key]?.label ??
+            (inv ? TOPIC_MAP[inv.current.topic_key]?.label : undefined) ??
+            ref.topic_key,
+          reason: inv ? 'invalidated' : 'unavailable',
+        });
       }
 
       staleSynthesisCitationCount += staleVersionCitations.length;
+      unverifiableSynthesisCitationCount += unverifiableCitations.length;
 
       const ranks = validCitations.map((ref) => memoryRank.get(ref.memory_id) ?? 0);
       const avgRank =
@@ -810,7 +832,7 @@ export function buildProvenanceTraceGraph(params: {
         validCitations,
         hiddenValidCitationCount,
         staleVersionCitations,
-        unverifiableCitationCount,
+        unverifiableCitations,
         avgRank,
       };
     });
@@ -822,7 +844,7 @@ export function buildProvenanceTraceGraph(params: {
       validCitations,
       hiddenValidCitationCount,
       staleVersionCitations,
-      unverifiableCitationCount,
+      unverifiableCitations,
     } of dimWithAvgRank) {
       synthesisNodes.push({
         key: dim.key,
@@ -831,7 +853,8 @@ export function buildProvenanceTraceGraph(params: {
         citedMemoryIds: validCitations.map((ref) => ref.memory_id),
         hiddenValidCitationCount,
         staleVersionCitations,
-        unverifiableCitationCount,
+        unverifiableCitations,
+        unverifiableCitationCount: unverifiableCitations.length,
         hasVerifiableCitations: validCitations.length + hiddenValidCitationCount > 0,
       });
       for (const ref of validCitations) {
@@ -864,6 +887,7 @@ export function buildProvenanceTraceGraph(params: {
     focusMemoryCount: focusCandidates.length,
     availableInvalidatedCount: allInvalidated.length,
     staleSynthesisCitationCount,
+    unverifiableSynthesisCitationCount,
     effectiveScope,
     fallbackToAllReason,
   };

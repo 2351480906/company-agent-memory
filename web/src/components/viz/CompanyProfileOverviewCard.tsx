@@ -208,6 +208,7 @@ export function CompanyProfileOverviewCard({
                         status: slice.status,
                       };
                       const isSelected = isSameProfileChartFocus(focus, target);
+                      const isPreviewed = describedStatus === slice.status;
                       const dimmed = hasVerificationFocus && !isSelected;
                       return (
                         <circle
@@ -217,23 +218,12 @@ export function CompanyProfileOverviewCard({
                           r={radius}
                           fill="none"
                           stroke={slice.strokeVar}
-                          strokeWidth={isSelected ? strokeWidth + 1.8 : strokeWidth}
+                          strokeWidth={isSelected || isPreviewed ? strokeWidth + 1.8 : strokeWidth}
                           strokeDasharray={`${slice.dashLen} ${circumference}`}
                           strokeDashoffset={slice.dashOffset}
                           strokeLinecap="butt"
                           opacity={dimmed ? 0.28 : 1}
                           className="viz-donut-slice"
-                          onClick={() => toggleFocus(target)}
-                          onMouseEnter={(e) =>
-                            setPopover({
-                              anchorRect: e.currentTarget.getBoundingClientRect(),
-                              kicker: '核验状态分布',
-                              title: `${slice.label} · ${slice.count} 条（${slice.pct}%）`,
-                              badges: [{ label: `共 ${verification.total} 条`, tone: slice.badgeTone }],
-                              hint: isSelected ? '点击取消筛选' : '点击筛选下方对应记忆卡片',
-                            })
-                          }
-                          onMouseLeave={() => setPopover(null)}
                         >
                           <title>{`${slice.label}：${slice.count} 条（${slice.pct}%）`}</title>
                         </circle>

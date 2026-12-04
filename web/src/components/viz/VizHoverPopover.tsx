@@ -45,45 +45,45 @@ export function computeClampedPopoverPosition(
   maxHeight: number;
   placement: 'above' | 'below';
 } {
-  const vw = Math.max(320, viewport.width);
-  const vh = Math.max(240, viewport.height);
-  const width = Math.min(POP_WIDTH, vw - VIEWPORT_MARGIN * 2);
+  const vw = viewport.width > 0 ? viewport.width : 1280;
+  const vh = viewport.height > 0 ? viewport.height : 800;
+  const margin = Math.min(VIEWPORT_MARGIN, Math.max(4, Math.floor(Math.min(vw, vh) * 0.04)));
+  const gap = Math.min(ANCHOR_GAP, Math.max(4, Math.floor(vh * 0.03)));
+  const width = Math.max(1, Math.min(POP_WIDTH, vw - margin * 2));
 
   const centerX = anchorRect.left + anchorRect.width / 2;
-  const left = Math.max(
-    VIEWPORT_MARGIN,
-    Math.min(vw - width - VIEWPORT_MARGIN, Math.round(centerX - width / 2)),
-  );
+  const maxLeft = Math.max(margin, vw - width - margin);
+  const left = Math.max(margin, Math.min(maxLeft, Math.round(centerX - width / 2)));
 
-  const spaceAbove = Math.max(0, anchorRect.top - VIEWPORT_MARGIN);
-  const spaceBelow = Math.max(0, vh - anchorRect.bottom - VIEWPORT_MARGIN);
+  const spaceAbove = Math.max(0, anchorRect.top - margin);
+  const spaceBelow = Math.max(0, vh - anchorRect.bottom - margin);
   const naturalHeight = Math.max(48, measuredHeight || DEFAULT_FALLBACK_HEIGHT);
 
   let placement: 'above' | 'below';
-  if (spaceAbove >= naturalHeight + ANCHOR_GAP) {
+  if (spaceAbove >= naturalHeight + gap) {
     placement = 'above';
-  } else if (spaceBelow >= naturalHeight + ANCHOR_GAP) {
+  } else if (spaceBelow >= naturalHeight + gap) {
     placement = 'below';
   } else {
     placement = spaceBelow >= spaceAbove ? 'below' : 'above';
   }
 
   const availableOnSide = placement === 'below' ? spaceBelow : spaceAbove;
-  const maxAllowedInViewport = Math.max(96, vh - VIEWPORT_MARGIN * 2);
-  const maxHeight = Math.min(
-    MAX_POPOVER_HEIGHT,
-    maxAllowedInViewport,
-    Math.max(120, Math.floor(availableOnSide - ANCHOR_GAP)),
+  const maxAllowedInViewport = Math.max(1, vh - margin * 2);
+  const sideBudget = Math.max(
+    Math.min(120, maxAllowedInViewport),
+    Math.floor(availableOnSide - gap),
   );
+  const maxHeight = Math.min(MAX_POPOVER_HEIGHT, maxAllowedInViewport, sideBudget);
   const effectiveHeight = Math.min(naturalHeight, maxHeight);
 
   const rawTop =
     placement === 'below'
-      ? Math.round(anchorRect.bottom + ANCHOR_GAP)
-      : Math.round(anchorRect.top - effectiveHeight - ANCHOR_GAP);
+      ? Math.round(anchorRect.bottom + gap)
+      : Math.round(anchorRect.top - effectiveHeight - gap);
 
-  const maxTop = Math.max(VIEWPORT_MARGIN, vh - effectiveHeight - VIEWPORT_MARGIN);
-  const top = Math.max(VIEWPORT_MARGIN, Math.min(maxTop, rawTop));
+  const maxTop = Math.max(margin, vh - effectiveHeight - margin);
+  const top = Math.max(margin, Math.min(maxTop, rawTop));
 
   return { left, top, width, maxHeight, placement };
 }

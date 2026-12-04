@@ -287,6 +287,12 @@ export function ProvenanceTraceGraph({
         tone: 'disputed',
       });
     }
+    if (dim.unverifiableCitationCount > 0) {
+      badges.push({
+        label: `不可验证 ${dim.unverifiableCitationCount}`,
+        tone: 'invalidated',
+      });
+    }
 
     const staleDetail =
       dim.staleVersionCitations.length > 0
@@ -294,7 +300,16 @@ export function ProvenanceTraceGraph({
             .map((s) => `${s.topicLabel} 引v${s.citedVersion}/现v${s.currentVersion}`)
             .join('；')}）`
         : '';
-    const unverifiableDetail =
+    const unverifiableListDetail =
+      dim.unverifiableCitations.length > 0
+        ? `（不可验证引用未连线 ${dim.unverifiableCitationCount} 条：${dim.unverifiableCitations
+            .map(
+              (u) =>
+                `${u.topicLabel} v${u.version}（${u.reason === 'invalidated' ? '已失效' : '暂不可用'}）`,
+            )
+            .join('；')}）`
+        : '';
+    const zeroVerifiableDetail =
       !dim.hasVerifiableCitations
         ? '当前无与有效记忆精确版本匹配的引用依据，不绘制溯源连线。'
         : '';
@@ -303,7 +318,9 @@ export function ProvenanceTraceGraph({
       kicker: '第六类综合观察 · 非正式记忆',
       title: dim.title,
       badges,
-      summary: [dim.summary, staleDetail, unverifiableDetail].filter(Boolean).join(' '),
+      summary: [dim.summary, staleDetail, unverifiableListDetail, zeroVerifiableDetail]
+        .filter(Boolean)
+        .join(' '),
       hint: dim.citedMemoryIds.length > 0
         ? isPinned
           ? '点击解除锁定'
@@ -407,10 +424,21 @@ export function ProvenanceTraceGraph({
           </div>
         )}
 
-        {model.staleSynthesisCitationCount > 0 && (
+        {(model.staleSynthesisCitationCount > 0 || model.unverifiableSynthesisCitationCount > 0) && (
           <div className="viz-trace-stale-note" role="note">
             <span>
-              检测到综合观察包含 {model.staleSynthesisCitationCount} 处历史版本引用，为防止错连至新版本已断开对应连线。
+              检测到综合观察包含{' '}
+              {[
+                model.staleSynthesisCitationCount > 0
+                  ? `${model.staleSynthesisCitationCount} 处历史版本引用`
+                  : '',
+                model.unverifiableSynthesisCitationCount > 0
+                  ? `${model.unverifiableSynthesisCitationCount} 处不可验证引用（已失效或暂不可用）`
+                  : '',
+              ]
+                .filter(Boolean)
+                .join('、')}
+              ，为防止错连已断开对应连线。
             </span>
             {onGenerateSynthesis && (
               <button
@@ -695,15 +723,22 @@ export function ProvenanceTraceGraph({
                       <span className="viz-trace-badges">
                         {isUnverifiable ? (
                           <span className="status-badge tone-invalidated">无可验证引用</span>
-                        ) : hasStale ? (
-                          <span className="status-badge tone-pending">
-                            旧版未连 {dim.staleVersionCitations.length}
-                          </span>
-                        ) : null}
-                        {!isUnverifiable && (
-                          <span className="viz-trace-slim-meta">
-                            {dim.citedMemoryIds.length} 条
-                          </span>
+                        ) : (
+                          <>
+                            {hasStale && (
+                              <span className="status-badge tone-pending">
+                                旧版未连 {dim.staleVersionCitations.length}
+                              </span>
+                            )}
+                            {dim.unverifiableCitationCount > 0 && (
+                              <span className="status-badge tone-invalidated">
+                                不可验证 {dim.unverifiableCitationCount}
+                              </span>
+                            )}
+                            <span className="viz-trace-slim-meta">
+                              {dim.citedMemoryIds.length} 条
+                            </span>
+                          </>
                         )}
                       </span>
                     </button>
