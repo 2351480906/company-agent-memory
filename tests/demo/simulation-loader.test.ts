@@ -11,6 +11,11 @@ import {
   getSourceProvenancePrefix,
   parseSimulationBundleJson,
 } from '../../web/src/services/simulation-loader.js';
+import {
+  compareUtcTimestamps,
+  isValidUtcMillis,
+  parseStrictUtcMillis,
+} from '../../web/src/services/validation.js';
 import type { CompanyDataset } from '../../web/src/services/demo-data.js';
 
 TURN_ANIMATION_CONFIG.recallDelayMs = 0;
@@ -400,6 +405,34 @@ describe('Local-only simulation JSON loader & strict V1.3 contract validation', 
     const brokenRef = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
     brokenRef.companies[0].memory_histories['SIM-MEM-01'][0].source_refs[0].anchor = 'MISSING-99';
     expect(() => parseSimulationBundleJson(JSON.stringify(brokenRef))).toThrow(/不存在的来源锚点/);
+
+    // V1.3 strict UTC millisecond precision & calendar validity (Round-2 Major-1)
+    expect(isValidUtcMillis('2026-03-10T12:00:00.000Z')).toBe(true);
+    expect(isValidUtcMillis('2024-02-29T23:59:59.999Z')).toBe(true);
+    expect(isValidUtcMillis('2026-03-10T12:00:00Z')).toBe(false);
+    expect(isValidUtcMillis('2026-02-31T00:00:00.000Z')).toBe(false);
+    expect(isValidUtcMillis('2026-02-29T00:00:00.000Z')).toBe(false);
+    expect(parseStrictUtcMillis('2026-02-31T00:00:00.000Z')).toBeNull();
+    // Numeric millisecond comparison prevents mixed-precision lexicographical inversion
+    expect(compareUtcTimestamps('2026-03-10T12:00:00Z', '2026-03-10T12:00:00.500Z')).toBeLessThan(0);
+
+    // Loader rejects timestamps lacking .SSS millisecond precision
+    const noMillis = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    noMillis.companies[0].memory_histories['SIM-MEM-01'][0].changed_at = '2026-01-20T12:00:00Z';
+    noMillis.companies[0].events[1].changed_at = '2026-01-20T12:00:00Z';
+    expect(() => parseSimulationBundleJson(JSON.stringify(noMillis))).toThrow(/UTC 毫秒时间戳契约/);
+
+    // Loader rejects rolled-over invalid calendar date (2026-02-31)
+    const badCalendar = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    badCalendar.companies[0].sources[0].available_at = '2026-02-31T00:00:00.000Z';
+    expect(() => parseSimulationBundleJson(JSON.stringify(badCalendar))).toThrow(/有效日历日期/);
+
+    // Loader rejects historical snapshot referencing a source segment arriving 500ms later
+    const futureSource = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    futureSource.companies[0].sources[0].segments[0].available_at = '2026-01-20T12:00:00.500Z';
+    futureSource.companies[0].memory_histories['SIM-MEM-01'][0].changed_at = '2026-01-20T12:00:00.000Z';
+    futureSource.companies[0].events[1].changed_at = '2026-01-20T12:00:00.000Z';
+    expect(() => parseSimulationBundleJson(JSON.stringify(futureSource))).toThrow(/时间一致性错误/);
   });
 
   it('blocks future after_snapshot leakage in DemoMemoryClient.listMemoryEvents even on tampered in-memory datasets', () => {

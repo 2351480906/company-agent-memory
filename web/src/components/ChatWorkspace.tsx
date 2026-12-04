@@ -156,7 +156,8 @@ export function ChatWorkspace({
   const boundCompanyId = session.mentioned_company_ids.length === 1 ? session.mentioned_company_ids[0] : null;
 
   const activeSuggestions = (() => {
-    const isDefaultDemo = companies.some((c) => c.company_id === 'COMP-XUYANG');
+    if (readOnlyResearch && companies.length === 0) return [];
+    const isDefaultDemo = !readOnlyResearch && companies.some((c) => c.company_id === 'COMP-XUYANG');
     if (isDefaultDemo || companies.length === 0) return HOME_SUGGESTIONS;
     const first = companies[0]!;
     const second = companies[1];

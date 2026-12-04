@@ -15,7 +15,7 @@ import {
   type VerificationStatus,
 } from '../services/taxonomy.js';
 import { resolveRelatedMemoryRecords } from '../services/viz-metrics.js';
-import { getSourceProvenancePrefix } from '../services/simulation-loader.js';
+import { getSourceProvenancePrefix } from '../services/source-provenance.js';
 import { formatMemoryBusinessTime, validateMemoryEditContent } from '../services/validation.js';
 import { ChevronRightIcon, CloseIcon, EditIcon, ExternalLinkIcon } from './Icons.js';
 import { FourDimStatusBadges } from './StatusBadges.js';

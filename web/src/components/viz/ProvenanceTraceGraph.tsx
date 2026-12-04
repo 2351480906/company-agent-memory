@@ -13,7 +13,7 @@ import {
   type TraceSynthesisNode,
 } from '../../services/viz-metrics.js';
 import { SourceKindTag } from '../SourceProvenanceView.js';
-import { getSourceProvenancePrefix } from '../../services/simulation-loader.js';
+import { getSourceProvenancePrefix } from '../../services/source-provenance.js';
 import { ExternalLinkIcon, SynthesisIcon } from '../Icons.js';
 import { VizHoverPopover, type VizPopoverBadge, type VizPopoverData } from './VizHoverPopover.js';
 

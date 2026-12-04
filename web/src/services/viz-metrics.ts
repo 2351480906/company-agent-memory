@@ -32,7 +32,7 @@ import {
   type TrackingStatus,
   type VerificationStatus,
 } from './taxonomy.js';
-import { isTimestampAtOrBefore } from './validation.js';
+import { compareUtcTimestamps, isTimestampAtOrBefore } from './validation.js';
 
 export interface VerificationBreakdown {
   total: number;
@@ -2317,6 +2317,7 @@ export interface ExecutiveBriefModel {
   highlights: BriefBulletItem[];
   risksAndConcerns: BriefBulletItem[];
   followupText: string;
+  followupOrigin: 'formal_memory' | 'company_synthesis' | 'empty';
   cutoffLabel: string;
   activeCount: number;
   verifiedCount: number;
@@ -2564,10 +2565,11 @@ export function buildExecutiveBriefModel(
       ),
     );
   }
+  // Strictly keep 6th-category synthesis out of the formal overallPosture text
   const overallPosture =
     postureParts.length > 0
       ? postureParts.join('')
-      : synthesis?.overall_stance || profile.company.summary || '当前时点暂无足够已核实归档记忆。';
+      : profile.company.summary || '当前时点暂无足够已核实归档记忆。';
 
   // 3. Core Highlights (strictly requires verification_status === 'verified'; excludes disputed, active risk, terminated, negative)
   const highlightTopicOrder = [
@@ -2653,18 +2655,24 @@ export function buildExecutiveBriefModel(
     };
   });
 
-  // 5. Follow-up summary
+  // 5. Follow-up summary (explicitly distinguish archived tracking memories vs derived AI suggestions)
   const followupSources = openTrackingList.length > 0 ? openTrackingList : closedTrackingList;
-  const followupText =
-    followupSources.length > 0
-      ? followupSources
-          .slice(0, 2)
-          .map(
-            (r) =>
-              `${stripBracketTag(r.current.impression ?? r.current.title)}${verificationQualifier(r.current.verification_status)}`,
-          )
-          .join('；')
-      : synthesis?.followup_directions[0] ?? '当前暂无未结持续跟踪事项，持续关注定期报告与重大公告披露。';
+  const hasFormalFollowup = followupSources.length > 0;
+  const synthesisFollowup = !hasFormalFollowup ? synthesis?.followup_directions[0]?.trim() : undefined;
+  const followupOrigin: ExecutiveBriefModel['followupOrigin'] = hasFormalFollowup
+    ? 'formal_memory'
+    : synthesisFollowup
+      ? 'company_synthesis'
+      : 'empty';
+  const followupText = hasFormalFollowup
+    ? followupSources
+        .slice(0, 2)
+        .map(
+          (r) =>
+            `${stripBracketTag(r.current.impression ?? r.current.title)}${verificationQualifier(r.current.verification_status)}`,
+        )
+        .join('；')
+    : synthesisFollowup || '当前暂无未结持续跟踪事项，持续关注定期报告与重大公告披露。';
 
   const metrics = computeProfileVizMetrics(profile);
 
@@ -2676,6 +2684,7 @@ export function buildExecutiveBriefModel(
     highlights,
     risksAndConcerns,
     followupText,
+    followupOrigin,
     cutoffLabel: formatMonthCutoff(profile.as_of, profile.company.latest_cutoff_label),
     activeCount: metrics.activeTotal,
     verifiedCount: metrics.verification.verified,
@@ -2943,7 +2952,7 @@ export function getVisibleAsOfSelectOptions(
       if (a.value === null && b.value === null) return 0;
       if (a.value === null) return -1;
       if (b.value === null) return 1;
-      return b.value.localeCompare(a.value);
+      return compareUtcTimestamps(b.value, a.value);
     });
   }
 
@@ -2962,7 +2971,7 @@ export function getVisibleAsOfSelectOptions(
   }
 
   const historicalDesc = [...historicalMap.values()].sort((a, b) =>
-    (b.value ?? '').localeCompare(a.value ?? ''),
+    compareUtcTimestamps(b.value ?? '', a.value ?? ''),
   );
   return [
     { value: null, label: '返回当前最新', description: '' },
@@ -2996,12 +3005,12 @@ export function buildAsOfTimelineBarModel(
     presets = filtered;
   }
 
-  // Sort earliest -> latest (with value === null pinned at the rightmost position when viewing latest)
+  // Sort earliest -> latest by numeric epoch milliseconds (value === null pinned rightmost when viewing latest)
   presets.sort((a, b) => {
     if (a.value === null && b.value === null) return 0;
     if (a.value === null) return 1;
     if (b.value === null) return -1;
-    return a.value.localeCompare(b.value);
+    return compareUtcTimestamps(a.value, b.value);
   });
 
   return presets.map((preset) => {

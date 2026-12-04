@@ -8,8 +8,10 @@ import type {
   MemoryRecordView,
   SourceDocumentView,
 } from '../services/memory-client.js';
-import { getSourceProvenancePrefix } from '../services/simulation-loader.js';
-import { resolveAnchorFromSources } from '../services/workbench-services.js';
+import {
+  getSourceProvenancePrefix,
+  resolveAnchorFromSources,
+} from '../services/source-provenance.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,

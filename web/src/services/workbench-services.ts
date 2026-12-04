@@ -8,12 +8,13 @@
 import { DemoMemoryClient, demoMemoryClient, WorkbenchDomainError } from './demo-memory-client.js';
 import type {
   CompanyCardSummaryView,
-  ResolvedAnchor,
   ServiceResult,
-  SourceDocumentView,
   WorkbenchServices,
 } from './memory-client.js';
 import { parseSimulationBundleJson } from './simulation-loader.js';
+import { resolveAnchorFromSources } from './source-provenance.js';
+
+export { resolveAnchorFromSources };
 
 function abortedResult<T>(): ServiceResult<T> {
   return {
@@ -46,18 +47,6 @@ function wrapSync<T>(fn: () => T, signal?: AbortSignal): Promise<ServiceResult<T
       },
     });
   }
-}
-
-/** Pure helper to resolve an anchor strictly within already as_of-filtered sources. */
-export function resolveAnchorFromSources(
-  sources: readonly SourceDocumentView[],
-  anchor: string,
-): ResolvedAnchor | undefined {
-  for (const source of sources) {
-    const segment = source.segments.find((item) => item.anchor === anchor);
-    if (segment) return { source, segment };
-  }
-  return undefined;
 }
 
 export function createDemoWorkbenchServices(

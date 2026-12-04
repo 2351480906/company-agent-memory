@@ -3974,6 +3974,23 @@
   vertical-align: middle;
 }
 
+.exec-brief-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.status-badge.tone-synth {
+  background: var(--synth-bg);
+  color: var(--synth-text);
+  border-color: var(--synth-border);
+}
+
+.dossier-tracking-group.is-unassigned .dossier-tracking-group-head {
+  color: var(--st-pending-fg);
+}
+
 .exec-brief-synth-section {
   display: flex;
   flex-direction: column;

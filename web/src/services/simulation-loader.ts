@@ -39,9 +39,18 @@ import {
   type TrackingStatus,
   type VerificationStatus,
 } from './taxonomy.js';
-import { isValidReportPeriod } from './validation.js';
+import {
+  compareUtcTimestamps,
+  isValidReportPeriod,
+  parseStrictUtcMillis,
+} from './validation.js';
+import {
+  classifySourceProvenance,
+  getSourceProvenancePrefix,
+} from './source-provenance.js';
 
 export type { LocalSimulationStatus };
+export { classifySourceProvenance, getSourceProvenancePrefix };
 
 export interface ParsedSimulationBundle {
   datasets: CompanyDataset[];
@@ -70,8 +79,6 @@ const VALID_ACTIONS = new Set<string>(Object.keys(EVENT_ACTION_LABELS));
 const VALID_SUBTYPES = new Set<string>(Object.keys(EVENT_SUBTYPE_LABELS));
 const VALID_ROLES = new Set<NonNullable<SourceSegmentView['role']>>(['user', 'assistant', 'system', 'tool']);
 const VALID_ACTOR_TYPES = new Set<MemoryEventView['actor']['type']>(['system', 'agent', 'human']);
-
-const UTC_ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -106,8 +113,10 @@ function asNullableString(value: unknown, fieldPath: string): string | null {
 
 function asUtcTimestamp(value: unknown, fieldPath: string): string {
   const str = asNonEmptyString(value, fieldPath);
-  if (!UTC_ISO_RE.test(str) || Number.isNaN(Date.parse(str))) {
-    throw new Error(`数据包字段不是合法 UTC 时间戳（YYYY-MM-DDTHH:mm:ss(.sss)Z）：${fieldPath}`);
+  if (parseStrictUtcMillis(str) === null) {
+    throw new Error(
+      `数据包字段不符合 V1.3 冻结 UTC 毫秒时间戳契约（YYYY-MM-DDTHH:mm:ss.SSSZ 且须为有效日历日期）：${fieldPath}=${str}`,
+    );
   }
   return str;
 }
@@ -165,51 +174,6 @@ function parseOptionalBoolean(value: unknown, fieldPath: string): boolean | unde
     throw new Error(`数据包布尔字段类型无效：${fieldPath}`);
   }
   return value;
-}
-
-/**
- * Classifies source provenance strictly from structured `data_origin` and `synthetic` metadata.
- * Free-text `synthetic_note` can NEVER override a synthetic or unknown classification to appear real.
- *
- * For legacy sources without structured fields (built-in demo-data.ts or trusted backend HTTP responses):
- * - Non-empty `synthetic_note` is treated strictly as `'synthetic'`.
- * - Empty `synthetic_note` is only treated as `'real_disclosure'` when no external bundle flagged `'unknown'`.
- */
-export function classifySourceProvenance(
-  source: Pick<SourceDocumentView, 'data_origin' | 'synthetic' | 'synthetic_note'>,
-): SourceDataOrigin {
-  if (source.synthetic === true || source.data_origin === 'synthetic') {
-    return 'synthetic';
-  }
-  if (source.data_origin === 'real_disclosure' && source.synthetic === false) {
-    return 'real_disclosure';
-  }
-  if (source.data_origin === 'unknown') {
-    return 'unknown';
-  }
-  if (source.data_origin !== undefined || source.synthetic !== undefined) {
-    return 'unknown';
-  }
-  // Structured fields omitted (built-in demo-data.ts or trusted HTTP backend)
-  if (typeof source.synthetic_note === 'string' && source.synthetic_note.trim().length > 0) {
-    return 'synthetic';
-  }
-  return 'real_disclosure';
-}
-
-/**
- * Deterministic display prefix for source titles across provenance views, drawers, and exports.
- * - Synthetic/demo sources ALWAYS display `【虚构材料】` regardless of free-text notes.
- * - External sources without explicit structured real-disclosure provenance display `【来源待核验】`.
- * - Only structurally verified real disclosures (or trusted backend docs with empty synthetic_note) return `''`.
- */
-export function getSourceProvenancePrefix(
-  source: Pick<SourceDocumentView, 'data_origin' | 'synthetic' | 'synthetic_note'>,
-): '【虚构材料】' | '【来源待核验】' | '' {
-  const origin = classifySourceProvenance(source);
-  if (origin === 'synthetic') return '【虚构材料】';
-  if (origin === 'unknown') return '【来源待核验】';
-  return '';
 }
 
 function resolveBundleProvenance(meta: Record<string, unknown>): {
@@ -706,9 +670,12 @@ function validateAndNormalizeCompanyDataset(
         if (!sameSourceRef(registered.segment.source_ref, ref)) {
           throw new Error(`记忆快照 source_ref 与来源片段定义不一致：${refPath}`);
         }
-        if (registered.segment.available_at > changedAt) {
+        if (
+          compareUtcTimestamps(registered.segment.available_at, changedAt) > 0 ||
+          compareUtcTimestamps(registered.source.available_at, changedAt) > 0
+        ) {
           throw new Error(
-            `时间一致性错误：${refPath} 引用了晚于快照时间 ${changedAt} 才收录的来源片段 ${anchor}（${registered.segment.available_at}）。`,
+            `时间一致性错误：${refPath} 引用了晚于快照时间 ${changedAt} 才收录的来源片段 ${anchor}（segment=${registered.segment.available_at}, source=${registered.source.available_at}）。`,
           );
         }
         return { marker, anchor, ref };
@@ -771,7 +738,7 @@ function validateAndNormalizeCompanyDataset(
       }
       if (i > 0) {
         const prev = versionsAsc[i - 1]!;
-        if (snap.changed_at < prev.changed_at) {
+        if (compareUtcTimestamps(snap.changed_at, prev.changed_at) < 0) {
           throw new Error(
             `记忆 ${memId} 版本时间倒挂：v${snap.version}（${snap.changed_at}）早于 v${prev.version}（${prev.changed_at}）。`,
           );
@@ -850,7 +817,7 @@ function validateAndNormalizeCompanyDataset(
     if (!afterSnap) {
       throw new Error(`演进事件目标版本不存在：${evtPath} ${memoryId}@v${toVersion}`);
     }
-    if (afterSnap.changed_at !== changedAt) {
+    if (compareUtcTimestamps(afterSnap.changed_at, changedAt) !== 0) {
       throw new Error(
         `事件与目标快照时间不一致：${evtPath} changed_at(${changedAt}) != ${memoryId}@v${toVersion}.changed_at(${afterSnap.changed_at})。`,
       );
@@ -861,7 +828,7 @@ function validateAndNormalizeCompanyDataset(
       if (!beforeSnap) {
         throw new Error(`演进事件前置版本不存在：${evtPath} ${memoryId}@v${fromVersion}`);
       }
-      if (beforeSnap.changed_at > changedAt) {
+      if (compareUtcTimestamps(beforeSnap.changed_at, changedAt) > 0) {
         throw new Error(
           `事件与前置快照时间倒挂：${evtPath} ${memoryId}@v${fromVersion}(${beforeSnap.changed_at}) 晚于事件时间(${changedAt})。`,
         );
@@ -886,8 +853,17 @@ function validateAndNormalizeCompanyDataset(
         ? []
         : asStringArray(rawEvt.evidence_anchors, `${evtPath}.evidence_anchors`);
     for (const anchor of evidenceAnchors) {
-      if (!anchorRegistry.has(anchor)) {
+      const registered = anchorRegistry.get(anchor);
+      if (!registered) {
         throw new Error(`演进事件引用了不存在的来源锚点：${evtPath}.evidence_anchors=${anchor}`);
+      }
+      if (
+        compareUtcTimestamps(registered.segment.available_at, changedAt) > 0 ||
+        compareUtcTimestamps(registered.source.available_at, changedAt) > 0
+      ) {
+        throw new Error(
+          `时间一致性错误：${evtPath} 引用了晚于事件时间 ${changedAt} 的来源锚点 ${anchor}。`,
+        );
       }
     }
 
@@ -915,8 +891,10 @@ function validateAndNormalizeCompanyDataset(
     };
   });
 
-  // Sort events newest-first deterministically
-  events.sort((a, b) => b.changed_at.localeCompare(a.changed_at) || b.to_version - a.to_version);
+  // Sort events newest-first deterministically by numeric epoch milliseconds
+  events.sort(
+    (a, b) => compareUtcTimestamps(b.changed_at, a.changed_at) || b.to_version - a.to_version,
+  );
 
   const rawQuestions = asOptionalStringArray(raw.quick_questions);
   const quickQuestions =

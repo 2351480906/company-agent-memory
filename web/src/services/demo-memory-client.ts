@@ -37,7 +37,7 @@ import type {
   WorkbenchError,
   WorkbenchErrorCode,
 } from './memory-client.js';
-import { getSourceProvenancePrefix } from './simulation-loader.js';
+import { getSourceProvenancePrefix } from './source-provenance.js';
 import { buildCompanySynthesisFromProfile } from './synthesis-builder.js';
 import {
   CATEGORY_MAP,

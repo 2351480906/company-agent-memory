@@ -48,7 +48,8 @@ export function CompanyCoverageMatrix({
   if (matrix.rows.length === 0) return null;
 
   const rowCount = matrix.rows.length;
-  const colCount = 1 + (matrix.rows[0]?.cells.length ?? 0);
+  // Cover ALL visible columns in every grid row: company rowheader + 5 categories + P0 coverage + alert column
+  const colCount = 1 + (matrix.rows[0]?.cells.length ?? 0) + 2;
 
   const registerGridCell = (rowIdx: number, colIdx: number) => (el: HTMLElement | null) => {
     const key = `${rowIdx}:${colIdx}`;
@@ -357,32 +358,88 @@ export function CompanyCoverageMatrix({
                       );
                     })}
 
-                    <td className="viz-matrix-p0-cell">
-                      <span className="viz-matrix-p0-num">
-                        {row.coreCovered}/{row.coreTotal}
-                      </span>
-                      <span className="viz-matrix-p0-bar" aria-hidden="true">
-                        <span style={{ width: `${row.corePct}%` }} />
-                      </span>
-                    </td>
+                    {(() => {
+                      const p0ColIdx = 1 + row.cells.length;
+                      const alertColIdx = p0ColIdx + 1;
+                      const isP0Focused = safeFocusedRow === rowIdx && safeFocusedCol === p0ColIdx;
+                      const isAlertFocused = safeFocusedRow === rowIdx && safeFocusedCol === alertColIdx;
+                      const alertParts = [
+                        row.disputedCount > 0 ? `争议 ${row.disputedCount}` : null,
+                        row.riskCount > 0 ? `风险 ${row.riskCount}` : null,
+                        row.dataIncomplete ? '数据不完整' : null,
+                      ].filter(Boolean);
+                      const alertAria = `${row.companyName} 关注提示：${alertParts.length > 0 ? alertParts.join('，') : '无异常'}`;
+                      return (
+                        <>
+                          <td
+                            ref={registerGridCell(rowIdx, p0ColIdx)}
+                            role="gridcell"
+                            tabIndex={isP0Focused ? 0 : -1}
+                            className="viz-matrix-p0-cell"
+                            aria-label={`${row.companyName} 核心 P0 覆盖 ${row.coreCovered}/${row.coreTotal}（${row.corePct}%）`}
+                            onClick={() => {
+                              setFocusedCoord({ row: rowIdx, col: p0ColIdx });
+                              clearPopover();
+                              onSelectCompany(row.companyId);
+                            }}
+                            onKeyDown={(e) =>
+                              handleGridKeyDown(e, rowIdx, p0ColIdx, () => onSelectCompany(row.companyId))
+                            }
+                            onFocus={() => {
+                              setFocusedCoord({ row: rowIdx, col: p0ColIdx });
+                              onHoverCompany?.(row.companyId);
+                            }}
+                          >
+                            <span className="viz-matrix-p0-num">
+                              {row.coreCovered}/{row.coreTotal}
+                            </span>
+                            <span className="viz-matrix-p0-bar" aria-hidden="true">
+                              <span style={{ width: `${row.corePct}%` }} />
+                            </span>
+                          </td>
 
-                    <td className="viz-matrix-alert-cell">
-                      {row.disputedCount > 0 || row.riskCount > 0 || row.dataIncomplete ? (
-                        <span className="viz-matrix-alert-dots">
-                          {row.disputedCount > 0 && (
-                            <span className="viz-matrix-tag is-disputed">争议{row.disputedCount}</span>
-                          )}
-                          {row.riskCount > 0 && (
-                            <span className="viz-matrix-tag is-risk">风险{row.riskCount}</span>
-                          )}
-                          {row.dataIncomplete && (
-                            <span className="viz-matrix-tag is-incomplete">数据不完整</span>
-                          )}
-                        </span>
-                      ) : (
-                        <span className="viz-matrix-clean">—</span>
-                      )}
-                    </td>
+                          <td
+                            ref={registerGridCell(rowIdx, alertColIdx)}
+                            role="gridcell"
+                            tabIndex={isAlertFocused ? 0 : -1}
+                            className="viz-matrix-alert-cell"
+                            aria-label={alertAria}
+                            onClick={() => {
+                              setFocusedCoord({ row: rowIdx, col: alertColIdx });
+                              clearPopover();
+                              onSelectCompany(row.companyId);
+                            }}
+                            onKeyDown={(e) =>
+                              handleGridKeyDown(e, rowIdx, alertColIdx, () =>
+                                onSelectCompany(row.companyId),
+                              )
+                            }
+                            onFocus={() => {
+                              setFocusedCoord({ row: rowIdx, col: alertColIdx });
+                              onHoverCompany?.(row.companyId);
+                            }}
+                          >
+                            {row.disputedCount > 0 || row.riskCount > 0 || row.dataIncomplete ? (
+                              <span className="viz-matrix-alert-dots">
+                                {row.disputedCount > 0 && (
+                                  <span className="viz-matrix-tag is-disputed">
+                                    争议{row.disputedCount}
+                                  </span>
+                                )}
+                                {row.riskCount > 0 && (
+                                  <span className="viz-matrix-tag is-risk">风险{row.riskCount}</span>
+                                )}
+                                {row.dataIncomplete && (
+                                  <span className="viz-matrix-tag is-incomplete">数据不完整</span>
+                                )}
+                              </span>
+                            ) : (
+                              <span className="viz-matrix-clean">—</span>
+                            )}
+                          </td>
+                        </>
+                      );
+                    })()}
                   </tr>
                 );
               })}

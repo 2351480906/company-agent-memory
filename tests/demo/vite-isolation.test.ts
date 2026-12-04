@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { build as viteBuild } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   createLocalSimulationMiddleware,
@@ -180,4 +181,54 @@ describe('Production read-only mode & dev-only local loader isolation (Major-3)'
     expect(rOk.res.headers['x-local-simulation-status']).toBe('ok');
     expect(JSON.parse(rOk.res.body)).toEqual({ ok: true });
   });
+
+  it('completely eliminates DemoMemoryClient and demo-data.ts from read-only production builds (Round-2 Major-2)', async () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..', '..');
+
+    // 1. Static source dependency audit: production entry & UI shell must never statically import demo modules
+    const prodShellFiles = [
+      'web/src/main.tsx',
+      'web/src/App.tsx',
+      'web/src/components/RightMemoryPanel.tsx',
+      'web/src/components/MemoryLibraryWorkspace.tsx',
+      'web/src/components/MemoryDetailDrawer.tsx',
+      'web/src/components/SourceProvenanceView.tsx',
+      'web/src/components/viz/ProvenanceTraceGraph.tsx',
+    ];
+    for (const relPath of prodShellFiles) {
+      const content = fs.readFileSync(path.join(repoRoot, relPath), 'utf-8');
+      const staticImportMatches = content.match(
+        /^\s*import\s+(?:[\w*{},\s]+from\s+)?['"][^'"]+['"];?/gm,
+      ) ?? [];
+      for (const stmt of staticImportMatches) {
+        expect(stmt).not.toMatch(/\/(?:workbench-services|demo-memory-client|demo-data|simulation-loader)(?:\.js|\.ts)?['"]/);
+      }
+    }
+
+    // 2. Real Vite readonly build artifact verification: ZERO demo-data chunk & ZERO demo symbols in dist
+    const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'readonly-dist-'));
+    tempDirs.push(outDir);
+    await viteBuild({
+      configFile: path.join(repoRoot, 'vite.config.ts'),
+      mode: 'readonly',
+      logLevel: 'silent',
+      build: {
+        outDir,
+        emptyOutDir: true,
+      },
+    });
+
+    const assetFiles = fs.readdirSync(path.join(outDir, 'assets')).filter((f) => f.endsWith('.js'));
+    expect(assetFiles.length).toBeGreaterThan(0);
+    expect(assetFiles.some((f) => /demo-data/i.test(f))).toBe(false);
+
+    const combinedJs = assetFiles
+      .map((f) => fs.readFileSync(path.join(outDir, 'assets', f), 'utf-8'))
+      .join('\n');
+    expect(combinedJs).not.toContain('DemoMemoryClient');
+    expect(combinedJs).not.toContain('DEMO_COMPANIES');
+    expect(combinedJs).not.toContain('DEMO-890001');
+    expect(combinedJs).not.toContain('WorkbenchDomainError');
+    expect(combinedJs).not.toContain('parseSimulationBundleJson');
+  }, 30000);
 });

@@ -3,11 +3,12 @@ import { createRoot } from 'react-dom/client';
 import App from './App.js';
 import { createHttpWorkbenchServices } from './services/http-workbench-services.js';
 import { resolveRuntimeWorkbenchMode } from './services/runtime-mode.js';
-import { defaultWorkbenchServices } from './services/workbench-services.js';
 import './styles/tokens.css';
 import './styles/layout.css';
 import './styles/components.css';
 import './styles/viz.css';
+
+declare const __WORKBENCH_BUILD_MODE__: 'local' | 'demo' | undefined;
 
 const runtimeMode = resolveRuntimeWorkbenchMode({
   isProd: Boolean(import.meta.env.PROD),
@@ -15,11 +16,22 @@ const runtimeMode = resolveRuntimeWorkbenchMode({
   envWorkbenchMode: import.meta.env.VITE_WORKBENCH_MODE,
 });
 
-const services =
-  runtimeMode === 'local' ? createHttpWorkbenchServices() : defaultWorkbenchServices;
+const root = createRoot(document.getElementById('root')!);
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <App services={services} />
-  </StrictMode>,
-);
+// Compile-time dead-code elimination ensures read-only production builds (`--mode readonly` /
+// `VITE_WORKBENCH_MODE=local`) NEVER include DemoMemoryClient, workbench-services, or demo-data.ts.
+if (__WORKBENCH_BUILD_MODE__ === 'local' || runtimeMode === 'local') {
+  root.render(
+    <StrictMode>
+      <App services={createHttpWorkbenchServices()} />
+    </StrictMode>,
+  );
+} else {
+  void import('./services/workbench-services.js').then(({ defaultWorkbenchServices }) => {
+    root.render(
+      <StrictMode>
+        <App services={defaultWorkbenchServices} />
+      </StrictMode>,
+    );
+  });
+}

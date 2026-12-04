@@ -20,10 +20,7 @@ import type {
   SourceDocumentView,
   WorkbenchServices,
 } from './services/memory-client.js';
-import {
-  defaultWorkbenchServices,
-  resolveAnchorFromSources,
-} from './services/workbench-services.js';
+import { resolveAnchorFromSources } from './services/source-provenance.js';
 import {
   fetchJsonWithTimeout,
   formatHttpError,
@@ -32,7 +29,7 @@ import {
   type LocalPreviewState,
 } from './services/pdf-upload.js';
 import { EVENT_SUBTYPE_LABELS, isActiveRisk, TOPIC_MAP } from './services/taxonomy.js';
-import { isTimestampAtOrBefore } from './services/validation.js';
+import { compareUtcTimestamps, isTimestampAtOrBefore } from './services/validation.js';
 import { LeftSessionSidebar } from './components/LeftSessionSidebar.js';
 import { ChatWorkspace } from './components/ChatWorkspace.js';
 import { RightMemoryPanel, type PanelMode, type PanelTab } from './components/RightMemoryPanel.js';
@@ -220,10 +217,10 @@ function createEmptyBundle(
 }
 
 export interface AppProps {
-  services?: WorkbenchServices | undefined;
+  services: WorkbenchServices;
 }
 
-function App({ services = defaultWorkbenchServices }: AppProps) {
+function App({ services }: AppProps) {
   const initialSnapshot = useMemo(() => services.getInitialSnapshot?.() ?? null, [services]);
 
   const [companies, setCompanies] = useState<CompanyOverview[]>(
@@ -472,7 +469,9 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       if (cutoff === null && profileResult && shouldMergeEventPresets) {
         eventPresetCacheRef.current.set(
           companyId,
-          [...new Set(events.map((event) => event.changed_at))].sort((a, b) => b.localeCompare(a)),
+          [...new Set(events.map((event) => event.changed_at))].sort((a, b) =>
+            compareUtcTimestamps(b, a),
+          ),
         );
       }
       const cachedEventTimes = shouldMergeEventPresets
@@ -505,7 +504,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
                 return [...presets.values()].sort((a, b) => {
                   if (a.value === null) return -1;
                   if (b.value === null) return 1;
-                  return b.value.localeCompare(a.value);
+                  return compareUtcTimestamps(b.value, a.value);
                 });
               })(),
             },

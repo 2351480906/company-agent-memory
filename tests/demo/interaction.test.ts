@@ -4,7 +4,7 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
-import App, { PDF_POLL_CONFIG, TURN_ANIMATION_CONFIG } from '../../web/src/App.js';
+import App, { PDF_POLL_CONFIG, TURN_ANIMATION_CONFIG } from './test-demo-app.js';
 import { demoMemoryClient } from '../../web/src/services/demo-memory-client.js';
 import { createDemoWorkbenchServices } from '../../web/src/services/workbench-services.js';
 import type { WorkbenchServices } from '../../web/src/services/memory-client.js';

@@ -3,7 +3,7 @@ import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
-import App, { TURN_ANIMATION_CONFIG } from '../../web/src/App.js';
+import App, { TURN_ANIMATION_CONFIG } from './test-demo-app.js';
 import { demoMemoryClient } from '../../web/src/services/demo-memory-client.js';
 import { createDemoWorkbenchServices } from '../../web/src/services/workbench-services.js';
 import type {
@@ -1729,20 +1729,35 @@ describe('Workbench visualization UI interactions', () => {
       expect(allPill.className).toContain('active');
     });
 
-    // 3. Level 1 Matrix 2D keyboard navigation (ArrowRight, ArrowDown, Home, End)
+    // 3. Level 1 Matrix full-column 2D keyboard navigation (rowheader + 5 categories + P0 + 关注)
     await user.click(screen.getByRole('button', { name: /企业记忆库/ }));
     const library = screen.getByLabelText('企业记忆库工作台');
     const matrix = within(library).getByLabelText('多企业五类主题覆盖热力矩阵');
     const firstRowHeader = within(matrix).getAllByRole('rowheader')[0]!;
     firstRowHeader.focus();
     expect(document.activeElement).toBe(firstRowHeader);
-    fireEvent.keyDown(firstRowHeader, { key: 'ArrowRight' });
-    expect(document.activeElement?.getAttribute('role')).toBe('gridcell');
-    const firstCell = document.activeElement as HTMLElement;
-    fireEvent.keyDown(firstCell, { key: 'ArrowDown' });
-    expect(document.activeElement).not.toBe(firstCell);
+    // Traverse across all 5 category columns + P0 + 关注 (7 ArrowRight steps total)
+    for (let step = 0; step < 5; step += 1) {
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowRight' });
+      expect(document.activeElement?.getAttribute('role')).toBe('gridcell');
+    }
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowRight' });
+    expect(document.activeElement?.getAttribute('aria-label')).toContain('核心 P0 覆盖');
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'ArrowRight' });
+    const alertCell = document.activeElement as HTMLElement;
+    expect(alertCell.getAttribute('aria-label')).toContain('关注提示');
+    // Boundary clamp: further ArrowRight stays on last column
+    fireEvent.keyDown(alertCell, { key: 'ArrowRight' });
+    expect(document.activeElement).toBe(alertCell);
+    // ArrowDown moves to the same 关注 column on row 2
+    fireEvent.keyDown(alertCell, { key: 'ArrowDown' });
+    expect(document.activeElement).not.toBe(alertCell);
+    expect(document.activeElement?.getAttribute('aria-label')).toContain('关注提示');
+    // Home returns to rowheader; End jumps back to rightmost 关注 column
     fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Home' });
     expect(document.activeElement?.getAttribute('role')).toBe('rowheader');
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'End' });
+    expect(document.activeElement?.getAttribute('aria-label')).toContain('关注提示');
 
     // 4. KeyMilestoneTrack tablist ArrowRight / ArrowLeft / Home / End navigation + tabpanel linkage
     await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
@@ -1764,5 +1779,115 @@ describe('Workbench visualization UI interactions', () => {
       fireEvent.keyDown(tabs[0]!, { key: 'End' });
       expect(tabs[tabs.length - 1]!.getAttribute('aria-selected')).toBe('true');
     }
+  });
+
+  it('keeps tracking_status=null out of closed archive, labels AI synthesis follow-ups, and filters eventPresetCacheRef at historical as_of (Round-2 Minors & Cache)', async () => {
+    const user = userEvent.setup();
+    const seedProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', null);
+    const seedRec = seedProfile.memories[0]!;
+    const seedSynth = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', null);
+    const seedEvt = demoMemoryClient.listMemoryEvents('COMP-XUYANG', null)[0]!;
+
+    // 1. tracking_status=null + pending MUST land in 待明确跟踪状态, NEVER 已闭环与阶段归档
+    const unassignedTrackingRec: MemoryRecordView = {
+      ...seedRec,
+      memory_id: 'MEM-TRACK-NULL',
+      current: {
+        ...seedRec.current,
+        memory_id: 'MEM-TRACK-NULL',
+        memory_category: 'tracking_issue',
+        memory_type: 'regulatory_issue',
+        topic_key: 'other_tracking',
+        title: '待核查未定态跟踪事项',
+        impression: '尚未明确跟踪状态，不得归入已闭环',
+        lifecycle_status: 'active',
+        verification_status: 'pending',
+        tracking_status: null,
+        risk_status: null,
+      },
+      versions: [],
+    };
+    unassignedTrackingRec.versions = [unassignedTrackingRec.current];
+
+    const emptyPostureProfile: CompanyProfileView = {
+      ...seedProfile,
+      company: {
+        ...seedProfile.company,
+        summary: '企业档案基础摘要（不含综合观察）',
+        as_of_presets: [{ value: null, label: '当前最新', description: '当前最新视图' }],
+      },
+      memories: [unassignedTrackingRec],
+      library_memories: [unassignedTrackingRec],
+    };
+
+    const customSynth: CompanySynthesisView = {
+      ...seedSynth,
+      overall_stance: '派生综合观察独有结论文本-不得进入正式整体态势',
+      followup_directions: ['建议进一步核查原料采购合同条款（AI 建议）'],
+    };
+
+    // Pure model verification: overallPosture never leaks synthesis.overall_stance, followup carries company_synthesis origin
+    const briefModel = buildExecutiveBriefModel(emptyPostureProfile, customSynth);
+    expect(briefModel.overallPosture).not.toContain('派生综合观察独有结论文本');
+    expect(briefModel.followupOrigin).toBe('company_synthesis');
+    expect(briefModel.followupText).toContain('AI 建议');
+
+    // 2. Integration test for readOnlyResearch eventPresetCacheRef across latest -> historical as_of
+    const multiYearEvents: MemoryEventView[] = [
+      { ...seedEvt, event_id: 'EVT-2026', changed_at: '2026-06-15T10:00:00.000Z', diff_summary: '2026年最新进展' },
+      { ...seedEvt, event_id: 'EVT-2025', changed_at: '2025-05-01T10:00:00.000Z', diff_summary: '2025年中变更' },
+      { ...seedEvt, event_id: 'EVT-2024', changed_at: '2024-12-10T10:00:00.000Z', diff_summary: '2024年底建档' },
+    ];
+
+    const { getInitialSnapshot: _omitInitialSnapshot, ...baseWithoutSnapshot } =
+      createDemoWorkbenchServices(demoMemoryClient);
+    const readOnlyCachedServices: WorkbenchServices = {
+      ...baseWithoutSnapshot,
+      readOnlyResearch: true,
+      query: {
+        ...baseWithoutSnapshot.query,
+        listCompanies: async () => ({ status: 'OK', data: [emptyPostureProfile.company] }),
+        listCompanyCardSummaries: async () => ({
+          status: 'OK',
+          data: [{ company: emptyPostureProfile.company, profile: emptyPostureProfile, synthesis: customSynth }],
+        }),
+        getCompanyProfile: async (_cid, asOf) => ({
+          status: 'OK',
+          data: { ...emptyPostureProfile, as_of: asOf },
+        }),
+        getCompanySynthesis: async () => ({ status: 'OK', data: customSynth }),
+        listMemoryEvents: async (_cid, asOf) => ({
+          status: 'OK',
+          data: asOf ? multiYearEvents.filter((e) => e.changed_at <= asOf) : multiYearEvents,
+        }),
+      },
+    };
+
+    render(createElement(App, { services: readOnlyCachedServices }));
+    await user.click(screen.getByRole('button', { name: /企业记忆库/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    const wall = await within(library).findByLabelText('企业卡片墙');
+    await user.click(within(wall).getByRole('button', { name: /旭阳新材/ }));
+
+    // Latest load populates eventPresetCacheRef with 2024 / 2025 / 2026 timestamps
+    const brief = await within(library).findByLabelText('企业核心简报');
+    expect(within(brief).getByText('AI 建议 · 综合观察派生')).toBeTruthy();
+
+    // Expand underlying archive -> verify tracking_status=null lands in 待明确跟踪状态, NOT 已闭环与阶段归档
+    await user.click(within(library).getByRole('button', { name: /展开底层正式记忆档案/ }));
+    expect(await within(library).findByText('待明确跟踪状态')).toBeTruthy();
+    expect(within(library).queryByText('已闭环与阶段归档')).toBeNull();
+
+    // Switch to historical 2024-12-10 -> cached 2025 & 2026 event timestamps MUST NOT appear in select or bar!
+    const asOfSelect = within(library).getByLabelText('记忆库历史时间点') as HTMLSelectElement;
+    await user.selectOptions(asOfSelect, '2024-12-10T10:00:00.000Z');
+    await waitFor(() => {
+      const liveSelect = within(library).getByLabelText('记忆库历史时间点') as HTMLSelectElement;
+      const optTexts = Array.from(liveSelect.options).map((o) => o.textContent ?? '');
+      expect(optTexts[0]).toBe('返回当前最新');
+      expect(optTexts.some((t) => /2025|2026/.test(t))).toBe(false);
+    });
+    const asOfBar = within(library).getByLabelText('历史时点演进刻度');
+    expect(asOfBar.textContent).not.toMatch(/2025|2026|25-05|26-06/);
   });
 });

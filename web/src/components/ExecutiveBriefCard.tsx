@@ -196,7 +196,17 @@ export function ExecutiveBriefCard({
 
       {/* Follow-up + Embedded Key Milestone Stage Track */}
       <section className="exec-brief-section">
-        <h3 className="exec-brief-sec-title">后续跟踪</h3>
+        <div className="exec-brief-sec-head">
+          <h3 className="exec-brief-sec-title">后续跟踪</h3>
+          {brief.followupOrigin === 'company_synthesis' && (
+            <span
+              className="status-badge tone-synth"
+              title="当前无已归档持续跟踪记忆，以下内容来自第六类综合观察生成的 AI 建议，不构成正式记忆。"
+            >
+              AI 建议 · 综合观察派生
+            </span>
+          )}
+        </div>
         <p className="exec-brief-followup">{brief.followupText}</p>
         {milestoneTracks.length > 0 && (
           <KeyMilestoneTrackView

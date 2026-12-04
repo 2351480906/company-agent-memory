@@ -272,6 +272,9 @@ export default defineConfig(({ command, mode }) => {
   return {
     plugins,
     root: 'web',
+    define: {
+      __WORKBENCH_BUILD_MODE__: JSON.stringify(workbenchMode),
+    },
     // Local development proxy to pdf_preprocessing/start_pdf_service.ps1 (dev server only; not active in vite preview/production builds).
     server: {
       port: 5173,
@@ -303,11 +306,15 @@ export default defineConfig(({ command, mode }) => {
                 test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
                 priority: 30,
               },
-              {
-                name: 'demo-data',
-                test: /[\\/]web[\\/]src[\\/]services[\\/]demo-data/,
-                priority: 20,
-              },
+              ...(!localWorkbenchMode
+                ? [
+                    {
+                      name: 'demo-data',
+                      test: /[\\/]web[\\/]src[\\/]services[\\/]demo-data/,
+                      priority: 20,
+                    },
+                  ]
+                : []),
               {
                 name: 'viz-components',
                 test: /[\\/]web[\\/]src[\\/](components[\\/]viz|services[\\/]viz-metrics)/,

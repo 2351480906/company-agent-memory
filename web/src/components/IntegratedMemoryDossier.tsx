@@ -356,14 +356,27 @@ export function IntegratedMemoryDossier({
             (r) => !riskIds.has(r.memory_id) && isOpenTrackingStatus(r.current.tracking_status),
           );
           const activeIds = new Set(activeTracking.map((r) => r.memory_id));
-          const otherItems = sorted.filter(
-            (r) => !riskIds.has(r.memory_id) && !activeIds.has(r.memory_id),
+          const closedItems = sorted.filter(
+            (r) =>
+              !riskIds.has(r.memory_id) &&
+              !activeIds.has(r.memory_id) &&
+              (r.current.tracking_status === 'completed' ||
+                r.current.tracking_status === 'terminated' ||
+                r.current.lifecycle_status === 'invalidated'),
+          );
+          const closedIds = new Set(closedItems.map((r) => r.memory_id));
+          const unassignedTracking = sorted.filter(
+            (r) =>
+              !riskIds.has(r.memory_id) &&
+              !activeIds.has(r.memory_id) &&
+              !closedIds.has(r.memory_id),
           );
 
           const lanes: Array<{ key: string; title: string; tone: string; items: MemoryRecordView[] }> = [
             { key: 'alert', title: '活跃风险与争议', tone: 'is-alert', items: riskOrDisputed },
             { key: 'open', title: '推进与持续观察', tone: 'is-open', items: activeTracking },
-            { key: 'closed', title: '已闭环与阶段归档', tone: 'is-closed', items: otherItems },
+            { key: 'unassigned', title: '待明确跟踪状态', tone: 'is-unassigned', items: unassignedTracking },
+            { key: 'closed', title: '已闭环与阶段归档', tone: 'is-closed', items: closedItems },
           ].filter((lane) => lane.items.length > 0);
 
           return (
@@ -376,7 +389,7 @@ export function IntegratedMemoryDossier({
               <div className="dossier-card dossier-tracking-board">
                 {lanes.map((lane) => (
                   <div key={lane.key} className={`dossier-tracking-group ${lane.tone}`}>
-                    {lanes.length > 1 && (
+                    {(lanes.length > 1 || lane.key === 'unassigned') && (
                       <div className="dossier-tracking-group-head">
                         <span>{lane.title}</span>
                         <small>{lane.items.length}</small>

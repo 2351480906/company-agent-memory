@@ -1,5 +1,5 @@
 import type { SourceDocumentView, SourceSegmentView } from '../services/memory-client.js';
-import { getSourceProvenancePrefix } from '../services/simulation-loader.js';
+import { getSourceProvenancePrefix } from '../services/source-provenance.js';
 import { formatUtcDateLabel, isTimestampAtOrBefore } from '../services/validation.js';
 
 export type SourceKindFilter = 'all' | 'document' | 'context';
