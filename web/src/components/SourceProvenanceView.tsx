@@ -1,4 +1,5 @@
 import type { SourceDocumentView, SourceSegmentView } from '../services/memory-client.js';
+import { isFictionalSourceNote } from '../services/simulation-loader.js';
 import { formatUtcDateLabel, isTimestampAtOrBefore } from '../services/validation.js';
 
 export type SourceKindFilter = 'all' | 'document' | 'context';
@@ -291,7 +292,7 @@ export function SourceDetailCard({
           )}
         </div>
         <h2 className="source-doc-title">
-          {source.synthetic_note ? '【虚构材料】' : ''}
+          {isFictionalSourceNote(source.synthetic_note) ? '【虚构材料】' : ''}
           {source.title}
         </h2>
         <div className="source-meta-row">

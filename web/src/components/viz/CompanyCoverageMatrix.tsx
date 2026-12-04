@@ -25,10 +25,14 @@ function getHeatLevel(coveragePct: number, coveredTopics: number): 0 | 1 | 2 | 3
  */
 export function CompanyCoverageMatrix({
   companyCards,
+  hoveredCompanyId = null,
+  onHoverCompany,
   onSelectCompany,
   onSelectCompanyCategory,
 }: {
   companyCards: readonly CompanyCardSummaryView[];
+  hoveredCompanyId?: string | null | undefined;
+  onHoverCompany?: ((companyId: string | null) => void) | undefined;
   onSelectCompany: (companyId: string) => void;
   onSelectCompanyCategory: (companyId: string, category: MemoryCategory) => void;
 }) {
@@ -49,6 +53,7 @@ export function CompanyCoverageMatrix({
   const clearPopover = () => {
     setActiveTargetKey(null);
     setPopover(null);
+    onHoverCompany?.(null);
   };
 
   const showCellPopover = (
@@ -184,11 +189,14 @@ export function CompanyCoverageMatrix({
             <tbody>
               {matrix.rows.map((row) => {
                 const rowKey = `row:${row.companyId}`;
+                const isRowHovered = hoveredCompanyId === row.companyId;
                 return (
                   <tr
                     key={row.companyId}
                     role="row"
-                    className={`viz-matrix-tr ${row.dataIncomplete ? 'is-incomplete-row' : ''}`}
+                    className={`viz-matrix-tr ${row.dataIncomplete ? 'is-incomplete-row' : ''} ${isRowHovered ? 'is-hovered-row' : ''}`}
+                    onMouseEnter={() => onHoverCompany?.(row.companyId)}
+                    onMouseLeave={() => onHoverCompany?.(null)}
                   >
                     <th
                       scope="row"
@@ -208,9 +216,18 @@ export function CompanyCoverageMatrix({
                           onSelectCompany(row.companyId);
                         }
                       }}
-                      onMouseEnter={(e) => showRowPopover(rowKey, e.currentTarget, row)}
-                      onFocus={(e) => showRowPopover(rowKey, e.currentTarget, row)}
-                      onMouseLeave={clearPopover}
+                      onMouseEnter={(e) => {
+                        onHoverCompany?.(row.companyId);
+                        showRowPopover(rowKey, e.currentTarget, row);
+                      }}
+                      onFocus={(e) => {
+                        onHoverCompany?.(row.companyId);
+                        showRowPopover(rowKey, e.currentTarget, row);
+                      }}
+                      onMouseLeave={() => {
+                        setActiveTargetKey(null);
+                        setPopover(null);
+                      }}
                       onBlur={clearPopover}
                     >
                       <span className="viz-matrix-company-name">{row.companyName}</span>
@@ -242,9 +259,18 @@ export function CompanyCoverageMatrix({
                               onSelectCompanyCategory(row.companyId, cell.category);
                             }
                           }}
-                          onMouseEnter={(e) => showCellPopover(cellKey, e.currentTarget, row, cell)}
-                          onFocus={(e) => showCellPopover(cellKey, e.currentTarget, row, cell)}
-                          onMouseLeave={clearPopover}
+                          onMouseEnter={(e) => {
+                            onHoverCompany?.(row.companyId);
+                            showCellPopover(cellKey, e.currentTarget, row, cell);
+                          }}
+                          onFocus={(e) => {
+                            onHoverCompany?.(row.companyId);
+                            showCellPopover(cellKey, e.currentTarget, row, cell);
+                          }}
+                          onMouseLeave={() => {
+                            setActiveTargetKey(null);
+                            setPopover(null);
+                          }}
                           onBlur={clearPopover}
                         >
                           <span

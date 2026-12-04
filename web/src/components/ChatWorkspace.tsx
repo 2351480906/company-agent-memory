@@ -154,6 +154,36 @@ export function ChatWorkspace({
   const companyShortOf = (cid: string) => companies.find((c) => c.company_id === cid)?.short_name ?? cid;
   const boundCompanyId = session.mentioned_company_ids.length === 1 ? session.mentioned_company_ids[0] : null;
 
+  const activeSuggestions = (() => {
+    const isDefaultDemo = companies.some((c) => c.company_id === 'COMP-XUYANG');
+    if (isDefaultDemo || companies.length === 0) return HOME_SUGGESTIONS;
+    const first = companies[0]!;
+    const second = companies[1];
+    const items: Array<{ label: string; prompt: string }> = [];
+    if (second) {
+      items.push({
+        label: `对比${first.short_name || first.name}与${second.short_name || second.name}核心财务与风险`,
+        prompt: `对比${first.name}和${second.name}的财务表现与风险跟踪进展`,
+      });
+    } else {
+      items.push({
+        label: `查询${first.short_name || first.name}核心财务与风险`,
+        prompt: `${first.name}的营收盈利与核心风险进展如何？`,
+      });
+    }
+    const targetForHistory = companies[1] ?? first;
+    items.push({
+      label: `追问${targetForHistory.short_name || targetForHistory.name}历史争议或关键进展`,
+      prompt: `${targetForHistory.name}历史上有哪些争议、纠错或重大事件进展？`,
+    });
+    const targetForSynth = companies[2] ?? first;
+    items.push({
+      label: `生成${targetForSynth.short_name || targetForSynth.name}综合观察`,
+      prompt: `请生成${targetForSynth.name}的综合观察`,
+    });
+    return items;
+  })();
+
   const renderInputBox = () => (
     <div className="chat-input-shell">
       <textarea
@@ -273,7 +303,7 @@ export function ChatWorkspace({
           <div className="welcome-input-wrap">{renderInputBox()}</div>
           {!readOnlyResearch && (
             <div className="welcome-suggestions" aria-label="快捷示例提问">
-              {HOME_SUGGESTIONS.map((item) => (
+              {activeSuggestions.map((item) => (
                 <button
                   type="button"
                   key={item.label}

@@ -41,16 +41,16 @@ export function LibraryOverviewStrip({
     : undefined;
 
   return (
-    <section className="viz-wall-strip" aria-label="企业记忆库全局概览">
+    <section className="viz-wall-strip is-compact-bar" aria-label="企业记忆库全局概览">
       <div className="viz-wall-metrics">
-        <div className="viz-wall-stat">
-          <span className="viz-wall-stat-label">归档企业</span>
+        <div className="viz-wall-stat is-inline">
+          <span className="viz-wall-stat-label">企业</span>
           <strong className="viz-wall-stat-val">{metrics.companyCount} 家</strong>
         </div>
         <span className="viz-wall-divider" aria-hidden="true" />
-        <div className="viz-wall-stat" title={memoryTitle}>
+        <div className="viz-wall-stat is-inline" title={memoryTitle}>
           <span className="viz-wall-stat-label">
-            {hasIncompleteData ? '已读取有效记忆' : '当前有效记忆'}
+            {hasIncompleteData ? '已读取有效记忆' : '有效记忆'}
           </span>
           <strong className="viz-wall-stat-val">
             {metrics.totalActiveMemories} 条
@@ -62,16 +62,16 @@ export function LibraryOverviewStrip({
           </strong>
         </div>
         <span className="viz-wall-divider" aria-hidden="true" />
-        <div className="viz-wall-stat" title={p0Title}>
+        <div className="viz-wall-stat is-inline" title={p0Title}>
           <span className="viz-wall-stat-label">
             {hasIncompleteData
               ? `完整企业 P0 均覆（${metrics.completeCompanyCount}/${metrics.companyCount}）`
-              : '核心 P0 平均覆盖'}
+              : '核心 P0 均覆'}
           </span>
           <strong className="viz-wall-stat-val">
             {metrics.completeAvgCoreCoveragePct !== null
               ? `${metrics.completeAvgCoreCoveragePct}%`
-              : '待完整统计'}
+              : '待统计'}
           </strong>
         </div>
         <span className="viz-wall-divider" aria-hidden="true" />
@@ -108,32 +108,9 @@ export function LibraryOverviewStrip({
         </div>
       </div>
 
-      <div className="viz-wall-verif">
-        <div className="viz-wall-verif-head">
-          <span className="viz-wall-stat-label">
-            {hasIncompleteData ? '已读记忆核验构成（不含未返回项）' : '全库核验构成'}
-          </span>
-          <span className="viz-wall-verif-legend">
-            <span className="viz-legend-pair">
-              <i className="viz-dot tone-verified" aria-hidden="true" />
-              已核实 {verification.verified}
-            </span>
-            <span className="viz-legend-pair">
-              <i className="viz-dot tone-pending" aria-hidden="true" />
-              待复核 {verification.pending}
-            </span>
-            <span className="viz-legend-pair">
-              <i className="viz-dot tone-unverified" aria-hidden="true" />
-              未核实 {verification.unverified}
-            </span>
-            <span className="viz-legend-pair">
-              <i className="viz-dot tone-disputed" aria-hidden="true" />
-              争议 {verification.disputed}
-            </span>
-          </span>
-        </div>
+      <div className="viz-wall-verif is-inline-verif">
         <div
-          className="viz-stacked-bar is-thin"
+          className="viz-stacked-bar is-thin viz-wall-verif-bar"
           role="img"
           aria-label={`${hasIncompleteData ? '已读取有效记忆' : '全库有效记忆'}核验状态：已核实 ${verification.verified} 条，待复核 ${verification.pending} 条，未核实 ${verification.unverified} 条，存在争议 ${verification.disputed} 条`}
         >
@@ -166,6 +143,24 @@ export function LibraryOverviewStrip({
             />
           )}
         </div>
+        <span className="viz-wall-verif-legend" title={hasIncompleteData ? '已读记忆核验构成（不含未返回项）' : '全库核验构成'}>
+          <span className="viz-legend-pair">
+            <i className="viz-dot tone-verified" aria-hidden="true" />
+            已核实 {verification.verified}
+          </span>
+          <span className="viz-legend-pair">
+            <i className="viz-dot tone-pending" aria-hidden="true" />
+            待复核 {verification.pending}
+          </span>
+          <span className="viz-legend-pair">
+            <i className="viz-dot tone-unverified" aria-hidden="true" />
+            未核实 {verification.unverified}
+          </span>
+          <span className="viz-legend-pair">
+            <i className="viz-dot tone-disputed" aria-hidden="true" />
+            争议 {verification.disputed}
+          </span>
+        </span>
       </div>
     </section>
   );

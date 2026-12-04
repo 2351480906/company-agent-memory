@@ -398,6 +398,21 @@ export interface AgentConversationService {
   ): Promise<ServiceResult<TurnExecutionResult>>;
 }
 
+/** Local-only simulation dataset status & runtime switcher (demo mode only; never persisted). */
+export interface LocalSimulationStatus {
+  active: boolean;
+  label: string | null;
+  scope: string | null;
+  complianceNotice: string | null;
+  companyCount: number;
+}
+
+export interface LocalSimulationController {
+  getStatus(): LocalSimulationStatus;
+  loadFromJsonText(jsonText: string, sourceName?: string): Promise<ServiceResult<LocalSimulationStatus>>;
+  resetToDefault(): Promise<ServiceResult<LocalSimulationStatus>>;
+}
+
 /** Top-level injectable service bundle consumed by App. */
 export interface WorkbenchServices {
   readonly mode: 'demo' | 'production';
@@ -407,6 +422,8 @@ export interface WorkbenchServices {
   readonly query: MemoryQueryService;
   readonly mutation: MemoryMutationService;
   readonly agent: AgentConversationService;
+  /** Optional local-only runtime dataset loader (present in demo mode only; omitted in production HTTP mode). */
+  readonly localSimulation?: LocalSimulationController | undefined;
   /** Optional synchronous snapshot for zero-flicker demo/SSR bootstrap; production async adapters omit this. */
   getInitialSnapshot?: () => {
     companies: CompanyOverview[];

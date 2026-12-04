@@ -1,7 +1,56 @@
-import { defineConfig } from 'vite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const DEFAULT_PDF_API_TARGET = 'http://127.0.0.1:8765';
+
+/**
+ * Dev-server-only middleware (apply: 'serve', never included in production builds or dist/).
+ * When VITE_LOCAL_SIMULATION_FILE points to a local V1.3 simulation JSON outside the Git repo,
+ * serves it at GET /__local_sim_bundle.json so local preview loads without copying real data into Git.
+ */
+function localSimulationDevPlugin(): Plugin {
+  return {
+    name: 'local-simulation-dev-bundle',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/__local_sim_bundle.json', (req, res, next) => {
+        if (req.method !== 'GET') {
+          next();
+          return;
+        }
+        const rawFile = process.env.VITE_LOCAL_SIMULATION_FILE?.trim();
+        if (!rawFile) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        const resolvedPath = path.resolve(rawFile);
+        if (
+          !resolvedPath.toLowerCase().endsWith('.json') ||
+          !fs.existsSync(resolvedPath) ||
+          !fs.statSync(resolvedPath).isFile()
+        ) {
+          res.statusCode = 404;
+          res.end();
+          return;
+        }
+        try {
+          const payload = fs.readFileSync(resolvedPath, 'utf-8');
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Local-Simulation-File', encodeURIComponent(path.basename(resolvedPath)));
+          res.statusCode = 200;
+          res.end(payload);
+        } catch {
+          res.statusCode = 500;
+          res.end();
+        }
+      });
+    },
+  };
+}
 
 function isAllowedLocalOrPrivateHost(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, '').toLowerCase();
@@ -44,7 +93,7 @@ function resolveWorkbenchApiTarget(rawPort: string | undefined): string {
 const localWorkbenchMode = process.env.VITE_WORKBENCH_MODE === 'local';
 
 export default defineConfig({
-  plugins: [react()],
+  plugins: [react(), localSimulationDevPlugin()],
   root: 'web',
   // Local development proxy to pdf_preprocessing/start_pdf_service.ps1 (dev server only; not active in vite preview/production builds).
   server: {
@@ -63,5 +112,31 @@ export default defineConfig({
       },
     },
   },
-  build: { outDir: '../dist', emptyOutDir: true },
+  build: {
+    outDir: '../dist',
+    emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'react-vendor',
+              test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'demo-data',
+              test: /[\\/]web[\\/]src[\\/]services[\\/]demo-data/,
+              priority: 20,
+            },
+            {
+              name: 'viz-components',
+              test: /[\\/]web[\\/]src[\\/](components[\\/]viz|services[\\/]viz-metrics)/,
+              priority: 15,
+            },
+          ],
+        },
+      },
+    },
+  },
 });

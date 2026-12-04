@@ -180,6 +180,16 @@ function isAbortError(err: unknown): boolean {
   return err instanceof DOMException && err.name === 'AbortError';
 }
 
+function resolveInitialWorkspaceMode(): 'chat' | 'library' {
+  if (typeof window === 'undefined') return 'chat';
+  try {
+    const view = new URLSearchParams(window.location.search).get('view');
+    return view === 'library' ? 'library' : 'chat';
+  } catch {
+    return 'chat';
+  }
+}
+
 interface CompanyBundle {
   companyId: string | null;
   asOf: string | null;
@@ -225,7 +235,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const [dataRevision, setDataRevision] = useState(0);
 
   // Dual-entry synergy: default 'chat' home + Enterprise Memory Library (defaults to Multi-Company Card Wall)
-  const [workspaceMode, setWorkspaceMode] = useState<'chat' | 'library'>('chat');
+  const [workspaceMode, setWorkspaceMode] = useState<'chat' | 'library'>(resolveInitialWorkspaceMode);
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('profile');
   const [libraryCompanyId, setLibraryCompanyId] = useState<string | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -261,6 +271,8 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
   const queryContextEpochRef = useRef(0);
 
   const [highlightedMemoryIds, setHighlightedMemoryIds] = useState<string[]>([]);
+  const [pulsedMemoryId, setPulsedMemoryId] = useState<string | null>(null);
+  const pulseTimerRef = useRef<number | null>(null);
   const [latestCaptures, setLatestCaptures] = useState<AutoMemoryCaptureView[]>([]);
   const [turnTracesBySession, setTurnTracesBySession] = useState<Record<string, LiveMemoryTraceView[]>>({});
   // R4-02: Track active generating turn IDs per session so a stale turn can NEVER release a newer turn's busy lock
@@ -451,20 +463,46 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       const synthesis = extractResult('综合观察', synthesisSettled);
       const events = extractResult('版本演进', eventsSettled) ?? [];
       const sources = extractResult('原始出处', sourcesSettled) ?? [];
-      if (cutoff === null && profileResult) eventPresetCacheRef.current.set(companyId, [...new Set(events.map((event) => event.changed_at))].sort((a, b) => b.localeCompare(a)));
-      const cachedEventTimes = eventPresetCacheRef.current.get(companyId);
-      const profile = profileResult && cachedEventTimes
-        ? { ...profileResult, company: { ...profileResult.company, as_of_presets: (() => {
-          const presets = new Map(profileResult.company.as_of_presets.map((preset) => [preset.value, preset]));
-          for (const value of cachedEventTimes) {
-            if (!presets.has(value)) presets.set(value, { value, label: value, description: `截至 ${value} 的已发布历史` });
+      // Keep curated major milestone presets clean in interactive demo mode;
+      // in readOnlyResearch (live backend) or when no curated historical presets exist, populate from events.
+      const shouldMergeEventPresets =
+        Boolean(services.readOnlyResearch) ||
+        !profileResult?.company.as_of_presets.some((preset) => preset.value !== null);
+      if (cutoff === null && profileResult && shouldMergeEventPresets) {
+        eventPresetCacheRef.current.set(
+          companyId,
+          [...new Set(events.map((event) => event.changed_at))].sort((a, b) => b.localeCompare(a)),
+        );
+      }
+      const cachedEventTimes = shouldMergeEventPresets
+        ? eventPresetCacheRef.current.get(companyId)
+        : undefined;
+      const profile = profileResult && cachedEventTimes && cachedEventTimes.length > 0
+        ? {
+            ...profileResult,
+            company: {
+              ...profileResult.company,
+              as_of_presets: (() => {
+                const presets = new Map(
+                  profileResult.company.as_of_presets.map((preset) => [preset.value, preset]),
+                );
+                for (const value of cachedEventTimes) {
+                  if (!presets.has(value)) {
+                    presets.set(value, {
+                      value,
+                      label: value,
+                      description: `截至 ${value} 的已发布历史`,
+                    });
+                  }
+                }
+                return [...presets.values()].sort((a, b) => {
+                  if (a.value === null) return -1;
+                  if (b.value === null) return 1;
+                  return b.value.localeCompare(a.value);
+                });
+              })(),
+            },
           }
-          return [...presets.values()].sort((a, b) => {
-            if (a.value === null) return -1;
-            if (b.value === null) return 1;
-            return b.value.localeCompare(a.value);
-          });
-        })() } }
         : profileResult;
 
       return {
@@ -748,6 +786,10 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         window.clearTimeout(pollRef.current);
         pollRef.current = null;
       }
+      if (pulseTimerRef.current !== null) {
+        window.clearTimeout(pulseTimerRef.current);
+        pulseTimerRef.current = null;
+      }
       abortRef.current?.abort();
       abortRef.current = null;
       synthesisRequestSeqRef.current += 1;
@@ -810,6 +852,89 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     setNotice('');
     setMobileNavOpen(false);
   };
+
+  const applyLocalDatasetReload = useCallback(async () => {
+    clearAllTurnWork();
+    invalidateDrawerRequests();
+    eventPresetCacheRef.current.clear();
+    setGeneratingTurnsBySession({});
+    setTurnTracesBySession({});
+    setLatestCaptures([]);
+    setHighlightedMemoryIds([]);
+    setPulsedMemoryId(null);
+    setSelectedMemoryId(null);
+    setSelectedRecord(null);
+    setDrawerCompanyId(null);
+    setActiveEventId(null);
+    setSelectedSourceId('');
+    setHighlightedAnchor(null);
+    setLibraryCompanyId(null);
+    panelCompanyIdRef.current = null;
+    setPanelCompanyId(null);
+    asOfRef.current = null;
+    setAsOf(null);
+    queryContextEpochRef.current += 1;
+    setPanelBundle(createEmptyBundle());
+    setLibraryBundle(createEmptyBundle());
+
+    const snapshot = services.getInitialSnapshot?.();
+    if (snapshot) {
+      setCompanies(snapshot.companies);
+      setCompanyCards(snapshot.companyCards);
+      setCompanyCardsWarning(null);
+      const freshSession = createEmptySession(sessionSeqRef.current++);
+      setSessions([freshSession, ...snapshot.presetSessions]);
+      setActiveSessionId(freshSession.id);
+      activeSessionIdRef.current = freshSession.id;
+    } else {
+      const [compRes, cardsRes, sessRes] = await Promise.all([
+        services.query.listCompanies(),
+        services.query.listCompanyCardSummaries(),
+        services.agent.createPresetSessions(),
+      ]);
+      if (compRes.data) setCompanies(compRes.data);
+      if (cardsRes.data) setCompanyCards(cardsRes.data);
+      const freshSession = createEmptySession(sessionSeqRef.current++);
+      setSessions([freshSession, ...(sessRes.data ?? [])]);
+      setActiveSessionId(freshSession.id);
+      activeSessionIdRef.current = freshSession.id;
+    }
+
+    setDataRevision((rev) => rev + 1);
+  }, [services]);
+
+  // Silent dev-only auto-load when Vite dev server is explicitly started with VITE_LOCAL_SIMULATION_FILE
+  useEffect(() => {
+    if (!import.meta.env.DEV || import.meta.env.MODE === 'test' || !services.localSimulation) {
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    void fetch('/__local_sim_bundle.json', {
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok || cancelled) return;
+        const contentType = res.headers.get('content-type') ?? '';
+        if (!contentType.includes('application/json')) return;
+        const text = await res.text();
+        if (cancelled) return;
+        const sourceHeader = res.headers.get('x-local-simulation-file');
+        const sourceName = sourceHeader ? decodeURIComponent(sourceHeader) : undefined;
+        const loaded = await services.localSimulation!.loadFromJsonText(text, sourceName);
+        if (!cancelled && loaded.status === 'OK' && loaded.data) {
+          await applyLocalDatasetReload();
+        }
+      })
+      .catch(() => {
+        // Silent fallback to default dataset when dev local bundle is not configured
+      });
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [services, applyLocalDatasetReload]);
 
   const handleSelectSession = (sessionId: string) => {
     invalidateDrawerRequests();
@@ -1846,8 +1971,24 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             onSendMessage={(text) => void handleSendMessage(text)}
             onUploadFileFromChat={(file) => handleFileUpload(file, true)}
             onCancelPdfUpload={handleCancelPdfUpload}
-            onOpenMemoryRecord={(rec) => handleOpenMemoryRecord(rec, 0)}
-            onOpenMemoryVersion={(cid, memId, ver) => void handleOpenMemoryVersion(cid, memId, ver)}
+            onOpenMemoryRecord={(rec) => {
+              setPulsedMemoryId(rec.memory_id);
+              if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+              pulseTimerRef.current = window.setTimeout(() => {
+                setPulsedMemoryId(null);
+                pulseTimerRef.current = null;
+              }, 1600);
+              handleOpenMemoryRecord(rec, 0);
+            }}
+            onOpenMemoryVersion={(cid, memId, ver) => {
+              setPulsedMemoryId(memId);
+              if (pulseTimerRef.current !== null) window.clearTimeout(pulseTimerRef.current);
+              pulseTimerRef.current = window.setTimeout(() => {
+                setPulsedMemoryId(null);
+                pulseTimerRef.current = null;
+              }, 1600);
+              void handleOpenMemoryVersion(cid, memId, ver);
+            }}
             onFocusCaptureEvent={(cid, eventId) => {
               if (cid !== panelCompanyIdRef.current) {
                 panelCompanyIdRef.current = cid;
@@ -1884,6 +2025,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             events={safePanelEvents}
             sources={safePanelSources}
             highlightedMemoryIds={highlightedMemoryIds}
+            pulsedMemoryId={pulsedMemoryId}
             latestCaptures={latestCaptures}
             turnTraces={activeTurnTraces}
             activeEventId={activeEventId}

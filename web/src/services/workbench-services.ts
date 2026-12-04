@@ -13,6 +13,7 @@ import type {
   SourceDocumentView,
   WorkbenchServices,
 } from './memory-client.js';
+import { parseSimulationBundleJson } from './simulation-loader.js';
 
 function abortedResult<T>(): ServiceResult<T> {
   return {
@@ -71,6 +72,23 @@ export function createDemoWorkbenchServices(
 
   return {
     mode: client.mode,
+    localSimulation: {
+      getStatus: () => client.getLocalSimulationStatus(),
+      loadFromJsonText: (jsonText, sourceName) =>
+        wrapSync(() => {
+          const parsed = parseSimulationBundleJson(jsonText, sourceName);
+          return client.loadCustomDatasets(parsed.datasets, {
+            label: parsed.label,
+            scope: parsed.scope,
+            complianceNotice: parsed.complianceNotice,
+          });
+        }),
+      resetToDefault: () =>
+        wrapSync(() => {
+          client.resetDemoState();
+          return client.getLocalSimulationStatus();
+        }),
+    },
     getInitialSnapshot: () => ({
       companies: client.listCompanies(),
       companyCards: buildCardSummaries(),

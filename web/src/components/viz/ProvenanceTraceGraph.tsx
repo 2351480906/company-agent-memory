@@ -13,6 +13,7 @@ import {
   type TraceSynthesisNode,
 } from '../../services/viz-metrics.js';
 import { SourceKindTag } from '../SourceProvenanceView.js';
+import { isFictionalSourceNote } from '../../services/simulation-loader.js';
 import { ExternalLinkIcon, SynthesisIcon } from '../Icons.js';
 import { VizHoverPopover, type VizPopoverBadge, type VizPopoverData } from './VizHoverPopover.js';
 
@@ -225,6 +226,7 @@ export function ProvenanceTraceGraph({
         width: rect.width,
         height: rect.height,
       },
+      preferBelow: rect.top < 320,
       ...payload,
     });
   };
@@ -233,7 +235,7 @@ export function ProvenanceTraceGraph({
     setHoveredNode({ kind: 'source', id: src.id });
     showPopover(`src:${src.id}`, el, {
       kicker: `${src.sourceKind === 'context' ? '对话 / 人工底稿' : '文档资料'} · ${src.kindLabel}`,
-      title: `${src.syntheticNote ? '【虚构】' : ''}${src.title}`,
+      title: `${isFictionalSourceNote(src.syntheticNote) ? '【虚构】' : ''}${src.title}`,
       summary: `当前共支撑 ${src.refCount} 处原文引用锚点（${src.anchors.join('、')}）。`,
       hint: '点击跳转原始出处定位原文',
     });
@@ -505,23 +507,25 @@ export function ProvenanceTraceGraph({
                 const y1 = from.centerY;
                 const y2 = to.centerY;
                 const span = Math.abs(y2 - y1);
-                const bow = 14 + Math.min(20, (idx % 3) * 6 + span * 0.03);
+                const denseArcs = model.relationEdges.length > 4;
+                const bow = 13 + Math.min(22, (idx % 4) * 5 + span * 0.028);
                 const d = `M ${x} ${y1} C ${x + bow} ${y1}, ${x + bow} ${y2}, ${x} ${y2}`;
                 const isLit = highlight ? highlight.relEdgeSet.has(edge.id) : false;
                 const isDim = highlight !== null && !isLit;
                 const stroke = edge.isAttention ? 'var(--accent-ink)' : 'var(--accent-slate)';
+                const baseOpacity = denseArcs ? 0.28 : 0.42;
 
                 return (
-                  <g key={edge.id} opacity={isDim ? 0.1 : isLit ? 1 : 0.48}>
+                  <g key={edge.id} opacity={isDim ? 0.08 : isLit ? 0.98 : baseOpacity}>
                     <path
                       d={d}
                       fill="none"
                       stroke={stroke}
-                      strokeWidth={isLit ? 2.1 : 1.35}
+                      strokeWidth={isLit ? 2.1 : 1.25}
                       strokeDasharray={isLit ? undefined : '3 2'}
                     />
-                    <circle cx={x} cy={y1} r={isLit ? 2.8 : 2} fill={stroke} />
-                    <circle cx={x} cy={y2} r={isLit ? 2.8 : 2} fill={stroke} />
+                    <circle cx={x} cy={y1} r={isLit ? 2.8 : 1.8} fill={stroke} />
+                    <circle cx={x} cy={y2} r={isLit ? 2.8 : 1.8} fill={stroke} />
                   </g>
                 );
               })}

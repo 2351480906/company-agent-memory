@@ -99,12 +99,14 @@ export function MemoryCard({
   record,
   onOpen,
   highlighted = false,
+  pulsed = false,
   variant = 'row',
 }: {
   record: MemoryRecordView;
   onOpen: () => void;
   showCategory?: boolean;
   highlighted?: boolean;
+  pulsed?: boolean;
   variant?: 'tile' | 'row';
 }) {
   const snap = record.current;
@@ -114,6 +116,7 @@ export function MemoryCard({
 
   const stateClasses = [
     highlighted ? 'is-highlighted' : '',
+    pulsed ? 'is-pulse-highlight' : '',
     snap.verification_status === 'disputed' ? 'is-disputed' : '',
     activeRisk ? 'is-risk' : '',
     snap.lifecycle_status === 'invalidated' ? 'is-invalidated' : '',
@@ -140,16 +143,16 @@ export function MemoryCard({
 
   return (
     <button type="button" className={`memory-row-btn ${stateClasses}`} onClick={onOpen}>
-      <div className="memory-row-head">
-        <span className="memory-row-topic">{topicLabel}</span>
-        <div className="memory-row-right">
-          <ExceptionBadges snapshot={snap} />
-          <span className="memory-row-chev" aria-hidden="true">
-            <ChevronRightIcon size={14} />
-          </span>
-        </div>
-      </div>
-      <p className="memory-row-impression">{impression}</p>
+      <span className="memory-row-inline">
+        <strong className="memory-row-topic">{topicLabel}：</strong>
+        <span className="memory-row-impression">{impression}</span>
+      </span>
+      <span className="memory-row-right">
+        <ExceptionBadges snapshot={snap} />
+        <span className="memory-row-chev" aria-hidden="true">
+          <ChevronRightIcon size={12} />
+        </span>
+      </span>
     </button>
   );
 }
