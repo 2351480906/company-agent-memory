@@ -1,36 +1,46 @@
-import { useEffect, useId, useState } from 'react';
-import type { KeyMilestoneStage, KeyMilestoneTrack } from '../../services/viz-metrics.js';
+import { useEffect, useId, useRef, useState } from 'react';
+import type {
+  KeyMilestoneStage,
+  KeyMilestoneTrack,
+  MilestoneStatusBadge,
+} from '../../services/viz-metrics.js';
 import { VizHoverPopover, type VizPopoverBadge, type VizPopoverData } from './VizHoverPopover.js';
 
-function stageBadgeTone(
-  tone: KeyMilestoneStage['tone'],
+function toPopoverBadgeTone(
+  tone: MilestoneStatusBadge['tone'],
 ): NonNullable<VizPopoverBadge['tone']> {
   switch (tone) {
-    case 'completed':
+    case 'verified':
       return 'verified';
     case 'disputed':
       return 'disputed';
-    case 'terminated':
+    case 'risk':
       return 'risk';
     case 'invalidated':
       return 'invalidated';
+    case 'pending':
+      return 'pending';
+    case 'unverified':
+      return 'unverified';
     default:
       return 'navy';
   }
 }
 
-function statusPillToneClass(tone: KeyMilestoneStage['tone']): string {
+function badgeClassOf(tone: MilestoneStatusBadge['tone']): string {
   switch (tone) {
-    case 'completed':
+    case 'verified':
       return 'tone-verified';
     case 'disputed':
       return 'tone-disputed';
-    case 'terminated':
+    case 'risk':
       return 'tone-risk';
     case 'invalidated':
       return 'tone-invalidated';
-    case 'waiting':
+    case 'pending':
       return 'tone-pending';
+    case 'unverified':
+      return 'tone-unverified';
     default:
       return 'tone-tracking';
   }
@@ -39,14 +49,14 @@ function statusPillToneClass(tone: KeyMilestoneStage['tone']): string {
 function stageGlyphSymbol(tone: KeyMilestoneStage['tone']): string {
   if (tone === 'completed') return '✓';
   if (tone === 'terminated' || tone === 'invalidated') return '×';
-  if (tone === 'disputed') return '!';
+  if (tone === 'disputed' || tone === 'risk') return '!';
+  if (tone === 'unverified') return '?';
   return '';
 }
 
 /**
- * Horizontal multi-version lifecycle stage rail (e.g., IPO inquiry -> approval, 6-stage capacity
- * expansion -> 100% completed, 2-phase M&A -> terminated, fraud dispute -> invalidated).
- * Clicking any stage opens MemoryDetailDrawer directly on that exact historical version.
+ * Horizontal multi-version lifecycle stage rail preserving all 4 orthogonal status dimensions
+ * (lifecycle, verification, risk, tracking) with full WAI-ARIA tablist keyboard navigation.
  */
 export function KeyMilestoneTrackView({
   tracks,
@@ -59,6 +69,8 @@ export function KeyMilestoneTrackView({
   const [popover, setPopover] = useState<VizPopoverData | null>(null);
   const [describedKey, setDescribedKey] = useState<string | null>(null);
   const tooltipId = useId();
+  const baseId = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -68,11 +80,40 @@ export function KeyMilestoneTrackView({
 
   if (tracks.length === 0) return null;
 
-  const activeTrack = tracks[selectedIdx] ?? tracks[0]!;
+  const safeSelectedIdx = selectedIdx < tracks.length ? selectedIdx : 0;
+  const activeTrack = tracks[safeSelectedIdx]!;
+  const panelId = `${baseId}-panel`;
+  const activeTabId = `${baseId}-tab-${safeSelectedIdx}`;
 
   const clearPopover = () => {
     setPopover(null);
     setDescribedKey(null);
+  };
+
+  const selectTab = (nextIdx: number, focusTab = false) => {
+    clearPopover();
+    setSelectedIdx(nextIdx);
+    if (focusTab) {
+      tabRefs.current[nextIdx]?.focus();
+    }
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, idx: number) => {
+    if (tracks.length <= 1) return;
+    let nextIdx: number | null = null;
+    if (e.key === 'ArrowRight') {
+      nextIdx = (idx + 1) % tracks.length;
+    } else if (e.key === 'ArrowLeft') {
+      nextIdx = (idx - 1 + tracks.length) % tracks.length;
+    } else if (e.key === 'Home') {
+      nextIdx = 0;
+    } else if (e.key === 'End') {
+      nextIdx = tracks.length - 1;
+    }
+    if (nextIdx !== null) {
+      e.preventDefault();
+      selectTab(nextIdx, true);
+    }
   };
 
   const openStagePopover = (el: Element, stage: KeyMilestoneStage) => {
@@ -82,7 +123,13 @@ export function KeyMilestoneTrackView({
       anchorRect: el.getBoundingClientRect(),
       kicker: `${stage.fullDate} · v${stage.version}`,
       title: stage.stageLabel,
-      badges: [{ label: `v${stage.version}`, tone: stageBadgeTone(stage.tone) }],
+      badges: [
+        { label: `v${stage.version}`, tone: 'navy' },
+        ...stage.statusBadges.map((b) => ({
+          label: b.label,
+          tone: toPopoverBadgeTone(b.tone),
+        })),
+      ],
       summary: stage.detailText,
       hint: '点击打开该版本快照与原文依据',
     });
@@ -98,33 +145,52 @@ export function KeyMilestoneTrackView({
         <div className="milestone-track-title-row">
           <span className="milestone-track-kicker">演进脉络</span>
           <strong className="milestone-track-name">{activeTrack.title}</strong>
-          <span className={`status-badge ${statusPillToneClass(activeTrack.currentTone)}`}>
-            {activeTrack.currentStatusLabel}
+          <span className="badge-row" aria-label="当前四维状态">
+            {activeTrack.currentStatusBadges.map((badge, bIdx) => (
+              <span
+                key={`${activeTrack.memoryId}-badge-${bIdx}-${badge.label}`}
+                className={`status-badge ${badgeClassOf(badge.tone)}`}
+              >
+                {badge.label}
+              </span>
+            ))}
           </span>
         </div>
 
         {tracks.length > 1 && (
           <div className="milestone-track-tabs" role="tablist" aria-label="切换关键演进事项">
-            {tracks.map((trk, idx) => (
-              <button
-                type="button"
-                role="tab"
-                key={trk.memoryId}
-                aria-selected={idx === selectedIdx}
-                className={`milestone-track-tab ${idx === selectedIdx ? 'is-active' : ''}`}
-                onClick={() => {
-                  clearPopover();
-                  setSelectedIdx(idx);
-                }}
-              >
-                {trk.topicLabel}
-              </button>
-            ))}
+            {tracks.map((trk, idx) => {
+              const isSelected = idx === safeSelectedIdx;
+              return (
+                <button
+                  ref={(el) => {
+                    tabRefs.current[idx] = el;
+                  }}
+                  type="button"
+                  role="tab"
+                  id={`${baseId}-tab-${idx}`}
+                  key={trk.memoryId}
+                  aria-selected={isSelected}
+                  aria-controls={panelId}
+                  tabIndex={isSelected ? 0 : -1}
+                  className={`milestone-track-tab ${isSelected ? 'is-active' : ''}`}
+                  onClick={() => selectTab(idx, false)}
+                  onKeyDown={(e) => handleTabKeyDown(e, idx)}
+                >
+                  {trk.topicLabel}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
 
-      <div className="milestone-steps-scroll">
+      <div
+        id={panelId}
+        role={tracks.length > 1 ? 'tabpanel' : undefined}
+        aria-labelledby={tracks.length > 1 ? activeTabId : undefined}
+        className="milestone-steps-scroll"
+      >
         <ol
           className="milestone-steps-list"
           style={{
@@ -135,6 +201,7 @@ export function KeyMilestoneTrackView({
             const key = `${activeTrack.memoryId}@v${stage.version}`;
             const sym = stageGlyphSymbol(stage.tone);
             const isFinal = idx === activeTrack.stages.length - 1;
+            const statusSummary = stage.statusBadges.map((b) => b.label).join('、');
             return (
               <li
                 key={key}
@@ -144,7 +211,7 @@ export function KeyMilestoneTrackView({
                 <button
                   type="button"
                   className="milestone-step-btn"
-                  aria-label={`${stage.fullDate} v${stage.version} ${stage.stageLabel}`}
+                  aria-label={`${stage.fullDate} v${stage.version} ${stage.stageLabel}（${statusSummary}）`}
                   aria-describedby={describedKey === key ? tooltipId : undefined}
                   onMouseEnter={(e) => openStagePopover(e.currentTarget, stage)}
                   onFocus={(e) => openStagePopover(e.currentTarget, stage)}

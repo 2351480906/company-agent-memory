@@ -8,6 +8,7 @@ import {
 } from '../../services/taxonomy.js';
 import {
   buildEvolutionDateMilestoneLayout,
+  getPreferredScrollBehavior,
   type TimelineDateMilestone,
 } from '../../services/viz-metrics.js';
 import { isTimestampAtOrBefore } from '../../services/validation.js';
@@ -149,7 +150,7 @@ export function EvolutionTimelineRail({
       `[data-timeline-date="${activeMilestone.fullDate}"]`,
     );
     if (nodeEl && typeof nodeEl.scrollIntoView === 'function') {
-      nodeEl.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+      nodeEl.scrollIntoView({ behavior: getPreferredScrollBehavior(), block: 'nearest', inline: 'center' });
     }
   }, [activeMilestone]);
 

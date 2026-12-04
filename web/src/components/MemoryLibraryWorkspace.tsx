@@ -8,7 +8,7 @@ import type {
   MemoryRecordView,
   SourceDocumentView,
 } from '../services/memory-client.js';
-import { isFictionalSourceNote } from '../services/simulation-loader.js';
+import { getSourceProvenancePrefix } from '../services/simulation-loader.js';
 import { resolveAnchorFromSources } from '../services/workbench-services.js';
 import {
   downloadMarkdownText,
@@ -28,6 +28,7 @@ import {
 import { filterMemoryLibraryRecords } from '../services/memory-library-filter.js';
 import {
   applyProfileChartFilter,
+  getPreferredScrollBehavior,
   type ProfileChartFocus,
   type WallQuickFilter,
 } from '../services/viz-metrics.js';
@@ -716,7 +717,7 @@ export function MemoryLibraryWorkspace({
                     onOpenGaps={() => {
                       setShowGaps(true);
                       if (typeof gapsRef.current?.scrollIntoView === 'function') {
-                        gapsRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        gapsRef.current.scrollIntoView({ behavior: getPreferredScrollBehavior(), block: 'nearest' });
                       }
                     }}
                   />
@@ -808,7 +809,7 @@ export function MemoryLibraryWorkspace({
                     onClickGap={() => {
                       setShowGaps(true);
                       if (typeof gapsRef.current?.scrollIntoView === 'function') {
-                        gapsRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                        gapsRef.current.scrollIntoView({ behavior: getPreferredScrollBehavior(), block: 'nearest' });
                       }
                     }}
                   />
@@ -1141,7 +1142,7 @@ export function MemoryLibraryWorkspace({
                           </small>
                         </div>
                         <b>
-                          {isFictionalSourceNote(doc.synthetic_note) ? '【虚构材料】' : ''}
+                          {getSourceProvenancePrefix(doc)}
                           {doc.title}
                         </b>
                         <small className="muted-copy">共 {doc.segments.length} 条片段</small>

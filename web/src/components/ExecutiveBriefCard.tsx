@@ -10,6 +10,7 @@ import { TOPIC_MAP, VERIFICATION_LABELS } from '../services/taxonomy.js';
 import {
   buildExecutiveBriefModel,
   buildKeyMilestoneTracks,
+  type BriefBulletItem,
 } from '../services/viz-metrics.js';
 import { ChevronDownIcon, ChevronUpIcon, SynthesisIcon } from './Icons.js';
 import { KeyMilestoneTrackView } from './viz/KeyMilestoneTrack.js';
@@ -27,13 +28,30 @@ function citationLabel(ref: SynthesisCitationRef): string {
   return `${topic} · ${ref.memory_id}@v${ref.version}`;
 }
 
+function bulletStatusClass(tone: BriefBulletItem['statusTone']): string {
+  switch (tone) {
+    case 'verified':
+      return 'tone-verified';
+    case 'disputed':
+      return 'tone-disputed';
+    case 'risk':
+      return 'tone-risk';
+    case 'tracking':
+      return 'tone-tracking';
+    case 'pending':
+      return 'tone-pending';
+    default:
+      return 'tone-unverified';
+  }
+}
+
 /**
  * Calm, reference-style One-Page Executive Brief for Level 2 primary view:
- *   Company Heading + Recent Focus Headline
- *   Overall Posture (2-3 crisp sentences)
- *   2-Column Highlights vs Primary Risks & Concerns (each with clickable memory provenance chip)
- *   Follow-up + Interactive Multi-Version Key Milestone Stage Track
- *   Minimal 1-line coverage footer + collapsible 6th-category synthesis citations drawer
+ *   - Formal Profile Brief (<article aria-label="企业核心简报">):
+ *     Company Heading + Recent Focus, Overall Posture, verified-only Highlights,
+ *     Primary Risks & Attention (with explicit textual status badges), Follow-up & Milestone Track.
+ *   - Separate Derived 6th-Category Synthesis Strip (<section aria-label="第六类综合观察">):
+ *     Explicitly separated from formal profile memories with non-memory disclaimer & citation drawer.
  */
 export function ExecutiveBriefCard({
   profile,
@@ -78,7 +96,7 @@ export function ExecutiveBriefCard({
   );
 
   return (
-    <article className="exec-brief-card" aria-label="第六类综合观察">
+    <article className="exec-brief-card" aria-label="企业核心简报">
       {/* Top Identity & Recent Focus */}
       <header className="exec-brief-head">
         <div className="exec-brief-title-row">
@@ -88,40 +106,18 @@ export function ExecutiveBriefCard({
             <span className="exec-brief-name">{brief.companyName}</span>
           </div>
 
-          <div className="exec-brief-head-right">
-            {synthesis ? (
-              <>
-                <span className="inline-synth-tag" title={synthesis.disclaimer}>
-                  <SynthesisIcon size={12} />
-                  <span>综合观察</span>
-                </span>
-                <button
-                  type="button"
-                  className="inline-synth-toggle"
-                  aria-expanded={citationsOpen}
-                  onClick={() => setCitationsOpen((v) => !v)}
-                >
-                  <span>
-                    {citationsOpen
-                      ? '收起依据'
-                      : `引用依据 (${synthesis.source_memories.length} 条)`}
-                  </span>
-                  {citationsOpen ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
-                </button>
-              </>
-            ) : (
-              onGenerateSynthesis && (
-                <button
-                  type="button"
-                  className="outline-button exec-brief-gen-btn"
-                  disabled={synthesisPending}
-                  onClick={onGenerateSynthesis}
-                >
-                  {synthesisPending ? '生成中…' : '按需生成综合观察'}
-                </button>
-              )
-            )}
-          </div>
+          {!synthesis && onGenerateSynthesis && (
+            <div className="exec-brief-head-right">
+              <button
+                type="button"
+                className="outline-button exec-brief-gen-btn"
+                disabled={synthesisPending}
+                onClick={onGenerateSynthesis}
+              >
+                {synthesisPending ? '生成中…' : '按需生成综合观察'}
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="exec-brief-focus-row">
@@ -136,7 +132,7 @@ export function ExecutiveBriefCard({
         <p className="exec-brief-posture">{brief.overallPosture}</p>
       </section>
 
-      {/* 2-Column Highlights vs Risks & Attention */}
+      {/* 2-Column Verified Highlights vs Risks & Attention */}
       {(brief.highlights.length > 0 || brief.risksAndConcerns.length > 0) && (
         <div className="exec-brief-two-col">
           <section className="exec-brief-col">
@@ -151,7 +147,7 @@ export function ExecutiveBriefCard({
                       <button
                         type="button"
                         className="exec-bullet-ref"
-                        title={`查看「${item.topicLabel}」v${item.version} 详情与原文`}
+                        title={`查看「${item.topicLabel}」v${item.version} 详情与原文（${item.statusLabel}）`}
                         onClick={() => onOpenMemory(item.record, 0)}
                       >
                         {item.topicLabel}
@@ -173,11 +169,16 @@ export function ExecutiveBriefCard({
                   <li key={`rk-${item.memoryId}`} className="exec-brief-bullet-item">
                     <span className={`exec-bullet-dot is-${item.tone}`} aria-hidden="true" />
                     <span className="exec-bullet-copy">
+                      <span
+                        className={`status-badge exec-bullet-status ${bulletStatusClass(item.statusTone)}`}
+                      >
+                        {item.statusLabel}
+                      </span>
                       <span>{item.text}</span>
                       <button
                         type="button"
                         className={`exec-bullet-ref is-${item.tone}`}
-                        title={`查看「${item.topicLabel}」v${item.version} 详情与原文`}
+                        title={`查看「${item.topicLabel}」v${item.version} 详情与原文（${item.statusLabel}）`}
                         onClick={() => onOpenMemory(item.record, 0)}
                       >
                         {item.topicLabel}
@@ -205,57 +206,82 @@ export function ExecutiveBriefCard({
         )}
       </section>
 
-      {/* Expandable 6th-Category Structured Synthesis Citations Drawer */}
-      {citationsOpen && synthesis && (
-        <div className="inline-synth-drawer exec-brief-citations">
-          <div className="inline-synth-note">
-            基于以下引用记忆实时汇总生成（第六类派生观察，不直接写入正式记忆库）：
+      {/* Explicitly Separated 6th-Category Derived Synthesis Section */}
+      {synthesis && (
+        <section className="exec-brief-synth-section" aria-label="第六类综合观察">
+          <div className="exec-brief-synth-bar">
+            <span className="inline-synth-tag" title={synthesis.disclaimer}>
+              <SynthesisIcon size={12} />
+              <span>综合观察</span>
+            </span>
+            <p className="exec-brief-synth-stance">{synthesis.overall_stance}</p>
+            <button
+              type="button"
+              className="inline-synth-toggle"
+              aria-expanded={citationsOpen}
+              onClick={() => setCitationsOpen((v) => !v)}
+            >
+              <span>
+                {citationsOpen
+                  ? '收起依据'
+                  : `引用依据 (${synthesis.source_memories.length} 条)`}
+              </span>
+              {citationsOpen ? <ChevronUpIcon size={13} /> : <ChevronDownIcon size={13} />}
+            </button>
           </div>
 
-          {uniqueCautions.length > 0 && (
-            <div className="badge-row" role="alert">
-              <span className="inline-synth-caution-label">重点核验引用</span>
-              {uniqueCautions.map((ref) => (
-                <button
-                  type="button"
-                  key={`brief-caution-${ref.memory_id}@v${ref.version}`}
-                  className={`memory-ref-chip ${citationChipTone(ref)}`}
-                  onClick={() => onOpenMemoryVersion(ref.memory_id, ref.version)}
-                >
-                  {citationLabel(ref)}（{VERIFICATION_LABELS[ref.verification_status]}）
-                </button>
-              ))}
+          {citationsOpen && (
+            <div className="inline-synth-drawer exec-brief-citations">
+              <div className="inline-synth-note">
+                基于以下引用记忆实时汇总生成（第六类派生观察，不直接写入正式记忆库）：
+              </div>
+
+              {uniqueCautions.length > 0 && (
+                <div className="badge-row" role="alert">
+                  <span className="inline-synth-caution-label">重点核验引用</span>
+                  {uniqueCautions.map((ref) => (
+                    <button
+                      type="button"
+                      key={`brief-caution-${ref.memory_id}@v${ref.version}`}
+                      className={`memory-ref-chip ${citationChipTone(ref)}`}
+                      onClick={() => onOpenMemoryVersion(ref.memory_id, ref.version)}
+                    >
+                      {citationLabel(ref)}（{VERIFICATION_LABELS[ref.verification_status]}）
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="inline-synth-dims-grid">
+                {synthesis.dimensions.map((dim) => {
+                  const uniqueDimRefs = Array.from(
+                    new Map(dim.citations.map((ref) => [`${ref.memory_id}@v${ref.version}`, ref])).values(),
+                  );
+                  return (
+                    <div key={dim.key} className="inline-synth-dim">
+                      <b>{dim.title}</b>
+                      <p>{dim.summary}</p>
+                      {uniqueDimRefs.length > 0 && (
+                        <div className="badge-row">
+                          {uniqueDimRefs.map((ref) => (
+                            <button
+                              type="button"
+                              key={`brief-${dim.key}-${ref.memory_id}@v${ref.version}`}
+                              className={`memory-ref-chip ${citationChipTone(ref)}`}
+                              onClick={() => onOpenMemoryVersion(ref.memory_id, ref.version)}
+                            >
+                              {citationLabel(ref)}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           )}
-
-          <div className="inline-synth-dims-grid">
-            {synthesis.dimensions.map((dim) => {
-              const uniqueDimRefs = Array.from(
-                new Map(dim.citations.map((ref) => [`${ref.memory_id}@v${ref.version}`, ref])).values(),
-              );
-              return (
-                <div key={dim.key} className="inline-synth-dim">
-                  <b>{dim.title}</b>
-                  <p>{dim.summary}</p>
-                  {uniqueDimRefs.length > 0 && (
-                    <div className="badge-row">
-                      {uniqueDimRefs.map((ref) => (
-                        <button
-                          type="button"
-                          key={`brief-${dim.key}-${ref.memory_id}@v${ref.version}`}
-                          className={`memory-ref-chip ${citationChipTone(ref)}`}
-                          onClick={() => onOpenMemoryVersion(ref.memory_id, ref.version)}
-                        >
-                          {citationLabel(ref)}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
+        </section>
       )}
 
       {/* Calm 1-Line Coverage Footer */}
@@ -264,6 +290,8 @@ export function ExecutiveBriefCard({
         <span className="exec-foot-sep" aria-hidden="true">·</span>
         <span>
           沉淀 {brief.activeCount} 条有效记忆（已核实 {brief.verifiedCount}
+          {brief.pendingCount > 0 ? ` · 待复核 ${brief.pendingCount}` : ''}
+          {brief.unverifiedCount > 0 ? ` · 未核实 ${brief.unverifiedCount}` : ''}
           {brief.riskCount > 0 ? ` · 风险 ${brief.riskCount}` : ''}
           {brief.disputedCount > 0 ? ` · 争议 ${brief.disputedCount}` : ''}
           {brief.openTrackingCount > 0 ? ` · 跟踪 ${brief.openTrackingCount}` : ''}

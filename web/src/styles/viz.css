@@ -1448,6 +1448,16 @@
   color: var(--st-tracking-fg);
 }
 
+.viz-pop-badge.tone-pending {
+  background: var(--st-pending-bg);
+  color: var(--st-pending-fg);
+}
+
+.viz-pop-badge.tone-unverified {
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
 .viz-pop-badge.tone-invalidated {
   background: var(--st-invalid-bg);
   color: var(--st-invalid-fg);

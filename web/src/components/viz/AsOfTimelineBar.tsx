@@ -1,12 +1,15 @@
 import { useMemo } from 'react';
 import type { CompanyProfileView } from '../../services/memory-client.js';
-import { buildAsOfTimelineBarModel } from '../../services/viz-metrics.js';
+import {
+  buildAsOfTimelineBarModel,
+  getVisibleAsOfSelectOptions,
+} from '../../services/viz-metrics.js';
 
 /**
  * Horizontal milestone time-machine stepper for Level 2 historical as_of replay.
- * Replaces a hidden corner dropdown with a scannable chronological track (earliest -> latest)
- * when curated milestones <= 6; gracefully falls back to a clean select when > 6 timestamps exist.
- * Keeps a synchronized <select aria-label="记忆库历史时间点"> for screen readers and keyboard navigation.
+ * Strictly enforces historical isolation: when asOf !== null, both the horizontal track
+ * and the synchronized <select> hide every preset after asOf (and neutralize the return-to-latest
+ * option label so zero future dates, titles, or descriptions can leak into a historical cutoff).
  */
 export function AsOfTimelineBar({
   profile,
@@ -18,7 +21,12 @@ export function AsOfTimelineBar({
   onChangeAsOf: (next: string | null) => void;
 }) {
   const nodes = useMemo(() => buildAsOfTimelineBarModel(profile, asOf), [profile, asOf]);
-  const useHorizontalBar = nodes.length >= 2 && nodes.length <= 6;
+  const selectOptions = useMemo(
+    () => getVisibleAsOfSelectOptions(profile.company.as_of_presets, asOf),
+    [profile.company.as_of_presets, asOf],
+  );
+  const useHorizontalBar =
+    nodes.length <= 6 && (asOf !== null ? nodes.length >= 1 : nodes.length >= 2);
   const activeIndex = Math.max(
     0,
     nodes.findIndex((n) => n.isActive),
@@ -76,7 +84,7 @@ export function AsOfTimelineBar({
             </div>
           </div>
 
-          {/* Synchronized native select for assistive technology & direct keyboard selection */}
+          {/* Synchronized native select using the exact same as_of-filtered option list */}
           <select
             className="asof-sr-select"
             aria-label="记忆库历史时间点"
@@ -84,7 +92,7 @@ export function AsOfTimelineBar({
             value={asOf ?? ''}
             onChange={(e) => onChangeAsOf(e.target.value || null)}
           >
-            {profile.company.as_of_presets.map((preset) => (
+            {selectOptions.map((preset) => (
               <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
                 {preset.label}
               </option>
@@ -102,7 +110,7 @@ export function AsOfTimelineBar({
             value={asOf ?? ''}
             onChange={(e) => onChangeAsOf(e.target.value || null)}
           >
-            {profile.company.as_of_presets.map((preset) => (
+            {selectOptions.map((preset) => (
               <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
                 {preset.label}
               </option>

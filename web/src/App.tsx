@@ -32,6 +32,7 @@ import {
   type LocalPreviewState,
 } from './services/pdf-upload.js';
 import { EVENT_SUBTYPE_LABELS, isActiveRisk, TOPIC_MAP } from './services/taxonomy.js';
+import { isTimestampAtOrBefore } from './services/validation.js';
 import { LeftSessionSidebar } from './components/LeftSessionSidebar.js';
 import { ChatWorkspace } from './components/ChatWorkspace.js';
 import { RightMemoryPanel, type PanelMode, type PanelTab } from './components/RightMemoryPanel.js';
@@ -477,16 +478,22 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
       const cachedEventTimes = shouldMergeEventPresets
         ? eventPresetCacheRef.current.get(companyId)
         : undefined;
-      const profile = profileResult && cachedEventTimes && cachedEventTimes.length > 0
+      const visibleCachedEventTimes =
+        cachedEventTimes && cutoff !== null
+          ? cachedEventTimes.filter((value) => isTimestampAtOrBefore(value, cutoff))
+          : cachedEventTimes;
+      const profile = profileResult && visibleCachedEventTimes && visibleCachedEventTimes.length > 0
         ? {
             ...profileResult,
             company: {
               ...profileResult.company,
               as_of_presets: (() => {
                 const presets = new Map(
-                  profileResult.company.as_of_presets.map((preset) => [preset.value, preset]),
+                  profileResult.company.as_of_presets
+                    .filter((preset) => cutoff === null || preset.value === null || isTimestampAtOrBefore(preset.value, cutoff))
+                    .map((preset) => [preset.value, preset]),
                 );
-                for (const value of cachedEventTimes) {
+                for (const value of visibleCachedEventTimes) {
                   if (!presets.has(value)) {
                     presets.set(value, {
                       value,
@@ -903,32 +910,62 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
     setDataRevision((rev) => rev + 1);
   }, [services]);
 
-  // Silent dev-only auto-load when Vite dev server is explicitly started with VITE_LOCAL_SIMULATION_FILE
+  // Dev-only auto-load when Vite demo dev server is explicitly started with LOCAL_SIMULATION_FILE
   useEffect(() => {
     if (!import.meta.env.DEV || import.meta.env.MODE === 'test' || !services.localSimulation) {
       return;
     }
     const controller = new AbortController();
     let cancelled = false;
+    const reportLoadFailure = (reason: string) => {
+      if (cancelled) return;
+      console.error(`[local-simulation] ${reason}`);
+      setNotice(`本地数据包加载失败（已继续使用默认演示数据）：${reason}`);
+    };
     void fetch('/__local_sim_bundle.json', {
       cache: 'no-store',
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (!res.ok || cancelled) return;
+        if (cancelled) return;
+        const simStatus = res.headers.get('x-local-simulation-status');
+        // 404 with explicit unconfigured header (or route absent in non-demo mode) -> quiet default demo mode
+        if (res.status === 404 && (simStatus === 'unconfigured' || simStatus === null)) {
+          return;
+        }
+        if (!res.ok) {
+          let detail = `HTTP ${res.status}`;
+          try {
+            const errJson = (await res.json()) as { message?: string };
+            if (typeof errJson?.message === 'string' && errJson.message.trim()) {
+              detail = errJson.message.trim();
+            }
+          } catch {
+            // Keep HTTP status detail
+          }
+          reportLoadFailure(detail);
+          return;
+        }
         const contentType = res.headers.get('content-type') ?? '';
-        if (!contentType.includes('application/json')) return;
+        if (!contentType.includes('application/json')) {
+          reportLoadFailure(`返回内容类型不是 JSON（${contentType || '未知'}）`);
+          return;
+        }
         const text = await res.text();
         if (cancelled) return;
         const sourceHeader = res.headers.get('x-local-simulation-file');
         const sourceName = sourceHeader ? decodeURIComponent(sourceHeader) : undefined;
         const loaded = await services.localSimulation!.loadFromJsonText(text, sourceName);
-        if (!cancelled && loaded.status === 'OK' && loaded.data) {
+        if (cancelled) return;
+        if (loaded.status === 'OK' && loaded.data) {
           await applyLocalDatasetReload();
+        } else {
+          reportLoadFailure(loaded.error?.message ?? `校验返回状态 ${loaded.status}`);
         }
       })
-      .catch(() => {
-        // Silent fallback to default dataset when dev local bundle is not configured
+      .catch((err) => {
+        if (cancelled || isAbortError(err)) return;
+        reportLoadFailure(err instanceof Error ? err.message : '网络或文件读取异常');
       });
     return () => {
       cancelled = true;

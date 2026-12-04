@@ -81,6 +81,8 @@ export function createDemoWorkbenchServices(
             label: parsed.label,
             scope: parsed.scope,
             complianceNotice: parsed.complianceNotice,
+            dataOrigin: parsed.dataOrigin,
+            synthetic: parsed.synthetic,
           });
         }),
       resetToDefault: () =>

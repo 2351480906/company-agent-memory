@@ -5,7 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
-    "build": "vite build",
+    "build": "vite build --mode readonly",
+    "build:readonly": "vite build --mode readonly",
+    "build:demo": "vite build --mode demo",
     "agent:build": "tsc -p tsconfig.agent-cli.json",
     "agent": "pnpm agent:build && node dist-agent/agent/cli.js",
     "workbench:dev": "pnpm agent:build && node scripts/workbench.mjs",

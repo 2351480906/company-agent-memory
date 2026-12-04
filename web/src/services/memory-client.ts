@@ -96,6 +96,8 @@ export interface SourceSegmentView {
   text: string;
 }
 
+export type SourceDataOrigin = 'real_disclosure' | 'synthetic' | 'unknown';
+
 export interface SourceDocumentView {
   id: string;
   company_id: string;
@@ -108,6 +110,10 @@ export interface SourceDocumentView {
   available_at: string; // UTC ISO (.000Z)
   report_period: ReportPeriod | null;
   synthetic_note: string;
+  /** Explicit structured provenance origin; free-text synthetic_note can never upgrade synthetic/unknown data to real. */
+  data_origin?: SourceDataOrigin | undefined;
+  /** Explicit structured synthetic flag; defaults conservative for external bundles lacking provenance declarations. */
+  synthetic?: boolean | undefined;
   segments: SourceSegmentView[];
 }
 
@@ -405,6 +411,8 @@ export interface LocalSimulationStatus {
   scope: string | null;
   complianceNotice: string | null;
   companyCount: number;
+  dataOrigin: SourceDataOrigin;
+  synthetic: boolean;
 }
 
 export interface LocalSimulationController {

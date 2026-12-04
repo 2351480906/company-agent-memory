@@ -10,7 +10,7 @@ import type {
   SourceDocumentView,
 } from '../services/memory-client.js';
 import { resolveAnchorFromSources } from '../services/workbench-services.js';
-import { isFictionalSourceNote } from '../services/simulation-loader.js';
+import { getSourceProvenancePrefix } from '../services/simulation-loader.js';
 import {
   downloadMarkdownText,
   UPLOAD_COMPANY_OPTIONS,
@@ -25,6 +25,7 @@ import {
 } from '../services/taxonomy.js';
 import {
   applyProfileChartFilter,
+  getVisibleAsOfSelectOptions,
   type ProfileChartFocus,
 } from '../services/viz-metrics.js';
 import {
@@ -175,6 +176,7 @@ export function RightMemoryPanel({
   useEffect(() => {
     setPanelChartFocus({ kind: 'none' });
     setCatFilter('all');
+    setActionFilter('ALL');
     setSelectedEvolutionDate(null);
   }, [companyId, asOf]);
 
@@ -556,6 +558,7 @@ export function RightMemoryPanel({
                 onSelectCompany(event.target.value || null);
                 setCatFilter('all');
                 setPanelChartFocus({ kind: 'none' });
+                setActionFilter('ALL');
                 setMemSearch('');
               }}
             >
@@ -571,7 +574,7 @@ export function RightMemoryPanel({
               value={asOf ?? ''}
               onChange={(event) => onChangeAsOf(event.target.value || null)}
             >
-              {company.as_of_presets.map((preset) => (
+              {getVisibleAsOfSelectOptions(company.as_of_presets, asOf).map((preset) => (
                 <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
                   {preset.label}
                 </option>
@@ -1190,7 +1193,7 @@ export function RightMemoryPanel({
                     >
                       <SourceKindTag kind={doc.source_kind} compact />
                       <span>
-                        {isFictionalSourceNote(doc.synthetic_note) ? '【虚构材料】' : ''}
+                        {getSourceProvenancePrefix(doc)}
                         {doc.title}
                       </span>
                     </button>

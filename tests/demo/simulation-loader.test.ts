@@ -7,16 +7,65 @@ import App, { TURN_ANIMATION_CONFIG } from '../../web/src/App.js';
 import { DemoMemoryClient } from '../../web/src/services/demo-memory-client.js';
 import { createDemoWorkbenchServices } from '../../web/src/services/workbench-services.js';
 import {
-  isFictionalSourceNote,
+  classifySourceProvenance,
+  getSourceProvenancePrefix,
   parseSimulationBundleJson,
 } from '../../web/src/services/simulation-loader.js';
+import type { CompanyDataset } from '../../web/src/services/demo-data.js';
 
 TURN_ANIMATION_CONFIG.recallDelayMs = 0;
 TURN_ANIMATION_CONFIG.updateDelayMs = 0;
 
-function makeFictionalSimulationBundleJson(): string {
-  const bundle = {
-    schema_version: '1.3.0',
+function makeValidBundleObject(overrides?: {
+  schema_version?: string;
+  data_origin?: 'real_disclosure' | 'synthetic' | 'unknown';
+  synthetic?: boolean;
+  source_data_origin?: 'real_disclosure' | 'synthetic' | 'unknown';
+  source_synthetic?: boolean;
+  source_note?: string;
+  board_tag?: string;
+}) {
+  const source: Record<string, unknown> = {
+    id: 'SIM-DOC-1',
+    company_id: 'SIM-ALPHA',
+    source_kind: 'document',
+    document_type: 'annual_report',
+    kind_label: '年度报告',
+    title: '2025 年年度报告（本地测试样本）',
+    published_at: '2026-01-20T00:00:00.000Z',
+    available_at: '2026-01-20T00:00:00.000Z',
+    report_period: '2025',
+    synthetic_note: overrides?.source_note ?? '本地真实解析文档：mock/path/alpha_2025.md',
+    segments: [
+      {
+        anchor: 'A01',
+        source_ref: { kind: 'document_chunk', document_id: 'SIM-DOC-1', chunk_id: 'C01' },
+        title: '主营业务概览',
+        page: 12,
+        section: '第三节',
+        available_at: '2026-01-20T00:00:00.000Z',
+        text: '虚构测试样本：主营特种膜材与功能涂层，2025 年实现营收 8.20 亿元。',
+      },
+      {
+        anchor: 'A02',
+        source_ref: { kind: 'document_chunk', document_id: 'SIM-DOC-1', chunk_id: 'C02' },
+        title: '产能扩建进展',
+        page: 35,
+        section: '第四节',
+        available_at: '2026-06-15T00:00:00.000Z',
+        text: '虚构测试样本：二期产线已于 2026 年 6 月完成调试并转固。',
+      },
+    ],
+  };
+  if (overrides?.source_data_origin !== undefined) {
+    source.data_origin = overrides.source_data_origin;
+  }
+  if (overrides?.source_synthetic !== undefined) {
+    source.synthetic = overrides.source_synthetic;
+  }
+
+  const bundle: Record<string, unknown> = {
+    schema_version: overrides?.schema_version ?? '1.3.0',
     scope: 'FICTIONAL_UNIT_TEST_SIM_BUNDLE',
     compliance_notice: '纯单元测试虚构夹具，不代表任何真实企业。',
     companies: [
@@ -27,7 +76,7 @@ function makeFictionalSimulationBundleJson(): string {
           name: '云帆虚构新材',
           short_name: '云帆新材',
           sector: '虚构特种材料',
-          board_tag: '本地仿真',
+          board_tag: overrides?.board_tag ?? '北交所（演示仿真）',
           summary: '纯虚构测试企业 A，用于验证本地 JSON 运行时加载。',
           latest_cutoff_label: '2026-06-30',
           report_periods: ['2025', '2026Q1'],
@@ -36,40 +85,7 @@ function makeFictionalSimulationBundleJson(): string {
             { value: '2026-01-31T23:59:59.000Z', label: '2026-01-31（初建底座）', description: '历史节点' },
           ],
         },
-        sources: [
-          {
-            id: 'SIM-DOC-1',
-            company_id: 'SIM-ALPHA',
-            source_kind: 'document',
-            document_type: 'annual_report',
-            kind_label: '年度报告',
-            title: '2025 年年度报告（本地测试样本）',
-            published_at: '2026-01-20T00:00:00.000Z',
-            available_at: '2026-01-20T00:00:00.000Z',
-            report_period: '2025',
-            synthetic_note: '本地真实解析文档：mock/path/alpha_2025.md',
-            segments: [
-              {
-                anchor: 'A01',
-                source_ref: { kind: 'document_chunk', document_id: 'SIM-DOC-1', chunk_id: 'C01' },
-                title: '主营业务概览',
-                page: 12,
-                section: '第三节',
-                available_at: '2026-01-20T00:00:00.000Z',
-                text: '虚构测试样本：主营特种膜材与功能涂层，2025 年实现营收 8.20 亿元。',
-              },
-              {
-                anchor: 'A02',
-                source_ref: { kind: 'document_chunk', document_id: 'SIM-DOC-1', chunk_id: 'C02' },
-                title: '产能扩建进展',
-                page: 35,
-                section: '第四节',
-                available_at: '2026-06-15T00:00:00.000Z',
-                text: '虚构测试样本：二期产线已于 2026 年 6 月完成调试并转固。',
-              },
-            ],
-          },
-        ],
+        sources: [source],
         // Intentionally oldest-first to verify loader enforces newest-first sorting
         memory_histories: {
           'SIM-MEM-01': [
@@ -81,7 +97,7 @@ function makeFictionalSimulationBundleJson(): string {
               created_at: '2026-01-20T12:00:00.000Z',
               updated_at: '2026-01-20T12:00:00.000Z',
               memory_category: 'company_profile',
-              memory_type: 'fact',
+              memory_type: 'company_fact',
               topic_key: 'main_business',
               title: '特种膜材主营业务',
               impression: '主营特种膜材与功能涂层，2025 年营收 8.20 亿元',
@@ -117,8 +133,8 @@ function makeFictionalSimulationBundleJson(): string {
               created_at: '2026-01-20T12:00:00.000Z',
               updated_at: '2026-01-20T12:00:00.000Z',
               memory_category: 'tracking_issue',
-              memory_type: 'tracking_item',
-              topic_key: 'capacity_or_project_progress',
+              memory_type: 'regulatory_issue',
+              topic_key: 'major_project_followup',
               title: '二期产线建设进度',
               impression: '二期产线处于在建调试阶段',
               body: '二期产线建设推进中[S1]。',
@@ -151,8 +167,8 @@ function makeFictionalSimulationBundleJson(): string {
               created_at: '2026-01-20T12:00:00.000Z',
               updated_at: '2026-06-15T12:00:00.000Z',
               memory_category: 'tracking_issue',
-              memory_type: 'tracking_item',
-              topic_key: 'capacity_or_project_progress',
+              memory_type: 'regulatory_issue',
+              topic_key: 'major_project_followup',
               title: '二期产线建设进度',
               impression: '二期产线已完工转固',
               body: '二期产线已完成调试并转固[S1][S2]。',
@@ -192,7 +208,7 @@ function makeFictionalSimulationBundleJson(): string {
             memory_id: 'SIM-MEM-02',
             memory_title: '二期产线建设进度',
             memory_category: 'tracking_issue',
-            topic_key: 'capacity_or_project_progress',
+            topic_key: 'major_project_followup',
             action: 'UPDATE',
             subtype: 'status_change',
             from_version: 1,
@@ -232,7 +248,7 @@ function makeFictionalSimulationBundleJson(): string {
           name: '蓝鲸虚构精密',
           short_name: '蓝鲸精密',
           sector: '虚构精密装备',
-          board_tag: '本地仿真',
+          board_tag: '演示案例',
           summary: '纯虚构测试企业 B。',
           latest_cutoff_label: '2026-06-30',
           report_periods: ['2025'],
@@ -244,120 +260,204 @@ function makeFictionalSimulationBundleJson(): string {
       },
     ],
   };
-  return JSON.stringify(bundle);
+
+  if (overrides?.data_origin !== undefined) {
+    bundle.data_origin = overrides.data_origin;
+  }
+  if (overrides?.synthetic !== undefined) {
+    bundle.synthetic = overrides.synthetic;
+  }
+  return bundle;
 }
 
-describe('Local-only simulation JSON loader', () => {
+describe('Local-only simulation JSON loader & strict V1.3 contract validation', () => {
   afterEach(() => {
     cleanup();
   });
 
-  it('normalizes missing quick_questions/profile_quick_asks, enforces newest-first versions, and rejects invalid JSON', () => {
-    const parsed = parseSimulationBundleJson(makeFictionalSimulationBundleJson(), 'test-sim.json');
-    expect(parsed.datasets).toHaveLength(2);
-    expect(parsed.label).toBe('test-sim.json');
-    expect(parsed.datasets[0]!.quick_questions.length).toBeGreaterThan(0);
-    expect(parsed.datasets[0]!.profile_quick_asks.length).toBeGreaterThan(0);
-    // Version ordering normalized newest-first
-    expect(parsed.datasets[0]!.memory_histories['SIM-MEM-02']!.map((v) => v.version)).toEqual([2, 1]);
-
-    expect(() => parseSimulationBundleJson('{invalid')).toThrow(/JSON 解析失败/);
-    expect(() => parseSimulationBundleJson(JSON.stringify({ companies: [] }))).toThrow(/companies/);
-    expect(() =>
-      parseSimulationBundleJson(
-        JSON.stringify({
-          companies: [parsed.datasets[0], parsed.datasets[0]],
+  it('validates V1.3 frozen schema, enforces newest-first versions, and preserves board_tag intact', () => {
+    const parsed = parseSimulationBundleJson(
+      JSON.stringify(
+        makeValidBundleObject({
+          data_origin: 'synthetic',
+          synthetic: true,
+          board_tag: '北交所（演示仿真）',
         }),
       ),
-    ).toThrow(/重复企业 ID/);
+      'test-sim.json',
+    );
+    expect(parsed.datasets).toHaveLength(2);
+    expect(parsed.label).toBe('test-sim.json');
+    expect(parsed.dataOrigin).toBe('synthetic');
+    expect(parsed.synthetic).toBe(true);
+    expect(parsed.datasets[0]!.company.board_tag).toBe('北交所（演示仿真）');
+    expect(parsed.datasets[0]!.quick_questions.length).toBeGreaterThan(0);
+    expect(parsed.datasets[0]!.profile_quick_asks.length).toBeGreaterThan(0);
+    expect(parsed.datasets[0]!.memory_histories['SIM-MEM-02']!.map((v) => v.version)).toEqual([2, 1]);
   });
 
-  it('distinguishes real local parsed document notes from fictional synthetic notes', () => {
-    expect(isFictionalSourceNote('')).toBe(false);
-    expect(isFictionalSourceNote(null)).toBe(false);
-    expect(isFictionalSourceNote('虚构演示资料，不代表真实企业')).toBe(true);
-    expect(isFictionalSourceNote('该来源为合成会话内容，不代表真实研究记录。')).toBe(true);
-    expect(isFictionalSourceNote('本地真实解析文档：dataset_files/C001/combined.md')).toBe(false);
+  it('never lets free-text synthetic_note bypass synthetic or unknown provenance labeling (Blocker-1)', () => {
+    // 1. Synthetic bundle with spoofed real-looking free-text note MUST stay synthetic -> 【虚构材料】
+    const syntheticParsed = parseSimulationBundleJson(
+      JSON.stringify(
+        makeValidBundleObject({
+          data_origin: 'synthetic',
+          synthetic: true,
+          source_note: '本地真实解析文档：spoofed_path.md',
+        }),
+      ),
+    );
+    const synSource = syntheticParsed.datasets[0]!.sources[0]!;
+    expect(synSource.data_origin).toBe('synthetic');
+    expect(synSource.synthetic).toBe(true);
+    expect(classifySourceProvenance(synSource)).toBe('synthetic');
+    expect(getSourceProvenancePrefix(synSource)).toBe('【虚构材料】');
+
+    // 2. External bundle omitting data_origin/synthetic MUST default conservatively to unknown -> 【来源待核验】
+    const unknownParsed = parseSimulationBundleJson(
+      JSON.stringify(
+        makeValidBundleObject({
+          source_note: '本地真实解析文档：undeclared_origin.md',
+        }),
+      ),
+    );
+    const unkSource = unknownParsed.datasets[0]!.sources[0]!;
+    expect(unknownParsed.dataOrigin).toBe('unknown');
+    expect(unkSource.data_origin).toBe('unknown');
+    expect(getSourceProvenancePrefix(unkSource)).toBe('【来源待核验】');
+
+    // 3. Only explicit structured data_origin="real_disclosure" + synthetic=false omits fictional prefix
+    const realParsed = parseSimulationBundleJson(
+      JSON.stringify(
+        makeValidBundleObject({
+          data_origin: 'real_disclosure',
+          synthetic: false,
+          source_note: '公开披露文档',
+        }),
+      ),
+    );
+    expect(getSourceProvenancePrefix(realParsed.datasets[0]!.sources[0]!)).toBe('');
+
+    // 4. Synthetic bundle rejecting child source attempting downgrade to real_disclosure / synthetic=false
+    expect(() =>
+      parseSimulationBundleJson(
+        JSON.stringify(
+          makeValidBundleObject({
+            data_origin: 'synthetic',
+            synthetic: true,
+            source_data_origin: 'real_disclosure',
+            source_synthetic: false,
+          }),
+        ),
+      ),
+    ).toThrow(/合规校验失败/);
   });
 
-  it('loads custom datasets into DemoMemoryClient without leaking hardcoded fictional IDs and resets cleanly', () => {
+  it('rejects unsupported schema_version, illegal frozen enums, broken refs, and temporal/version inconsistencies (Major-2)', () => {
+    expect(() => parseSimulationBundleJson('{invalid')).toThrow(/JSON 解析失败/);
+    expect(() => parseSimulationBundleJson(JSON.stringify({ schema_version: '1.3.0', companies: [] }))).toThrow(
+      /companies/,
+    );
+
+    // Unsupported schema_version
+    expect(() =>
+      parseSimulationBundleJson(
+        JSON.stringify(makeValidBundleObject({ schema_version: '9.9.9' })),
+      ),
+    ).toThrow(/schema_version/);
+
+    // Duplicate company_id
+    const dupBundle = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true });
+    (dupBundle.companies as unknown[]).push((dupBundle.companies as unknown[])[0]);
+    expect(() => parseSimulationBundleJson(JSON.stringify(dupBundle))).toThrow(/重复企业 ID/);
+
+    // Illegal memory_type ('fact' / 'tracking_item' outside frozen 1.3.0 taxonomy)
+    const badType = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    badType.companies[0].memory_histories['SIM-MEM-01'][0].memory_type = 'fact';
+    expect(() => parseSimulationBundleJson(JSON.stringify(badType))).toThrow(/memory_category, memory_type/);
+
+    const badTrackingType = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    badTrackingType.companies[0].memory_histories['SIM-MEM-02'][0].memory_type = 'tracking_item';
+    expect(() => parseSimulationBundleJson(JSON.stringify(badTrackingType))).toThrow(/memory_category, memory_type/);
+
+    // Illegal (category, topic_key) pair
+    const badTopic = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    badTopic.companies[0].memory_histories['SIM-MEM-02'][0].topic_key = 'capacity_or_project_progress';
+    expect(() => parseSimulationBundleJson(JSON.stringify(badTopic))).toThrow(/memory_category, topic_key/);
+
+    // Version timestamp inversion (v2 changed_at earlier than v1)
+    const invertedVer = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    invertedVer.companies[0].memory_histories['SIM-MEM-02'][1].changed_at = '2026-01-10T00:00:00.000Z';
+    invertedVer.companies[0].events[0].changed_at = '2026-01-10T00:00:00.000Z';
+    expect(() => parseSimulationBundleJson(JSON.stringify(invertedVer))).toThrow(/版本时间倒挂|晚于快照时间/);
+
+    // Event changed_at mismatched with target snapshot changed_at (future snapshot leak vector)
+    const mismatchedEvt = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    mismatchedEvt.companies[0].events[0].changed_at = '2026-03-10T12:00:00.000Z';
+    expect(() => parseSimulationBundleJson(JSON.stringify(mismatchedEvt))).toThrow(/事件与目标快照时间不一致/);
+
+    // Non-existent source anchor
+    const brokenRef = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true }) as any;
+    brokenRef.companies[0].memory_histories['SIM-MEM-01'][0].source_refs[0].anchor = 'MISSING-99';
+    expect(() => parseSimulationBundleJson(JSON.stringify(brokenRef))).toThrow(/不存在的来源锚点/);
+  });
+
+  it('blocks future after_snapshot leakage in DemoMemoryClient.listMemoryEvents even on tampered in-memory datasets', () => {
+    const parsed = parseSimulationBundleJson(
+      JSON.stringify(makeValidBundleObject({ data_origin: 'synthetic', synthetic: true })),
+    );
+    const tampered = structuredClone(parsed.datasets) as CompanyDataset[];
+    // Simulate a tampered event whose changed_at is March 2026 while target v2 snapshot is June 2026
+    tampered[0]!.events[0]!.changed_at = '2026-03-10T12:00:00.000Z';
+
     const client = new DemoMemoryClient();
-    const parsed = parseSimulationBundleJson(makeFictionalSimulationBundleJson(), 'fictional-sim.json');
+    client.loadCustomDatasets(tampered, { dataOrigin: 'synthetic', synthetic: true });
 
-    const status = client.loadCustomDatasets(parsed.datasets, {
-      label: parsed.label,
-      scope: parsed.scope,
-      complianceNotice: parsed.complianceNotice,
-    });
-    expect(status.active).toBe(true);
-    expect(status.companyCount).toBe(2);
-    expect(client.listCompanies().map((c) => c.company_id)).toEqual(['SIM-ALPHA', 'SIM-BETA']);
-
-    // Historical as_of slicing works after newest-first normalization
-    const latestRec = client.getMemoryRecord('SIM-ALPHA', 'SIM-MEM-02', null);
-    const janRec = client.getMemoryRecord('SIM-ALPHA', 'SIM-MEM-02', '2026-01-31T23:59:59.000Z');
-    expect(latestRec?.current.version).toBe(2);
-    expect(latestRec?.current.tracking_status).toBe('completed');
-    expect(janRec?.current.version).toBe(1);
-    expect(janRec?.current.tracking_status).toBe('in_progress');
-
-    // Fictional aliases should NOT resolve to nonexistent COMP-XUYANG when custom bundle is active
-    expect(client.detectCompaniesFromText('旭阳特种树脂厂')).toEqual([]);
-    expect(client.detectCompaniesFromText('云帆新材 899001 营收情况')).toEqual(['SIM-ALPHA']);
-
-    // Synthesis and preset sessions work strictly against loaded companies
-    const presetSessions = client.createPresetSessions();
-    expect(presetSessions).toHaveLength(1);
-    expect(presetSessions[0]!.mentioned_company_ids).toEqual(['SIM-ALPHA', 'SIM-BETA']);
-
-    const turn = client.runAgentTurn({
-      text: '请生成综合观察',
-      sessionCompanyIds: [],
-      asOf: null,
-    });
-    expect(turn.focus_company_id).toBe('SIM-ALPHA');
-    expect(turn.assistant_message.answer_kind).toBe('company_synthesis');
-
-    // Reset restores the 6 default fictional companies
-    client.resetDemoState();
-    expect(client.getLocalSimulationStatus().active).toBe(false);
-    expect(client.listCompanies()).toHaveLength(6);
+    const marchEvents = client.listMemoryEvents('SIM-ALPHA', '2026-03-20T23:59:59.000Z');
+    expect(marchEvents.some((e) => e.event_id === 'SIM-EVT-2')).toBe(false);
+    expect(marchEvents.every((e) => e.after_snapshot.changed_at <= '2026-03-20T23:59:59.000Z')).toBe(true);
   });
 
-  it('renders loaded external bundle cleanly in Library UI without simulation banners or fictional source prefixes', async () => {
+  it('enforces 【虚构材料】 prefix in Library UI and Markdown export for synthetic companies even with spoofed real source_note (Blocker-1)', async () => {
     const user = userEvent.setup();
     const freshClient = new DemoMemoryClient();
     const services = createDemoWorkbenchServices(freshClient);
     const loadRes = await services.localSimulation!.loadFromJsonText(
-      makeFictionalSimulationBundleJson(),
-      'local-bundle.json',
+      JSON.stringify(
+        makeValidBundleObject({
+          data_origin: 'synthetic',
+          synthetic: true,
+          source_note: '本地真实解析文档：spoofed_real_note.md',
+        }),
+      ),
+      'synthetic-bundle.json',
     );
     expect(loadRes.status).toBe('OK');
 
+    // Markdown export preserves synthetic disclosure & source prefix
+    const md = freshClient.buildProfileMarkdown('SIM-ALPHA', null);
+    expect(md.content).toContain('【虚构材料】');
+    expect(md.content).toContain('【虚构材料】2025 年年度报告（本地测试样本）');
+
     render(createElement(App, { services }));
 
-    // Enter Enterprise Memory Library — clean product UI with zero simulation banners or buttons
     await user.click(screen.getByRole('button', { name: /企业记忆库/ }));
     const library = screen.getByLabelText('企业记忆库工作台');
-    expect(within(library).queryByText(/本地仿真/)).toBeNull();
-    expect(within(library).queryByRole('button', { name: /导入本地仿真/ })).toBeNull();
-
     const wall = within(library).getByLabelText('企业卡片墙');
     expect(within(wall).getAllByRole('button')).toHaveLength(2);
 
-    // Drill into SIM-ALPHA and confirm real-style synthetic_note is NOT prefixed with 【虚构材料】
+    // Drill into SIM-ALPHA and confirm synthetic source STILL shows 【虚构材料】 despite spoofed free-text note
     await user.click(within(wall).getByRole('button', { name: /云帆虚构新材/ }));
     await waitFor(() => {
       expect(within(library).getByRole('heading', { name: '云帆虚构新材' })).toBeTruthy();
     });
     await user.click(within(library).getByRole('tab', { name: /原始出处/ }));
     await waitFor(() => {
-      const titles = within(library).getAllByText(/2025 年年度报告（本地测试样本）/);
-      expect(titles.length).toBeGreaterThan(0);
-      expect(within(library).queryByText(/【虚构材料】2025 年年度报告（本地测试样本）/)).toBeNull();
+      const prefixed = within(library).getAllByText(/【虚构材料】2025 年年度报告（本地测试样本）/);
+      expect(prefixed.length).toBeGreaterThan(0);
     });
 
-    // Service reset cleanly restores default 6 fictional companies
+    // Reset cleanly restores default 6 fictional companies
     const resetRes = await services.localSimulation!.resetToDefault();
     expect(resetRes.status).toBe('OK');
     expect(freshClient.listCompanies()).toHaveLength(6);

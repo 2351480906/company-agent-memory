@@ -13,7 +13,7 @@ import {
   type TraceSynthesisNode,
 } from '../../services/viz-metrics.js';
 import { SourceKindTag } from '../SourceProvenanceView.js';
-import { isFictionalSourceNote } from '../../services/simulation-loader.js';
+import { getSourceProvenancePrefix } from '../../services/simulation-loader.js';
 import { ExternalLinkIcon, SynthesisIcon } from '../Icons.js';
 import { VizHoverPopover, type VizPopoverBadge, type VizPopoverData } from './VizHoverPopover.js';
 
@@ -233,9 +233,14 @@ export function ProvenanceTraceGraph({
 
   const openSourceDetail = (el: HTMLElement, src: TraceSourceNode) => {
     setHoveredNode({ kind: 'source', id: src.id });
+    const provenancePrefix = getSourceProvenancePrefix({
+      data_origin: src.dataOrigin,
+      synthetic: src.synthetic,
+      synthetic_note: src.syntheticNote,
+    });
     showPopover(`src:${src.id}`, el, {
       kicker: `${src.sourceKind === 'context' ? '对话 / 人工底稿' : '文档资料'} · ${src.kindLabel}`,
-      title: `${isFictionalSourceNote(src.syntheticNote) ? '【虚构】' : ''}${src.title}`,
+      title: `${provenancePrefix}${src.title}`,
       summary: `当前共支撑 ${src.refCount} 处原文引用锚点（${src.anchors.join('、')}）。`,
       hint: '点击跳转原始出处定位原文',
     });

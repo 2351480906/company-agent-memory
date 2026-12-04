@@ -3838,13 +3838,19 @@
 }
 
 .milestone-step-item.tone-terminated .milestone-step-connector,
-.milestone-step-item.tone-invalidated .milestone-step-connector {
+.milestone-step-item.tone-invalidated .milestone-step-connector,
+.milestone-step-item.tone-risk .milestone-step-connector {
   background: var(--st-risk-fg);
   border-top: 1px dashed var(--st-risk-fg);
 }
 
 .milestone-step-item.tone-disputed .milestone-step-connector {
   background: var(--st-disputed-fg);
+}
+
+.milestone-step-item.tone-unverified .milestone-step-connector {
+  background: var(--st-pending-fg);
+  border-top: 1px dashed var(--st-pending-fg);
 }
 
 .milestone-step-btn {
@@ -3915,15 +3921,18 @@
 }
 
 .milestone-step-item.tone-terminated .milestone-step-dot,
-.milestone-step-item.tone-invalidated .milestone-step-dot {
+.milestone-step-item.tone-invalidated .milestone-step-dot,
+.milestone-step-item.tone-risk .milestone-step-dot {
   border-color: var(--st-risk-fg);
   background: var(--st-risk-bg);
   color: var(--st-risk-fg);
   font-size: 13px;
 }
 
-.milestone-step-item.tone-waiting .milestone-step-dot {
+.milestone-step-item.tone-waiting .milestone-step-dot,
+.milestone-step-item.tone-unverified .milestone-step-dot {
   border-color: var(--st-pending-fg);
+  background: var(--st-pending-bg);
   color: var(--st-pending-fg);
 }
 
@@ -3949,9 +3958,46 @@
 }
 
 .milestone-step-item.tone-terminated .milestone-step-label,
-.milestone-step-item.tone-invalidated .milestone-step-label {
+.milestone-step-item.tone-invalidated .milestone-step-label,
+.milestone-step-item.tone-risk .milestone-step-label {
   color: var(--st-risk-fg);
   font-weight: 600;
+}
+
+.milestone-step-item.tone-unverified .milestone-step-label {
+  color: var(--st-pending-fg);
+  font-weight: 600;
+}
+
+.exec-bullet-status {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.exec-brief-synth-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.exec-brief-synth-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.exec-brief-synth-stance {
+  margin: 0;
+  flex: 1 1 260px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
 }
 
 /* ============================================================================

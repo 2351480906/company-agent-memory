@@ -5,18 +5,22 @@
  */
 
 import type {
+  AsOfPreset,
   CompanyCardSummaryView,
   CompanyProfileView,
   CompanySynthesisView,
   MemoryEventView,
   MemoryRecordView,
   MemorySnapshotView,
+  SourceDataOrigin,
   SourceDocumentView,
 } from './memory-client.js';
 import {
   CATEGORY_MAP,
   isActiveRisk,
+  LIFECYCLE_LABELS,
   MEMORY_CATEGORIES,
+  RISK_LABELS,
   TOPIC_MAP,
   TOPIC_ORDER,
   TRACKING_LABELS,
@@ -24,6 +28,7 @@ import {
   type EventAction,
   type LifecycleStatus,
   type MemoryCategory,
+  type RiskStatus,
   type TrackingStatus,
   type VerificationStatus,
 } from './taxonomy.js';
@@ -124,6 +129,8 @@ export interface TraceSourceNode {
   kindLabel: string;
   sourceKind: 'document' | 'context';
   syntheticNote: string;
+  dataOrigin?: SourceDataOrigin | undefined;
+  synthetic?: boolean | undefined;
   refCount: number;
   anchors: string[];
 }
@@ -722,6 +729,8 @@ export function buildProvenanceTraceGraph(params: {
       kindLabel: doc.kind_label,
       sourceKind: doc.source_kind,
       syntheticNote: doc.synthetic_note,
+      dataOrigin: doc.data_origin,
+      synthetic: doc.synthetic,
       refCount: anchors.size,
       anchors: Array.from(anchors),
     }));
@@ -2278,12 +2287,25 @@ export function buildCompanyTopicRelationMap(params: {
 // 7. Executive Brief, Horizontal AsOf Bar, and Key Milestone Lifecycle Tracks
 // ============================================================================
 
+export function getPreferredScrollBehavior(): ScrollBehavior {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return 'auto';
+  }
+  return 'smooth';
+}
+
 export interface BriefBulletItem {
   memoryId: string;
   version: number;
   topicLabel: string;
   text: string;
   tone: 'positive' | 'risk' | 'disputed' | 'tracking' | 'neutral';
+  statusLabel: string;
+  statusTone: 'verified' | 'risk' | 'disputed' | 'tracking' | 'pending' | 'unverified' | 'neutral';
   record: MemoryRecordView;
 }
 
@@ -2298,6 +2320,8 @@ export interface ExecutiveBriefModel {
   cutoffLabel: string;
   activeCount: number;
   verifiedCount: number;
+  pendingCount: number;
+  unverifiedCount: number;
   riskCount: number;
   disputedCount: number;
   openTrackingCount: number;
@@ -2306,14 +2330,34 @@ export interface ExecutiveBriefModel {
   coreTotal: number;
 }
 
+export interface MilestoneStatusBadge {
+  label: string;
+  tone: 'verified' | 'pending' | 'unverified' | 'disputed' | 'risk' | 'tracking' | 'invalidated';
+}
+
 export interface KeyMilestoneStage {
   version: number;
   dateLabel: string;
   fullDate: string;
   stageLabel: string;
   detailText: string;
-  tone: 'progress' | 'completed' | 'waiting' | 'monitoring' | 'disputed' | 'terminated' | 'invalidated';
+  tone:
+    | 'progress'
+    | 'completed'
+    | 'waiting'
+    | 'monitoring'
+    | 'disputed'
+    | 'risk'
+    | 'terminated'
+    | 'invalidated'
+    | 'unverified';
   isLatest: boolean;
+  lifecycleStatus: LifecycleStatus;
+  verificationStatus: VerificationStatus;
+  riskStatus: RiskStatus | null;
+  trackingStatus: TrackingStatus | null;
+  isActiveRisk: boolean;
+  statusBadges: MilestoneStatusBadge[];
 }
 
 export interface KeyMilestoneTrack {
@@ -2322,6 +2366,7 @@ export interface KeyMilestoneTrack {
   topicLabel: string;
   title: string;
   currentStatusLabel: string;
+  currentStatusBadges: MilestoneStatusBadge[];
   currentTone: KeyMilestoneStage['tone'];
   stages: KeyMilestoneStage[];
   record: MemoryRecordView;
@@ -2348,27 +2393,103 @@ function formatMonthCutoff(isoOrLabel: string | null, fallbackLabel: string): st
   return fallbackLabel || '当前最新';
 }
 
-function shortenBriefSentence(text: string, maxChars = 64): string {
+function shortenBriefSentence(text: string, maxChars = 64, suffix = ''): string {
   const clean = stripBracketTag(text).replace(/[。；;]+$/, '').trim();
-  if (clean.length <= maxChars) return `${clean}。`;
-  return `${clean.slice(0, maxChars - 1)}…。`;
+  const body = clean.length <= maxChars ? clean : `${clean.slice(0, maxChars - 1)}…`;
+  return `${body}${suffix}。`;
+}
+
+function verificationQualifier(status: VerificationStatus): string {
+  if (status === 'pending') return '（待复核）';
+  if (status === 'unverified') return '（未核实）';
+  if (status === 'disputed') return '（存在争议）';
+  return '';
+}
+
+function buildBriefRiskStatus(snap: MemorySnapshotView): {
+  statusLabel: string;
+  statusTone: BriefBulletItem['statusTone'];
+  tone: BriefBulletItem['tone'];
+} {
+  const activeRisk = isActiveRisk(snap.memory_type, snap.risk_status);
+  const parts: string[] = [];
+
+  if (snap.verification_status === 'disputed') {
+    parts.push(VERIFICATION_LABELS.disputed);
+  }
+  if (activeRisk && snap.risk_status) {
+    parts.push(RISK_LABELS[snap.risk_status]);
+  }
+  if (snap.tracking_status === 'terminated') {
+    parts.push(TRACKING_LABELS.terminated);
+  } else if (snap.tracking_status && (isOpenTrackingStatus(snap.tracking_status) || activeRisk)) {
+    parts.push(TRACKING_LABELS[snap.tracking_status]);
+  }
+  if (snap.verification_status === 'pending' || snap.verification_status === 'unverified') {
+    parts.push(VERIFICATION_LABELS[snap.verification_status]);
+  }
+
+  const statusLabel = parts.length > 0 ? parts.join(' · ') : '重点关注';
+
+  if (snap.verification_status === 'disputed') {
+    return { statusLabel, statusTone: 'disputed', tone: 'disputed' };
+  }
+  if (activeRisk || snap.tracking_status === 'terminated') {
+    return { statusLabel, statusTone: 'risk', tone: 'risk' };
+  }
+  if (isOpenTrackingStatus(snap.tracking_status)) {
+    return {
+      statusLabel,
+      statusTone:
+        snap.verification_status === 'pending'
+          ? 'pending'
+          : snap.verification_status === 'unverified'
+            ? 'unverified'
+            : 'tracking',
+      tone: 'tracking',
+    };
+  }
+  if (snap.verification_status === 'pending') {
+    return { statusLabel, statusTone: 'pending', tone: 'neutral' };
+  }
+  if (snap.verification_status === 'unverified') {
+    return { statusLabel, statusTone: 'unverified', tone: 'neutral' };
+  }
+  return { statusLabel, statusTone: 'neutral', tone: 'neutral' };
 }
 
 /**
  * Builds a calm, decision-first Executive Brief strictly from <= as_of formal memories
- * and on-demand synthesis. Never fabricates ungrounded scores or conclusions.
+ * and on-demand synthesis. Strictly enforces V1.3 verification / risk / tracking boundaries:
+ * - Unlabelled factual highlights require verification_status === 'verified'.
+ * - overallPosture never presents disputed records as established facts and explicitly labels pending/unverified records.
+ * - Risk & attention bullets always carry explicit textual status labels (never color-only).
  */
 export function buildExecutiveBriefModel(
   profile: CompanyProfileView,
   synthesis: CompanySynthesisView | null,
 ): ExecutiveBriefModel {
   const active = profile.memories;
-  const byTopic = new Map<string, MemoryRecordView>();
+  // Index active records by topic; prefer verified records over non-verified, and never prefer disputed
+  const recordsByTopic = new Map<string, MemoryRecordView[]>();
   for (const rec of active) {
-    if (!byTopic.has(rec.current.topic_key)) {
-      byTopic.set(rec.current.topic_key, rec);
-    }
+    const arr = recordsByTopic.get(rec.current.topic_key) ?? [];
+    arr.push(rec);
+    recordsByTopic.set(rec.current.topic_key, arr);
   }
+  const pickTopicRecord = (topicKey: string, allowDisputed = false): MemoryRecordView | undefined => {
+    const list = recordsByTopic.get(topicKey);
+    if (!list || list.length === 0) return undefined;
+    const pool = allowDisputed
+      ? list
+      : list.filter((r) => r.current.verification_status !== 'disputed');
+    if (pool.length === 0) return undefined;
+    return (
+      pool.find((r) => r.current.verification_status === 'verified') ??
+      pool.find((r) => r.current.verification_status === 'pending') ??
+      pool[0]
+    );
+  };
 
   const disputedList = active.filter((r) => r.current.verification_status === 'disputed');
   const riskList = active.filter((r) => isActiveRisk(r.current.memory_type, r.current.risk_status));
@@ -2384,40 +2505,71 @@ export function buildExecutiveBriefModel(
   const leadAttention =
     disputedList[0] ??
     openTrackingList.find((r) => isActiveRisk(r.current.memory_type, r.current.risk_status)) ??
-    openTrackingList[0] ??
     riskList[0] ??
+    openTrackingList[0] ??
     closedTrackingList[0] ??
     majorEvents[0] ??
     active[0];
 
   const recentFocus = leadAttention
-    ? stripBracketTag(leadAttention.current.title)
+    ? `${stripBracketTag(leadAttention.current.title)}${verificationQualifier(leadAttention.current.verification_status)}`
     : `${profile.company.short_name || profile.company.name}基本面与信息覆盖跟踪`;
 
-  // 2. Overall Posture (clean readable 2-3 sentences)
+  // 2. Overall Posture (never uses disputed records as unconditional facts; qualifies pending/unverified explicitly)
   const postureParts: string[] = [];
-  const mainBiz = byTopic.get('main_business') ?? byTopic.get('identity');
-  const rev = byTopic.get('revenue_performance');
-  const prof = byTopic.get('profitability');
+  const mainBiz = pickTopicRecord('main_business', false) ?? pickTopicRecord('identity', false);
+  const rev = pickTopicRecord('revenue_performance', false);
+  const prof = pickTopicRecord('profitability', false);
   if (mainBiz) {
-    postureParts.push(shortenBriefSentence(mainBiz.current.impression ?? mainBiz.current.title, 48));
+    postureParts.push(
+      shortenBriefSentence(
+        mainBiz.current.impression ?? mainBiz.current.title,
+        46,
+        verificationQualifier(mainBiz.current.verification_status),
+      ),
+    );
   }
   if (rev) {
-    postureParts.push(shortenBriefSentence(rev.current.impression ?? rev.current.title, 50));
-  } else if (prof) {
-    postureParts.push(shortenBriefSentence(prof.current.impression ?? prof.current.title, 50));
-  }
-  if (leadAttention && leadAttention.memory_id !== mainBiz?.memory_id && leadAttention.memory_id !== rev?.memory_id) {
     postureParts.push(
-      shortenBriefSentence(leadAttention.current.impression ?? leadAttention.current.title, 52),
+      shortenBriefSentence(
+        rev.current.impression ?? rev.current.title,
+        48,
+        verificationQualifier(rev.current.verification_status),
+      ),
+    );
+  } else if (prof) {
+    postureParts.push(
+      shortenBriefSentence(
+        prof.current.impression ?? prof.current.title,
+        48,
+        verificationQualifier(prof.current.verification_status),
+      ),
+    );
+  }
+  if (disputedList.length > 0) {
+    postureParts.push(
+      `当前存在 ${disputedList.length} 条多源争议记忆待裁定核验，详见下方主要风险与关注。`,
+    );
+  } else if (
+    leadAttention &&
+    leadAttention.memory_id !== mainBiz?.memory_id &&
+    leadAttention.memory_id !== rev?.memory_id &&
+    leadAttention.memory_id !== prof?.memory_id
+  ) {
+    postureParts.push(
+      shortenBriefSentence(
+        leadAttention.current.impression ?? leadAttention.current.title,
+        50,
+        verificationQualifier(leadAttention.current.verification_status),
+      ),
     );
   }
   const overallPosture =
     postureParts.length > 0
       ? postureParts.join('')
-      : synthesis?.overall_stance || profile.company.summary || '当前时点暂无足够已归档记忆。';
+      : synthesis?.overall_stance || profile.company.summary || '当前时点暂无足够已核实归档记忆。';
 
-  // 3. Core Highlights (2-3 non-disputed, non-active-risk strength / milestone bullets)
+  // 3. Core Highlights (strictly requires verification_status === 'verified'; excludes disputed, active risk, terminated, negative)
   const highlightTopicOrder = [
     'industry_position',
     'products_services',
@@ -2434,7 +2586,7 @@ export function buildExecutiveBriefModel(
   const NEGATIVE_HIGHLIGHT_RE = /(?:造假|行政处罚|强制退市|摘牌|违约|索赔|立案|亏[损减]|违规|燃爆|风险未闭环)/;
   const addHighlight = (rec: MemoryRecordView | undefined) => {
     if (!rec || usedHighlightIds.has(rec.memory_id)) return;
-    if (rec.current.verification_status === 'disputed') return;
+    if (rec.current.verification_status !== 'verified') return;
     if (isActiveRisk(rec.current.memory_type, rec.current.risk_status)) return;
     if (rec.current.tracking_status === 'terminated') return;
     if (rec.current.topic_key === 'regulatory_attention') return;
@@ -2443,12 +2595,12 @@ export function buildExecutiveBriefModel(
     highlightCandidates.push(rec);
   };
 
-  // Surface completed major project milestones first if present
+  // Surface verified & completed major project milestones first (still excluding any active risk!)
   for (const rec of closedTrackingList) {
     if (rec.current.tracking_status === 'completed') addHighlight(rec);
   }
   for (const key of highlightTopicOrder) {
-    addHighlight(byTopic.get(key));
+    addHighlight(pickTopicRecord(key, false));
   }
 
   const highlights: BriefBulletItem[] = highlightCandidates.slice(0, 3).map((rec) => ({
@@ -2457,10 +2609,12 @@ export function buildExecutiveBriefModel(
     topicLabel: TOPIC_MAP[rec.current.topic_key]?.label ?? rec.current.topic_key,
     text: stripBracketTag(rec.current.impression ?? rec.current.title),
     tone: 'positive',
+    statusLabel: VERIFICATION_LABELS.verified,
+    statusTone: 'verified',
     record: rec,
   }));
 
-  // 4. Primary Risks & Attention (2-3 disputed / active risk / terminated / concentration / pending items)
+  // 4. Primary Risks & Attention (explicit textual status labels; never color-only)
   const riskCandidates: MemoryRecordView[] = [];
   const usedRiskIds = new Set<string>();
   const addRisk = (rec: MemoryRecordView | undefined) => {
@@ -2475,31 +2629,26 @@ export function buildExecutiveBriefModel(
     if (rec.current.tracking_status === 'terminated') addRisk(rec);
   }
   for (const rec of openTrackingList) addRisk(rec);
-  addRisk(byTopic.get('concentration_dependence'));
-  addRisk(byTopic.get('operating_efficiency'));
-  addRisk(byTopic.get('financial_health'));
   for (const rec of active) {
     if (rec.current.verification_status === 'pending' || rec.current.verification_status === 'unverified') {
       addRisk(rec);
     }
   }
+  addRisk(pickTopicRecord('concentration_dependence', true));
+  addRisk(pickTopicRecord('operating_efficiency', true));
+  addRisk(pickTopicRecord('financial_health', true));
 
   const risksAndConcerns: BriefBulletItem[] = riskCandidates.slice(0, 3).map((rec) => {
     const snap = rec.current;
-    const tone: BriefBulletItem['tone'] =
-      snap.verification_status === 'disputed'
-        ? 'disputed'
-        : isActiveRisk(snap.memory_type, snap.risk_status) || snap.tracking_status === 'terminated'
-          ? 'risk'
-          : isOpenTrackingStatus(snap.tracking_status)
-            ? 'tracking'
-            : 'neutral';
+    const { statusLabel, statusTone, tone } = buildBriefRiskStatus(snap);
     return {
       memoryId: rec.memory_id,
       version: snap.version,
       topicLabel: TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key,
       text: stripBracketTag(snap.impression ?? snap.title),
       tone,
+      statusLabel,
+      statusTone,
       record: rec,
     };
   });
@@ -2510,7 +2659,10 @@ export function buildExecutiveBriefModel(
     followupSources.length > 0
       ? followupSources
           .slice(0, 2)
-          .map((r) => stripBracketTag(r.current.impression ?? r.current.title))
+          .map(
+            (r) =>
+              `${stripBracketTag(r.current.impression ?? r.current.title)}${verificationQualifier(r.current.verification_status)}`,
+          )
           .join('；')
       : synthesis?.followup_directions[0] ?? '当前暂无未结持续跟踪事项，持续关注定期报告与重大公告披露。';
 
@@ -2527,6 +2679,8 @@ export function buildExecutiveBriefModel(
     cutoffLabel: formatMonthCutoff(profile.as_of, profile.company.latest_cutoff_label),
     activeCount: metrics.activeTotal,
     verifiedCount: metrics.verification.verified,
+    pendingCount: metrics.verification.pending,
+    unverifiedCount: metrics.verification.unverified,
     riskCount: metrics.activeRiskCount,
     disputedCount: metrics.verification.disputed,
     openTrackingCount: metrics.openTrackingCount,
@@ -2536,11 +2690,51 @@ export function buildExecutiveBriefModel(
   };
 }
 
+function buildSnapshotStatusBadges(snap: MemorySnapshotView): MilestoneStatusBadge[] {
+  const badges: MilestoneStatusBadge[] = [];
+  const activeRisk = isActiveRisk(snap.memory_type, snap.risk_status);
+
+  if (snap.lifecycle_status === 'invalidated') {
+    badges.push({ label: LIFECYCLE_LABELS.invalidated, tone: 'invalidated' });
+  }
+  if (snap.verification_status === 'disputed') {
+    badges.push({ label: VERIFICATION_LABELS.disputed, tone: 'disputed' });
+  } else if (snap.verification_status === 'pending') {
+    badges.push({ label: VERIFICATION_LABELS.pending, tone: 'pending' });
+  } else if (snap.verification_status === 'unverified') {
+    badges.push({ label: VERIFICATION_LABELS.unverified, tone: 'unverified' });
+  }
+  if (snap.risk_status) {
+    badges.push({
+      label: RISK_LABELS[snap.risk_status],
+      tone: activeRisk ? 'risk' : 'unverified',
+    });
+  }
+  if (snap.tracking_status) {
+    badges.push({
+      label: TRACKING_LABELS[snap.tracking_status],
+      tone:
+        snap.tracking_status === 'terminated'
+          ? 'risk'
+          : snap.tracking_status === 'completed' && !activeRisk && snap.verification_status === 'verified'
+            ? 'verified'
+            : 'tracking',
+    });
+  }
+  if (badges.length === 0) {
+    badges.push({ label: VERIFICATION_LABELS[snap.verification_status], tone: 'verified' });
+  }
+  return badges;
+}
+
 function deriveMilestoneStageLabel(
   snap: MemorySnapshotView,
   matchedEvent: MemoryEventView | undefined,
 ): string {
   const text = `${snap.change_reason} ${matchedEvent?.diff_summary ?? ''} ${snap.impression ?? ''}`;
+  const activeRisk = isActiveRisk(snap.memory_type, snap.risk_status);
+  const notVerified =
+    snap.verification_status === 'pending' || snap.verification_status === 'unverified';
 
   if (snap.lifecycle_status === 'invalidated') {
     if (/(?:处罚|证伪|造假)/.test(text)) return '处罚证伪·失效';
@@ -2552,16 +2746,20 @@ function deriveMilestoneStageLabel(
     if (/(?:穿透|集中度)/.test(text)) return '穿透存疑·争议';
     return '存在争议';
   }
+  if (activeRisk && snap.tracking_status === 'completed') {
+    return '跟踪完结·风险未闭环';
+  }
   if (snap.tracking_status === 'terminated') {
     if (/(?:重组|并购)/.test(text)) return '重组正式终止';
     return '事项终止';
   }
   if (snap.tracking_status === 'completed') {
+    if (notVerified) return '已完结·待核验';
     if (/(?:100%.*转固|转固.*结项|全额转固)/.test(text)) return '100%转固结项';
     return '已完结';
   }
 
-  // Specific milestone phrases from real change_reason
+  // Specific milestone phrases from change_reason
   if (/(?:上市委过会|审议意见)/.test(text)) return '上市委过会';
   if (/(?:二轮.*回复|二轮问询.*报送)/.test(text)) return '二轮回复报送';
   if (/(?:发出二轮|二轮.*问询函)/.test(text)) return '二轮问询下发';
@@ -2592,6 +2790,9 @@ function deriveMilestoneStageLabel(
   const annMatch = text.match(/(20\d{2})\s*年报/);
   if (annMatch) return `${annMatch[1]!.slice(2)}年报`;
 
+  if (activeRisk && snap.risk_status) {
+    return RISK_LABELS[snap.risk_status];
+  }
   if (snap.tracking_status) {
     return TRACKING_LABELS[snap.tracking_status];
   }
@@ -2601,7 +2802,13 @@ function deriveMilestoneStageLabel(
 function stageToneOf(snap: MemorySnapshotView): KeyMilestoneStage['tone'] {
   if (snap.lifecycle_status === 'invalidated') return 'invalidated';
   if (snap.verification_status === 'disputed') return 'disputed';
+  // Active risk ALWAYS takes precedence over tracking_status (e.g. completed tracking does NOT clear open risk)
+  if (isActiveRisk(snap.memory_type, snap.risk_status)) return 'risk';
   if (snap.tracking_status === 'terminated') return 'terminated';
+  // Pending / unverified snapshots must not display green verified-completed styling
+  if (snap.verification_status === 'pending' || snap.verification_status === 'unverified') {
+    return 'unverified';
+  }
   if (snap.tracking_status === 'completed') return 'completed';
   if (snap.tracking_status === 'waiting') return 'waiting';
   if (snap.tracking_status === 'monitoring') return 'monitoring';
@@ -2609,16 +2816,16 @@ function stageToneOf(snap: MemorySnapshotView): KeyMilestoneStage['tone'] {
 }
 
 function trackStatusLabel(snap: MemorySnapshotView): string {
-  if (snap.lifecycle_status === 'invalidated') return '已证伪失效';
-  if (snap.verification_status === 'disputed') return '存在争议';
-  if (snap.tracking_status) return TRACKING_LABELS[snap.tracking_status];
-  if (isActiveRisk(snap.memory_type, snap.risk_status)) return '风险关注';
+  const badges = buildSnapshotStatusBadges(snap);
+  if (badges.length > 0) {
+    return badges.map((b) => b.label).join(' · ');
+  }
   return `演进至 v${snap.version}`;
 }
 
 /**
- * Extracts up to 3 highest-signal multi-version lifecycle tracks strictly <= as_of
- * (prioritizing tracking state machines, disputed/invalidated trajectories, and major events).
+ * Extracts up to 3 highest-signal multi-version lifecycle tracks strictly <= as_of.
+ * Preserves all 4 orthogonal status dimensions without letting tracking_status hide active risks.
  */
 export function buildKeyMilestoneTracks(
   profile: CompanyProfileView,
@@ -2632,7 +2839,8 @@ export function buildKeyMilestoneTracks(
   }
 
   const scored: Array<{ score: number; rec: MemoryRecordView; versionsAsc: MemorySnapshotView[] }> = [];
-  // Strictly iterate active memories (profile.memories) so invalidated memories never leak into the active Executive Brief
+  // Strictly iterate active memories at asOf (profile.memories):
+  // excludes currently invalidated records, while historical asOf < invalidation time restores the valid record naturally.
   for (const rec of profile.memories) {
     const visibleAsc = [...rec.versions]
       .filter((v) => isTimestampAtOrBefore(v.changed_at, asOf))
@@ -2645,8 +2853,7 @@ export function buildKeyMilestoneTracks(
     if (latest.memory_category === 'major_event') score += 25;
     if (visibleAsc.some((v) => v.verification_status === 'disputed')) score += 30;
     if (latest.tracking_status === 'completed' || latest.tracking_status === 'terminated') score += 22;
-    if (isActiveRisk(latest.memory_type, latest.risk_status)) score += 18;
-    // Slight tie-breaker for tracking items over pure profile edits
+    if (isActiveRisk(latest.memory_type, latest.risk_status)) score += 24;
     if (latest.memory_category === 'company_profile') score -= 12;
 
     scored.push({ score, rec, versionsAsc: visibleAsc });
@@ -2666,6 +2873,12 @@ export function buildKeyMilestoneTracks(
         detailText: evt?.diff_summary || snap.change_reason || snap.impression || snap.title,
         tone: stageToneOf(snap),
         isLatest: idx === versionsAsc.length - 1,
+        lifecycleStatus: snap.lifecycle_status,
+        verificationStatus: snap.verification_status,
+        riskStatus: snap.risk_status,
+        trackingStatus: snap.tracking_status,
+        isActiveRisk: isActiveRisk(snap.memory_type, snap.risk_status),
+        statusBadges: buildSnapshotStatusBadges(snap),
       };
     });
 
@@ -2675,6 +2888,7 @@ export function buildKeyMilestoneTracks(
       topicLabel: TOPIC_MAP[latest.topic_key]?.label ?? latest.topic_key,
       title: stripBracketTag(latest.title),
       currentStatusLabel: trackStatusLabel(latest),
+      currentStatusBadges: buildSnapshotStatusBadges(latest),
       currentTone: stageToneOf(latest),
       stages,
       record: rec,
@@ -2714,14 +2928,75 @@ function parsePresetShortMeta(
 }
 
 /**
+ * Returns strictly filtered <select> presets for historical as_of replay:
+ * - When currentAsOf === null: returns all presets newest-first (null first).
+ * - When currentAsOf !== null: strictly excludes all future presets (> currentAsOf)
+ *   AND neutralizes the latest-return option label ("返回当前最新") so zero future dates,
+ *   event titles, or outcomes ever leak into a historical view.
+ */
+export function getVisibleAsOfSelectOptions(
+  presets: readonly AsOfPreset[],
+  currentAsOf: string | null,
+): AsOfPreset[] {
+  if (currentAsOf === null) {
+    return [...presets].sort((a, b) => {
+      if (a.value === null && b.value === null) return 0;
+      if (a.value === null) return -1;
+      if (b.value === null) return 1;
+      return b.value.localeCompare(a.value);
+    });
+  }
+
+  const historicalMap = new Map<string, AsOfPreset>();
+  for (const preset of presets) {
+    if (preset.value !== null && isTimestampAtOrBefore(preset.value, currentAsOf)) {
+      historicalMap.set(preset.value, preset);
+    }
+  }
+  if (!historicalMap.has(currentAsOf)) {
+    historicalMap.set(currentAsOf, {
+      value: currentAsOf,
+      label: currentAsOf.slice(0, 10),
+      description: `截至 ${currentAsOf.slice(0, 10)} 的历史时点`,
+    });
+  }
+
+  const historicalDesc = [...historicalMap.values()].sort((a, b) =>
+    (b.value ?? '').localeCompare(a.value ?? ''),
+  );
+  return [
+    { value: null, label: '返回当前最新', description: '' },
+    ...historicalDesc,
+  ];
+}
+
+/**
  * Builds chronological (left = earliest, right = latest) nodes for the horizontal AsOf Timeline Bar.
+ * When currentAsOf !== null, strictly hides every preset after currentAsOf (and the future latest preset)
+ * so viewing a historical cutoff NEVER reveals later events, titles, or descriptions.
  */
 export function buildAsOfTimelineBarModel(
   profile: CompanyProfileView,
   currentAsOf: string | null,
 ): AsOfBarNode[] {
-  const presets = [...profile.company.as_of_presets];
-  // Sort earliest -> latest (with value === null pinned at the rightmost position)
+  let presets: AsOfPreset[];
+  if (currentAsOf === null) {
+    presets = [...profile.company.as_of_presets];
+  } else {
+    const filtered = profile.company.as_of_presets.filter(
+      (preset) => preset.value !== null && isTimestampAtOrBefore(preset.value, currentAsOf),
+    );
+    if (!filtered.some((preset) => preset.value === currentAsOf)) {
+      filtered.push({
+        value: currentAsOf,
+        label: currentAsOf.slice(0, 10),
+        description: `截至 ${currentAsOf.slice(0, 10)} 的历史时点`,
+      });
+    }
+    presets = filtered;
+  }
+
+  // Sort earliest -> latest (with value === null pinned at the rightmost position when viewing latest)
   presets.sort((a, b) => {
     if (a.value === null && b.value === null) return 0;
     if (a.value === null) return 1;

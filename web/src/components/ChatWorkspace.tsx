@@ -2,6 +2,7 @@ import { Fragment, useEffect, useRef, useState } from 'react';
 import type { ChatSessionView } from '../services/chat-types.js';
 import type { CompanyOverview, MemoryRecordView } from '../services/memory-client.js';
 import { EVENT_ACTION_LABELS, isActiveRisk, TOPIC_MAP } from '../services/taxonomy.js';
+import { getPreferredScrollBehavior } from '../services/viz-metrics.js';
 import {
   AttachIcon,
   BseEmblemIcon,
@@ -141,7 +142,7 @@ export function ChatWorkspace({
   const threadEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    threadEndRef.current?.scrollIntoView?.({ behavior: 'smooth' });
+    threadEndRef.current?.scrollIntoView?.({ behavior: getPreferredScrollBehavior() });
   }, [session.messages.length, session.id]);
 
   const submitDraft = () => {

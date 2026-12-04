@@ -8,7 +8,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 
 export interface VizPopoverBadge {
   label: string;
-  tone?: 'navy' | 'verified' | 'disputed' | 'risk' | 'tracking' | 'invalidated' | 'synth';
+  tone?: 'navy' | 'verified' | 'pending' | 'unverified' | 'disputed' | 'risk' | 'tracking' | 'invalidated' | 'synth';
 }
 
 export interface VizPopoverData {

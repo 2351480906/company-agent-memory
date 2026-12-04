@@ -53,7 +53,10 @@ export function FourDimStatusBadges({
   );
 }
 
-/** High-signal exception-only badges for scannable list surfaces (no pending/unverified approval noise). */
+/**
+ * Compact status badges for scannable list surfaces preserving all orthogonal non-verified
+ * states (invalidated, disputed, pending, unverified, active risk, open/terminated tracking).
+ */
 export function ExceptionBadges({ snapshot }: { snapshot: MemorySnapshotView }) {
   const activeRisk = isActiveRisk(snapshot.memory_type, snapshot.risk_status);
   return (
@@ -64,12 +67,28 @@ export function ExceptionBadges({ snapshot }: { snapshot: MemorySnapshotView }) 
       {snapshot.verification_status === 'disputed' && (
         <span className="status-badge tone-disputed">争议</span>
       )}
-      {activeRisk && <span className="status-badge tone-risk">风险</span>}
+      {snapshot.verification_status === 'pending' && (
+        <span className="status-badge tone-pending">待复核</span>
+      )}
+      {snapshot.verification_status === 'unverified' && (
+        <span className="status-badge tone-unverified">未核实</span>
+      )}
+      {activeRisk && snapshot.risk_status && (
+        <span className="status-badge tone-risk" title={RISK_LABELS[snapshot.risk_status]}>
+          {RISK_LABELS[snapshot.risk_status]}
+        </span>
+      )}
+      {snapshot.tracking_status && snapshot.tracking_status === 'terminated' && (
+        <span className="status-badge tone-risk">{TRACKING_LABELS.terminated}</span>
+      )}
       {snapshot.tracking_status &&
         snapshot.tracking_status !== 'completed' &&
         snapshot.tracking_status !== 'terminated' && (
           <span className="status-badge tone-tracking">{TRACKING_LABELS[snapshot.tracking_status]}</span>
         )}
+      {activeRisk && snapshot.tracking_status === 'completed' && (
+        <span className="status-badge tone-tracking">{TRACKING_LABELS.completed}</span>
+      )}
     </span>
   );
 }

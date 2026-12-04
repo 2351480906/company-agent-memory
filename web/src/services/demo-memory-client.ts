@@ -30,12 +30,14 @@ import type {
   ResearchQueryInput,
   ResearchQueryView,
   ResolvedAnchor,
+  SourceDataOrigin,
   SourceDocumentView,
   SourceSegmentView,
   SynthesisCitationRef,
   WorkbenchError,
   WorkbenchErrorCode,
 } from './memory-client.js';
+import { getSourceProvenancePrefix } from './simulation-loader.js';
 import { buildCompanySynthesisFromProfile } from './synthesis-builder.js';
 import {
   CATEGORY_MAP,
@@ -163,6 +165,8 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     label: string;
     scope: string | null;
     complianceNotice: string | null;
+    dataOrigin: SourceDataOrigin;
+    synthetic: boolean;
   } | null = null;
 
   constructor() {
@@ -177,17 +181,27 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
 
   loadCustomDatasets(
     datasets: CompanyDataset[],
-    meta?: { label?: string; scope?: string | null; complianceNotice?: string | null },
+    meta?: {
+      label?: string;
+      scope?: string | null;
+      complianceNotice?: string | null;
+      dataOrigin?: SourceDataOrigin;
+      synthetic?: boolean;
+    },
   ): LocalSimulationStatus {
     if (!Array.isArray(datasets) || datasets.length === 0) {
-      throw new WorkbenchDomainError('INVALID_INPUT', '仿真数据包至少需要包含 1 家企业。');
+      throw new WorkbenchDomainError('INVALID_INPUT', '数据包至少需要包含 1 家企业。');
     }
     this.datasets = structuredClone(datasets);
     this.dynamicSeq = 1;
+    const dataOrigin: SourceDataOrigin = meta?.dataOrigin ?? (meta?.synthetic ? 'synthetic' : 'unknown');
+    const synthetic = meta?.synthetic ?? dataOrigin === 'synthetic';
     this.customMeta = {
-      label: meta?.label?.trim() || `本地仿真数据（${datasets.length} 家企业）`,
+      label: meta?.label?.trim() || `本地数据包（${datasets.length} 家企业）`,
       scope: meta?.scope ?? null,
       complianceNotice: meta?.complianceNotice ?? null,
+      dataOrigin,
+      synthetic,
     };
     return this.getLocalSimulationStatus();
   }
@@ -199,6 +213,8 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       scope: this.customMeta?.scope ?? null,
       complianceNotice: this.customMeta?.complianceNotice ?? null,
       companyCount: this.datasets.length,
+      dataOrigin: this.customMeta?.dataOrigin ?? 'synthetic',
+      synthetic: this.customMeta?.synthetic ?? true,
     };
   }
 
@@ -291,9 +307,17 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     for (const evt of dataset.events) {
       if (!isTimestampAtOrBefore(evt.changed_at, asOf)) continue;
       const history = dataset.memory_histories[evt.memory_id] ?? [];
-      const afterSnap = history.find((item) => item.version === evt.to_version);
+      // Defense-in-depth: also enforce as_of cutoff on both after_snapshot and before_snapshot
+      const afterSnap = history.find(
+        (item) => item.version === evt.to_version && isTimestampAtOrBefore(item.changed_at, asOf),
+      );
       if (!afterSnap) continue;
-      const beforeSnap = evt.from_version ? (history.find((item) => item.version === evt.from_version) ?? null) : null;
+      const beforeSnap = evt.from_version
+        ? (history.find(
+            (item) => item.version === evt.from_version && isTimestampAtOrBefore(item.changed_at, asOf),
+          ) ?? null)
+        : null;
+      if (evt.from_version !== null && !beforeSnap) continue;
       out.push({ ...evt, before_snapshot: beforeSnap, after_snapshot: afterSnap });
     }
     return out;
@@ -1395,12 +1419,27 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     const sources = this.listSources(companyId, asOf);
     const cutoffLabel = asOf ? `历史截止时点 ${asOf}` : `当前最新（截至 ${profile.company.latest_cutoff_label}）`;
 
-    const isLocalSim = this.customMeta !== null;
+    const isRealLocalDisclosure =
+      this.customMeta !== null &&
+      this.customMeta.dataOrigin === 'real_disclosure' &&
+      !this.customMeta.synthetic;
+    const isUnknownLocal =
+      this.customMeta !== null &&
+      this.customMeta.dataOrigin === 'unknown' &&
+      !this.customMeta.synthetic;
     const lines: string[] = [
-      `# ${escapeMarkdownInline(profile.company.name)} · ${isLocalSim ? '企业长期记忆画像' : '演示企业画像'}`,
-      isLocalSim
-        ? `> 企业代码：${escapeMarkdownInline(profile.company.code)}。基于本地企业长期记忆库生成。`
-        : `> 虚构案例（${escapeMarkdownInline(profile.company.code)}）。基于前端演示数据生成，未连接正式记忆库，不代表真实企业信息。`,
+      `# ${escapeMarkdownInline(profile.company.name)} · ${
+        isRealLocalDisclosure
+          ? '本地公开资料画像'
+          : isUnknownLocal
+            ? '待核验本地数据包画像'
+            : '演示企业画像'
+      }`,
+      isRealLocalDisclosure
+        ? `> 企业代码：${escapeMarkdownInline(profile.company.code)}。基于本地公开资料数据包生成，未连接正式后端记忆库。`
+        : isUnknownLocal
+          ? `> 【来源待核验】企业代码：${escapeMarkdownInline(profile.company.code)}。基于未声明来源属性的本地数据包生成，未连接正式记忆库。`
+          : `> 【虚构材料】虚构案例（${escapeMarkdownInline(profile.company.code)}）。基于前端演示/合成数据生成，未连接正式记忆库，不代表真实企业信息。`,
       `> 视图口径：${cutoffLabel} · 生成时间：${profile.generated_at} · 仅汇总前五类当前有效正式记忆（不含第六类综合观察与已失效记忆）。`,
     ];
 
@@ -1443,10 +1482,10 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     );
 
     lines.push(
-      '## 演示来源清单',
+      isRealLocalDisclosure ? '## 来源清单' : '## 演示来源清单',
       ...sources.map(
         (source) =>
-          `### ${escapeMarkdownInline(source.id)} · ${escapeMarkdownInline(source.title)}（${escapeMarkdownInline(source.kind_label)}）\n${source.segments
+          `### ${escapeMarkdownInline(source.id)} · ${getSourceProvenancePrefix(source)}${escapeMarkdownInline(source.title)}（${escapeMarkdownInline(source.kind_label)}）\n${source.segments
             .map(
               (seg) =>
                 `**${escapeMarkdownInline(seg.anchor)} · ${escapeMarkdownInline(seg.title)}**\n${formatMarkdownBlockquote(seg.text)}`,

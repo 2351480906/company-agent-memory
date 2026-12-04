@@ -19,11 +19,14 @@ import { computeClampedPopoverPosition } from '../../web/src/components/viz/VizH
 import { EvolutionTimelineRail } from '../../web/src/components/viz/EvolutionTimelineRail.js';
 import { TopicCoverageGrid } from '../../web/src/components/viz/TopicCoverageGrid.js';
 import {
+  buildAsOfTimelineBarModel,
   buildAttentionSpotlightItems,
   buildCompanyTopicRelationMap,
   buildEvolutionDateMilestoneLayout,
   buildEvolutionSwimlaneModel,
   buildEvolutionTimelineLayout,
+  buildExecutiveBriefModel,
+  buildKeyMilestoneTracks,
   buildLiveMemoryMapModel,
   buildProvenanceTraceGraph,
   buildTopicPuzzleGrid,
@@ -31,6 +34,8 @@ import {
   computeLibraryWallMetrics,
   computeProfileVizMetrics,
   computeSourceTrustMetrics,
+  getPreferredScrollBehavior,
+  getVisibleAsOfSelectOptions,
   resolveRelatedMemoryRecords,
 } from '../../web/src/services/viz-metrics.js';
 
@@ -1408,8 +1413,9 @@ describe('Workbench visualization UI interactions', () => {
     const library = screen.getByLabelText('企业记忆库工作台');
     await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
 
-    // 1. Executive Brief renders cleanly above the fold with default-collapsed archive
-    const brief = await within(library).findByLabelText('第六类综合观察');
+    // 1. Executive Brief renders cleanly above the fold (strictly separated from 6th-category synthesis)
+    const brief = await within(library).findByLabelText('企业核心简报');
+    expect(within(brief).getByLabelText('第六类综合观察')).toBeTruthy();
     expect(within(brief).getByText('近期重点关注')).toBeTruthy();
     expect(within(brief).getByText('整体态势')).toBeTruthy();
     expect(within(brief).getByText('核心亮点')).toBeTruthy();
@@ -1425,11 +1431,16 @@ describe('Workbench visualization UI interactions', () => {
     expect(await screen.findByRole('dialog')).toBeTruthy();
     await user.click(screen.getByRole('button', { name: '关闭记忆详情' }));
 
-    // 3. Horizontal AsOf Timeline Bar switches historical snapshot on 1 click and preserves major-only presets
+    // 3. Horizontal AsOf Timeline Bar switches historical snapshot on 1 click and hides all future presets
     const asOfBar = within(library).getByLabelText('历史时点演进刻度');
     const histNode = within(asOfBar).getByRole('button', { name: /26-03/ });
     await user.click(histNode);
     expect(await within(library).findByText(/历史快照回放中（截至 2026-03-20）/)).toBeTruthy();
+    // Future presets (> 2026-03-20) and future latest cutoff labels must NOT be visible in track or select
+    const histSelect = within(library).getByLabelText('记忆库历史时间点') as HTMLSelectElement;
+    const histOptionLabels = Array.from(histSelect.options).map((o) => o.textContent ?? '');
+    expect(histOptionLabels.some((t) => /2026-04|2026-05/.test(t))).toBe(false);
+    expect(histOptionLabels[0]).toBe('返回当前最新');
     await user.click(within(library).getByRole('button', { name: '返回最新' }));
 
     const asOfSelect = within(library).getByLabelText('记忆库历史时间点') as HTMLSelectElement;
@@ -1440,6 +1451,318 @@ describe('Workbench visualization UI interactions', () => {
     await user.click(within(library).getByRole('button', { name: /展开底层正式记忆档案/ }));
     const overview = await within(library).findByLabelText('单企业记忆覆盖与状态概览');
     expect(within(overview).getByText('五类主题覆盖')).toBeTruthy();
+    // Donut ring aria-label reports all 4 orthogonal verification counts
+    const donutSvg = within(overview).getByRole('img', { name: /核验状态环形分布/ });
+    expect(donutSvg.getAttribute('aria-label')).toContain('待复核');
+    expect(donutSvg.getAttribute('aria-label')).toContain('未核实');
     expect(within(library).getByLabelText('企业基础画像汇总')).toBeTruthy();
+  });
+
+  it('strictly hides future as_of presets, titles, and descriptions in historical replay across Library and Right Panel (Blocker-2)', async () => {
+    const baseProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', null);
+    const multiYearProfile: CompanyProfileView = {
+      ...baseProfile,
+      as_of: '2024-12-10T23:59:59.000Z',
+      company: {
+        ...baseProfile.company,
+        latest_cutoff_label: '2026-01-05',
+        as_of_presets: [
+          { value: null, label: '当前最新（2026-01-05 · 处罚定性与摘牌终局）', description: '2026年摘牌结果' },
+          { value: '2025-05-01T23:59:59.000Z', label: '2025-05-01（差错更正 + 审计无法表示意见）', description: '2025年审计暴雷' },
+          { value: '2024-12-10T23:59:59.000Z', label: '2024-12-10（问询自辩期）', description: '2024年末历史节点' },
+          { value: '2024-04-25T23:59:59.000Z', label: '2024-04-25（年报初建）', description: '2024年报节点' },
+        ],
+      },
+    };
+
+    const histNodes = buildAsOfTimelineBarModel(multiYearProfile, '2024-12-10T23:59:59.000Z');
+    expect(histNodes.map((n) => n.value)).toEqual([
+      '2024-04-25T23:59:59.000Z',
+      '2024-12-10T23:59:59.000Z',
+    ]);
+    const joinedNodesText = histNodes.map((n) => `${n.dateLabel} ${n.shortTitle} ${n.fullLabel} ${n.description}`).join(' ');
+    expect(joinedNodesText).not.toContain('2025');
+    expect(joinedNodesText).not.toContain('2026');
+    expect(joinedNodesText).not.toContain('摘牌');
+    expect(joinedNodesText).not.toContain('差错更正');
+
+    const histOpts = getVisibleAsOfSelectOptions(
+      multiYearProfile.company.as_of_presets,
+      '2024-12-10T23:59:59.000Z',
+    );
+    expect(histOpts.map((o) => o.value)).toEqual([
+      null,
+      '2024-12-10T23:59:59.000Z',
+      '2024-04-25T23:59:59.000Z',
+    ]);
+    expect(histOpts[0]!.label).toBe('返回当前最新');
+    expect(histOpts.map((o) => `${o.label} ${o.description}`).join(' ')).not.toMatch(/2025|2026|摘牌|差错更正/);
+  });
+
+  it('enforces orthogonal verification, risk, tracking, and lifecycle semantics in Executive Brief, Dossier badges, and Milestone Tracks (Major-1)', async () => {
+    const user = userEvent.setup();
+    const seedProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', null);
+    const seedRec = seedProfile.memories[0]!;
+
+    const disputedMainBiz: MemoryRecordView = {
+      ...seedRec,
+      memory_id: 'MEM-DISP-BIZ',
+      current: {
+        ...seedRec.current,
+        memory_id: 'MEM-DISP-BIZ',
+        memory_category: 'company_profile',
+        memory_type: 'company_fact',
+        topic_key: 'main_business',
+        title: '争议主营业务声明',
+        impression: '争议中的主营收入口径不得无标记进入整体态势',
+        verification_status: 'disputed',
+        lifecycle_status: 'active',
+        tracking_status: null,
+        risk_status: null,
+      },
+      versions: [],
+    };
+    disputedMainBiz.versions = [disputedMainBiz.current];
+
+    const unverifiedProfit: MemoryRecordView = {
+      ...seedRec,
+      memory_id: 'MEM-UNVER-PROF',
+      current: {
+        ...seedRec.current,
+        memory_id: 'MEM-UNVER-PROF',
+        memory_category: 'financial_characteristics',
+        memory_type: 'company_fact',
+        topic_key: 'profitability',
+        title: '未核实高毛利自述',
+        impression: '自称毛利率高达 68% 但尚未核实',
+        verification_status: 'unverified',
+        lifecycle_status: 'active',
+        tracking_status: null,
+        risk_status: null,
+      },
+      versions: [],
+    };
+    unverifiedProfit.versions = [unverifiedProfit.current];
+
+    const pendingRevenue: MemoryRecordView = {
+      ...seedRec,
+      memory_id: 'MEM-PEND-REV',
+      current: {
+        ...seedRec.current,
+        memory_id: 'MEM-PEND-REV',
+        memory_category: 'financial_characteristics',
+        memory_type: 'company_fact',
+        topic_key: 'revenue_performance',
+        title: '待复核营收速报',
+        impression: '预告营收增长 22% 待复核',
+        verification_status: 'pending',
+        lifecycle_status: 'active',
+        tracking_status: null,
+        risk_status: null,
+      },
+      versions: [],
+    };
+    pendingRevenue.versions = [pendingRevenue.current];
+
+    // Active risk (identified) whose tracking task is completed -> risk MUST NOT be masked as green completed!
+    const riskCompletedV1 = {
+      ...seedRec.current,
+      memory_id: 'MEM-RISK-COMP',
+      version: 1,
+      changed_at: '2026-01-10T00:00:00.000Z',
+      memory_category: 'tracking_issue' as const,
+      memory_type: 'risk' as const,
+      topic_key: 'legal_compliance_followup',
+      title: '环保合规敞口风险',
+      impression: '识别到环保合规风险',
+      verification_status: 'verified' as const,
+      lifecycle_status: 'active' as const,
+      risk_status: 'identified' as const,
+      tracking_status: 'in_progress' as const,
+      change_reason: '识别合规风险',
+    };
+    const riskCompletedV2 = {
+      ...riskCompletedV1,
+      version: 2,
+      changed_at: '2026-04-10T00:00:00.000Z',
+      tracking_status: 'completed' as const,
+      risk_status: 'identified' as const,
+      change_reason: '专项排查表单已提交，但底层风险仍处于已识别未化解状态',
+    };
+    const riskCompletedRec: MemoryRecordView = {
+      memory_id: 'MEM-RISK-COMP',
+      company_id: seedProfile.company.company_id,
+      current: riskCompletedV2,
+      versions: [riskCompletedV2, riskCompletedV1],
+      is_as_of_historical: false,
+    };
+
+    // Pending/unverified completed tracking item -> MUST NOT render green verified-completed tone
+    const unverifiedTrackV1 = {
+      ...seedRec.current,
+      memory_id: 'MEM-UNVER-TRK',
+      version: 1,
+      changed_at: '2026-02-01T00:00:00.000Z',
+      memory_category: 'tracking_issue' as const,
+      memory_type: 'regulatory_issue' as const,
+      topic_key: 'major_project_followup',
+      title: '未核实项目竣工汇报',
+      verification_status: 'pending' as const,
+      lifecycle_status: 'active' as const,
+      tracking_status: 'in_progress' as const,
+      risk_status: null,
+      change_reason: '初始申报',
+    };
+    const unverifiedTrackV2 = {
+      ...unverifiedTrackV1,
+      version: 2,
+      changed_at: '2026-05-01T00:00:00.000Z',
+      tracking_status: 'completed' as const,
+      verification_status: 'pending' as const,
+      change_reason: '口头反馈已完成',
+    };
+    const unverifiedTrackRec: MemoryRecordView = {
+      memory_id: 'MEM-UNVER-TRK',
+      company_id: seedProfile.company.company_id,
+      current: unverifiedTrackV2,
+      versions: [unverifiedTrackV2, unverifiedTrackV1],
+      is_as_of_historical: false,
+    };
+
+    const syntheticProfile: CompanyProfileView = {
+      ...seedProfile,
+      memories: [disputedMainBiz, unverifiedProfit, pendingRevenue, riskCompletedRec, unverifiedTrackRec],
+      library_memories: [disputedMainBiz, unverifiedProfit, pendingRevenue, riskCompletedRec, unverifiedTrackRec],
+    };
+
+    // 1. Brief model checks
+    const briefModel = buildExecutiveBriefModel(syntheticProfile, null);
+    expect(briefModel.highlights).toHaveLength(0); // pending/unverified/disputed/active-risk MUST NOT enter highlights!
+    expect(briefModel.overallPosture).not.toContain('争议中的主营收入口径');
+    expect(briefModel.overallPosture).toContain('多源争议记忆');
+    expect(briefModel.overallPosture).toContain('（待复核）');
+    expect(briefModel.risksAndConcerns.length).toBeGreaterThan(0);
+    expect(briefModel.risksAndConcerns[0]!.statusLabel).toContain('存在争议');
+    const riskItem = briefModel.risksAndConcerns.find((r) => r.memoryId === 'MEM-RISK-COMP');
+    expect(riskItem?.statusLabel).toContain('已识别风险');
+
+    // 2. Milestone track checks: active risk overrides completed tracking_status!
+    const tracks = buildKeyMilestoneTracks(syntheticProfile, [], null);
+    const riskTrack = tracks.find((t) => t.memoryId === 'MEM-RISK-COMP')!;
+    expect(riskTrack).toBeTruthy();
+    expect(riskTrack.currentTone).toBe('risk');
+    expect(riskTrack.currentStatusBadges.map((b) => b.label)).toContain('已识别风险');
+    expect(riskTrack.currentStatusBadges.map((b) => b.label)).toContain('已完成');
+    expect(riskTrack.stages[1]!.tone).toBe('risk');
+    expect(riskTrack.stages[1]!.stageLabel).toContain('风险未闭环');
+
+    const pendingTrack = tracks.find((t) => t.memoryId === 'MEM-UNVER-TRK')!;
+    expect(pendingTrack).toBeTruthy();
+    expect(pendingTrack.currentTone).toBe('unverified');
+    expect(pendingTrack.stages[1]!.stageLabel).toContain('待核验');
+
+    // 3. Invalidated memory: excluded from current brief/track, restored at historical as_of before invalidation
+    const latestProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', null);
+    expect(latestProfile.memories.some((m) => m.memory_id === 'MEM-013')).toBe(false);
+    expect(latestProfile.library_memories.some((m) => m.memory_id === 'MEM-013')).toBe(true);
+    const beforeInvProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', '2026-03-20T23:59:59.000Z');
+    expect(beforeInvProfile.memories.some((m) => m.memory_id === 'MEM-013')).toBe(true);
+
+    // 4. Dossier UI renders 待复核 / 未核实 badges explicitly in list view
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const customServices: WorkbenchServices = {
+      ...base,
+      query: {
+        ...base.query,
+        getCompanyProfile: async (cid, asOf, sig) => {
+          if (cid === 'COMP-XUYANG' && asOf === null) return { status: 'OK', data: syntheticProfile };
+          return base.query.getCompanyProfile(cid, asOf, sig);
+        },
+      },
+    };
+    render(createElement(App, { services: customServices }));
+    await user.click(screen.getByRole('button', { name: /企业记忆库/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    await user.click(await within(library).findByRole('button', { name: /展开底层正式记忆档案/ }));
+    expect(within(library).getAllByText('待复核').length).toBeGreaterThan(0);
+    expect(within(library).getAllByText('未核实').length).toBeGreaterThan(0);
+    expect(within(library).getAllByText('已识别风险').length).toBeGreaterThan(0);
+  });
+
+  it('supports ARIA grid/tablist keyboard navigation, reduced-motion scroll, and right panel actionFilter reset (Minor-7)', async () => {
+    const user = userEvent.setup();
+
+    // 1. Reduced-motion JS scroll helper
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({ matches: true }) as unknown as typeof window.matchMedia;
+    expect(getPreferredScrollBehavior()).toBe('auto');
+    window.matchMedia = vi.fn().mockReturnValue({ matches: false }) as unknown as typeof window.matchMedia;
+    expect(getPreferredScrollBehavior()).toBe('smooth');
+    window.matchMedia = origMatchMedia;
+
+    render(createElement(App));
+
+    // 2. Right Panel resets actionFilter when switching company AND hides future as_of presets in its select
+    await user.click(screen.getByRole('button', { name: /对比旭阳新材与清禾毛利率与风险/ }));
+    const rightPanel = await screen.findByLabelText('企业记忆面板');
+    await user.click(within(rightPanel).getByRole('tab', { name: /演进/ }));
+    const invalidatePill = await within(rightPanel).findByRole('button', { name: '失效' });
+    await user.click(invalidatePill);
+    expect(invalidatePill.className).toContain('active');
+    const panelAsOfSelect = within(rightPanel).getByLabelText('全局历史时间点') as HTMLSelectElement;
+    await user.selectOptions(panelAsOfSelect, '2026-03-20T23:59:59.000Z');
+    await waitFor(() => {
+      const livePanel = screen.getByLabelText('企业记忆面板');
+      const liveSelect = within(livePanel).getByLabelText('全局历史时间点') as HTMLSelectElement;
+      const opts = Array.from(liveSelect.options).map((o) => o.textContent ?? '');
+      expect(opts[0]).toBe('返回当前最新');
+      expect(opts.some((t) => /2026-04|2026-05/.test(t))).toBe(false);
+    });
+    const liveSelectAfterHist = within(screen.getByLabelText('企业记忆面板')).getByLabelText('全局历史时间点');
+    await user.selectOptions(liveSelectAfterHist, '');
+    const companySelect = await within(screen.getByLabelText('企业记忆面板')).findByLabelText('记忆面板切换企业');
+    await user.selectOptions(companySelect, 'COMP-QINGHE');
+    await waitFor(() => {
+      const livePanel = screen.getByLabelText('企业记忆面板');
+      const allPill = within(livePanel).getByRole('button', { name: '全部' });
+      expect(allPill.className).toContain('active');
+    });
+
+    // 3. Level 1 Matrix 2D keyboard navigation (ArrowRight, ArrowDown, Home, End)
+    await user.click(screen.getByRole('button', { name: /企业记忆库/ }));
+    const library = screen.getByLabelText('企业记忆库工作台');
+    const matrix = within(library).getByLabelText('多企业五类主题覆盖热力矩阵');
+    const firstRowHeader = within(matrix).getAllByRole('rowheader')[0]!;
+    firstRowHeader.focus();
+    expect(document.activeElement).toBe(firstRowHeader);
+    fireEvent.keyDown(firstRowHeader, { key: 'ArrowRight' });
+    expect(document.activeElement?.getAttribute('role')).toBe('gridcell');
+    const firstCell = document.activeElement as HTMLElement;
+    fireEvent.keyDown(firstCell, { key: 'ArrowDown' });
+    expect(document.activeElement).not.toBe(firstCell);
+    fireEvent.keyDown(document.activeElement as HTMLElement, { key: 'Home' });
+    expect(document.activeElement?.getAttribute('role')).toBe('rowheader');
+
+    // 4. KeyMilestoneTrack tablist ArrowRight / ArrowLeft / Home / End navigation + tabpanel linkage
+    await user.click(within(library).getByRole('button', { name: /旭阳新材/ }));
+    const brief = await within(library).findByLabelText('企业核心简报');
+    const milestoneBox = within(brief).getByLabelText('核心事项阶段演进轨');
+    const tablist = within(milestoneBox).queryByRole('tablist', { name: '切换关键演进事项' });
+    if (tablist) {
+      const tabs = within(tablist).getAllByRole('tab');
+      expect(tabs.length).toBeGreaterThan(1);
+      const controlsId = tabs[0]!.getAttribute('aria-controls');
+      expect(controlsId).toBeTruthy();
+      expect(within(milestoneBox).getByRole('tabpanel').getAttribute('id')).toBe(controlsId);
+      tabs[0]!.focus();
+      fireEvent.keyDown(tabs[0]!, { key: 'ArrowRight' });
+      expect(tabs[1]!.getAttribute('aria-selected')).toBe('true');
+      expect(document.activeElement).toBe(tabs[1]);
+      fireEvent.keyDown(tabs[1]!, { key: 'Home' });
+      expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
+      fireEvent.keyDown(tabs[0]!, { key: 'End' });
+      expect(tabs[tabs.length - 1]!.getAttribute('aria-selected')).toBe('true');
+    }
   });
 });

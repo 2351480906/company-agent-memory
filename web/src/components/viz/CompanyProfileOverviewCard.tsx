@@ -191,7 +191,7 @@ export function CompanyProfileOverviewCard({
                   height={ringSize}
                   viewBox={`0 0 ${ringSize} ${ringSize}`}
                   role="img"
-                  aria-label={`核验状态环形分布：共 ${verification.total} 条有效记忆，已核实 ${verification.verified} 条，存在争议 ${verification.disputed} 条`}
+                  aria-label={`核验状态环形分布：共 ${verification.total} 条有效记忆，已核实 ${verification.verified} 条，待复核 ${verification.pending} 条，未核实 ${verification.unverified} 条，存在争议 ${verification.disputed} 条`}
                 >
                   <circle
                     cx={center}
