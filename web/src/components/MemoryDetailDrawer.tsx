@@ -3,6 +3,7 @@ import type { MemoryRecordView, ResolvedAnchor } from '../services/memory-client
 import type { ManualEditIntent, ManualMemoryEditInput } from '../services/chat-types.js';
 import {
   CATEGORY_MAP,
+  isActiveRisk,
   LIFECYCLE_LABELS,
   MEMORY_TYPE_LABELS,
   RISK_LABELS,
@@ -13,13 +14,16 @@ import {
   type TrackingStatus,
   type VerificationStatus,
 } from '../services/taxonomy.js';
+import { resolveRelatedMemoryRecords } from '../services/viz-metrics.js';
 import { formatMemoryBusinessTime, validateMemoryEditContent } from '../services/validation.js';
 import { ChevronRightIcon, CloseIcon, EditIcon, ExternalLinkIcon } from './Icons.js';
 import { FourDimStatusBadges } from './StatusBadges.js';
+import { MemoryMicroTraceChain } from './viz/MemoryMicroTraceChain.js';
 
 export function MemoryDetailDrawer({
   companyId,
   record,
+  relatedRecords = [],
   readWarning = null,
   versionIndex,
   asOf,
@@ -27,12 +31,14 @@ export function MemoryDetailDrawer({
   onSelectVersion,
   onClose,
   onOpenAnchor,
+  onOpenRelatedMemory,
   onCompareEvents,
   onSaveEdit,
   readOnly = false,
 }: {
   companyId: string;
   record: MemoryRecordView;
+  relatedRecords?: readonly MemoryRecordView[];
   readWarning?: string | null;
   versionIndex: number;
   asOf: string | null;
@@ -40,6 +46,7 @@ export function MemoryDetailDrawer({
   onSelectVersion: (idx: number) => void;
   onClose: () => void;
   onOpenAnchor: (sourceId: string, anchor: string) => void;
+  onOpenRelatedMemory?: ((memoryId: string) => void) | undefined;
   onCompareEvents: (memoryId: string) => void;
   onSaveEdit: (input: ManualMemoryEditInput) => Promise<string | null> | void;
   readOnly?: boolean;
@@ -88,6 +95,7 @@ export function MemoryDetailDrawer({
   // Invalidated memories are immutable archives and cannot be modified via ordinary edit entry
   const canEdit = !readOnly && versionIndex === 0 && asOf === null && viewed.lifecycle_status !== 'invalidated';
   const businessTime = formatMemoryBusinessTime(viewed);
+  const visibleRelated = resolveRelatedMemoryRecords(viewed, relatedRecords, asOf);
 
   const renderBodyWithClickableSources = (body: string) => {
     const tokens = body.split(/(\[S\d+\])/g);
@@ -396,7 +404,19 @@ export function MemoryDetailDrawer({
               </div>
             </form>
           ) : (
-            <p className="memory-card-body">{renderBodyWithClickableSources(viewed.body)}</p>
+            <>
+              <MemoryMicroTraceChain
+                record={record}
+                viewed={viewed}
+                versionIndex={versionIndex}
+                visibleRelated={visibleRelated}
+                resolveAnchor={resolveAnchor}
+                onSelectVersion={onSelectVersion}
+                onOpenAnchor={onOpenAnchor}
+                onOpenRelatedMemory={onOpenRelatedMemory}
+              />
+              <p className="memory-card-body">{renderBodyWithClickableSources(viewed.body)}</p>
+            </>
           )}
 
           <div className="meta-grid">
@@ -494,6 +514,50 @@ export function MemoryDetailDrawer({
               );
             })}
           </div>
+
+          {visibleRelated.length > 0 && (
+            <div className="drawer-section" aria-label="关联记忆">
+              <div className="drawer-section-head">
+                <b className="drawer-section-title">关联记忆</b>
+                <small className="muted-copy">{visibleRelated.length} 条关联</small>
+              </div>
+              <div className="drawer-related-list">
+                {visibleRelated.map((rel) => {
+                  const snap = rel.current;
+                  const relTopic = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+                  const relActiveRisk = isActiveRisk(snap.memory_type, snap.risk_status);
+                  return (
+                    <button
+                      type="button"
+                      key={rel.memory_id}
+                      className="drawer-related-chip"
+                      disabled={!onOpenRelatedMemory}
+                      onClick={() => onOpenRelatedMemory?.(rel.memory_id)}
+                    >
+                      <div className="drawer-related-main">
+                        <div className="drawer-related-top">
+                          <span className="drawer-related-topic">{relTopic}</span>
+                          <span className="viz-trace-ver">v{snap.version}</span>
+                          {snap.lifecycle_status === 'invalidated' && (
+                            <span className="status-badge tone-invalidated">已失效</span>
+                          )}
+                          {snap.verification_status === 'disputed' && (
+                            <span className="status-badge tone-disputed">争议</span>
+                          )}
+                          {relActiveRisk && <span className="status-badge tone-risk">风险</span>}
+                          {snap.verification_status === 'pending' && (
+                            <span className="status-badge tone-pending">待复核</span>
+                          )}
+                        </div>
+                        <span className="drawer-related-copy">{snap.impression ?? snap.title}</span>
+                      </div>
+                      <ChevronRightIcon size={13} />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="drawer-section">
             <div className="drawer-section-head">

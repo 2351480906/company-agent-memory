@@ -206,7 +206,7 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     ).toBe('COMP-QINGHE');
   });
 
-  it('dynamically reveals concrete recalled memories during generation, inline -/+ diff after turn, one-click verify, and collapses earlier turns', async () => {
+  it('dynamically reveals concrete recalled memories during generation, collapsible -/+ diff without approval button, and collapses earlier turns', async () => {
     const user = userEvent.setup();
     TURN_ANIMATION_CONFIG.recallDelayMs = 120;
     TURN_ANIMATION_CONFIG.updateDelayMs = 120;
@@ -222,19 +222,14 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(liveCard).getByText('正在召回相关长期记忆')).toBeTruthy();
     expect(within(liveCard).getByText(/主营改性复合新材与树脂基材/)).toBeTruthy();
 
-    // Stage 3: Post-turn inline diff reveals exact removed (-) and added (+) content
+    // Stage 3: Post-turn compact summary hides approval button by design; expanding reveals full -/+ diff
     expect(await within(liveCard).findByText('已更新')).toBeTruthy();
-    expect(within(liveCard).getByLabelText('原印象')).toBeTruthy();
     expect(within(liveCard).getByLabelText('本轮新增提取')).toBeTruthy();
     expect(within(liveCard).getByText(/2026Q1 新增两家华东新能源主机厂复合结构件定点/)).toBeTruthy();
+    expect(within(liveCard).queryByRole('button', { name: '确认核实' })).toBeNull();
 
-    // M-04: Evidence-backed verification requires explicit review note
-    await user.click(within(liveCard).getByRole('button', { name: '确认核实' }));
-    await user.click(within(liveCard).getByRole('button', { name: '提交核实' }));
-    expect(within(liveCard).getByRole('alert').textContent).toContain('至少 4 字');
-    await user.type(within(liveCard).getByLabelText('填写人工核验依据'), '已核对现场访谈底稿与定点通知');
-    await user.click(within(liveCard).getByRole('button', { name: '提交核实' }));
-    expect(await within(liveCard).findByText('已人工核实')).toBeTruthy();
+    await user.click(within(liveCard).getByRole('button', { name: '展开对照' }));
+    expect(within(liveCard).getByLabelText('原印象')).toBeTruthy();
 
     // Turn 2 collapses Turn 1 into a 1-line summary row
     TURN_ANIMATION_CONFIG.recallDelayMs = 0;

@@ -6,6 +6,7 @@ import { defaultWorkbenchServices } from './services/workbench-services.js';
 import './styles/tokens.css';
 import './styles/layout.css';
 import './styles/components.css';
+import './styles/viz.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

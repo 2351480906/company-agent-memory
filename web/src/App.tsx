@@ -2017,6 +2017,16 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
         <MemoryDetailDrawer
           companyId={drawerCompanyId}
           record={selectedRecord}
+          relatedRecords={
+            safeLibraryProfile?.company.company_id === drawerCompanyId && libraryMatches
+              ? safeLibraryProfile.library_memories
+              : safePanelProfile?.company.company_id === drawerCompanyId && panelMatches
+                ? safePanelProfile.library_memories
+                : asOf === null
+                  ? (companyCards.find((item) => item.company.company_id === drawerCompanyId)?.profile
+                      .library_memories ?? [])
+                  : []
+          }
           readWarning={drawerReadWarning}
           versionIndex={versionIndex}
           asOf={asOf}
@@ -2028,6 +2038,7 @@ function App({ services = defaultWorkbenchServices }: AppProps) {
             setSelectedRecord(null);
           }}
           onOpenAnchor={(sid, anc) => handleOpenAnchor(drawerCompanyId, sid, anc)}
+          onOpenRelatedMemory={(relatedId) => void handleOpenCompanyMemory(drawerCompanyId, relatedId)}
           onCompareEvents={(memId) => {
             const targetEvents = workspaceMode === 'library' ? safeLibraryEvents : safePanelEvents;
             const matched = targetEvents.find((e) => e.memory_id === memId);

@@ -4,7 +4,6 @@ import {
   EVENT_ACTION_LABELS,
   EVENT_SUBTYPE_LABELS,
   TOPIC_MAP,
-  VERIFICATION_LABELS,
   type EventAction,
 } from '../services/taxonomy.js';
 import { CheckIcon, ChevronDownIcon, ChevronRightIcon, ChevronUpIcon } from './Icons.js';
@@ -59,21 +58,17 @@ function actionBadgeTone(action: EventAction): string {
 export function TurnMemoryTraceCard({
   trace,
   defaultExpanded,
-  onQuickVerifyCapture,
   onOpenCompanyMemory,
   onOpenEvent,
 }: {
   trace: LiveMemoryTraceView;
   defaultExpanded: boolean;
-  onQuickVerifyCapture: (capture: AutoMemoryCaptureView, reviewNote: string) => Promise<string | null> | void;
+  onQuickVerifyCapture?: (capture: AutoMemoryCaptureView, reviewNote: string) => Promise<string | null> | void;
   onOpenCompanyMemory: (companyId: string, memoryId: string) => void;
   onOpenEvent: (eventId: string) => void;
 }) {
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const [verifyingEventId, setVerifyingEventId] = useState<string | null>(null);
-  const [verifyNote, setVerifyNote] = useState('');
-  const [verifyError, setVerifyError] = useState('');
-  const [verifyingBusy, setVerifyingBusy] = useState(false);
+  const [expandedDiffIds, setExpandedDiffIds] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setExpanded(defaultExpanded);
@@ -115,7 +110,7 @@ export function TurnMemoryTraceCard({
 
   return (
     <section
-      className={`panel-card live-trace-card ${defaultExpanded ? 'is-latest' : 'is-history'}`}
+      className={`panel-card live-trace-card is-slim-trace ${defaultExpanded ? 'is-latest' : 'is-history'}`}
       aria-label={defaultExpanded ? '实时记忆动态' : `第 ${trace.turn_number} 轮记忆动态`}
       aria-live={defaultExpanded ? 'polite' : undefined}
     >
@@ -146,7 +141,7 @@ export function TurnMemoryTraceCard({
         </div>
       </div>
 
-      {/* PHASE 1: Concrete Recalled Memories */}
+      {/* PHASE 1: Compact 1-Line Recalled Memory Chips */}
       <div className="trace-phase">
         <div className="trace-phase-head">
           <span
@@ -163,7 +158,7 @@ export function TurnMemoryTraceCard({
             {trace.stage === 'recalling'
               ? '正在召回相关长期记忆'
               : trace.recalled_items.length > 0
-                ? `本轮召回记忆（${trace.recalled_items.length} 条）`
+                ? `本轮召回（${trace.recalled_items.length} 条）`
                 : '本轮召回结果'}
           </span>
         </div>
@@ -174,7 +169,7 @@ export function TurnMemoryTraceCard({
               <button
                 type="button"
                 key={`${trace.turn_id}-${item.company_id}-${item.memory_id}`}
-                className={`live-recalled-item ${
+                className={`live-recalled-item is-compact-row ${
                   item.lifecycle_status === 'invalidated'
                     ? 'is-invalidated'
                     : item.verification_status === 'disputed'
@@ -183,29 +178,25 @@ export function TurnMemoryTraceCard({
                         ? 'is-risk'
                         : ''
                 }`}
-                style={{ animationDelay: `${idx * 75}ms` }}
+                style={{ animationDelay: `${idx * 60}ms` }}
+                title={item.impression}
                 onClick={() => onOpenCompanyMemory(item.company_id, item.memory_id)}
               >
-                <div className="live-recalled-top">
-                  <span className="live-recalled-topic">
-                    {isMultiCompany ? `${item.company_name} · ` : ''}
-                    {item.topic_label}
-                  </span>
-                  <span className="inline-icon-label">
-                    {item.lifecycle_status === 'invalidated' && (
-                      <span className="status-badge tone-invalidated">已失效</span>
-                    )}
-                    {item.verification_status === 'disputed' && (
-                      <span className="status-badge tone-disputed">争议</span>
-                    )}
-                    {item.is_active_risk && <span className="status-badge tone-risk">风险</span>}
-                    {item.verification_status === 'pending' && (
-                      <span className="status-badge tone-pending">待复核</span>
-                    )}
-                    <span className="live-recalled-ver">v{item.version}</span>
-                  </span>
-                </div>
-                <p className="live-recalled-impression">{item.impression}</p>
+                <span className="live-recalled-topic">
+                  {isMultiCompany ? `${item.company_name} · ` : ''}
+                  {item.topic_label}
+                </span>
+                <span className="live-recalled-summary-inline">{item.impression}</span>
+                <span className="inline-icon-label" style={{ flexShrink: 0 }}>
+                  {item.lifecycle_status === 'invalidated' && (
+                    <span className="status-badge tone-invalidated">已失效</span>
+                  )}
+                  {item.verification_status === 'disputed' && (
+                    <span className="status-badge tone-disputed">争议</span>
+                  )}
+                  {item.is_active_risk && <span className="status-badge tone-risk">风险</span>}
+                  <span className="live-recalled-ver">v{item.version}</span>
+                </span>
               </button>
             ))}
           </div>
@@ -223,7 +214,7 @@ export function TurnMemoryTraceCard({
         )}
       </div>
 
-      {/* PHASE 2: Post-Turn Memory Extraction & Action-Specific Diff/Dispute/Invalidate Card */}
+      {/* PHASE 2: Compact Extraction & Update Summary (Expandable for Full -/+ Diff, No Approval Gate) */}
       <div className="trace-phase">
         <div className="trace-phase-head">
           <span
@@ -246,22 +237,22 @@ export function TurnMemoryTraceCard({
           </span>
           <span className="trace-phase-label">
             {trace.stage === 'recalling'
-              ? '轮末更新待评估'
+              ? '等待提取与更新判定'
               : trace.stage === 'updating'
-                ? '正在提取候选并评估记忆更新…'
+                ? '正在提取候选并评估更新…'
                 : trace.stage === 'error'
                   ? '本轮更新中止'
                   : trace.stage === 'cancelled'
                     ? '本轮更新已取消'
                     : trace.captures.length > 0
-                      ? '本轮记忆变更明细'
+                      ? '本轮提取与更新概况'
                       : '轮末更新判定'}
           </span>
         </div>
 
         {trace.stage === 'updating' && primaryCapture && (
           <div className="trace-extracting-preview">
-            已提取候选变更：「{primaryCapture.extracted_delta}」
+            提取候选：「{primaryCapture.extracted_delta}」
           </div>
         )}
 
@@ -271,12 +262,12 @@ export function TurnMemoryTraceCard({
               const topicLabel = TOPIC_MAP[cap.topic_key]?.label ?? cap.topic_key;
               const isDispute = cap.action === 'FLAG_DISPUTE';
               const isInvalidate = cap.action === 'INVALIDATE';
-              const isVerifyingThis = verifyingEventId === cap.event_id;
+              const isDiffOpen = isDispute || isInvalidate || Boolean(expandedDiffIds[cap.event_id]);
 
               return (
                 <div
                   key={cap.event_id}
-                  className={`inline-diff-card ${isDispute ? 'is-dispute' : isInvalidate ? 'is-invalidate' : ''}`}
+                  className={`inline-diff-card is-compact-diff ${isDispute ? 'is-dispute' : isInvalidate ? 'is-invalidate' : ''}`}
                 >
                   <div className="inline-diff-head">
                     <span className="inline-icon-label">
@@ -291,7 +282,17 @@ export function TurnMemoryTraceCard({
                     </span>
                   </div>
 
-                  {isDispute ? (
+                  {/* Concise 1-line summary by default; click to reveal full before/after diff */}
+                  {!isDiffOpen ? (
+                    <div className="trace-compact-delta" title={cap.extracted_delta}>
+                      <span className="diff-sign" aria-label="本轮新增提取">
+                        {isDispute ? '争' : isInvalidate ? '失' : '+'}
+                      </span>
+                      <span className="trace-compact-delta-text">
+                        {isInvalidate ? (cap.invalidation_reason ?? cap.extracted_delta) : cap.extracted_delta}
+                      </span>
+                    </div>
+                  ) : isDispute ? (
                     <div className="inline-dispute-box">
                       <div className="inline-dispute-note">
                         检测到多源事实分歧，已保留双方口径与来源并置为「存在争议」：
@@ -354,112 +355,21 @@ export function TurnMemoryTraceCard({
                     </div>
                   )}
 
-                  <div className="inline-diff-status">
-                    <span>
-                      核验状态：
-                      {cap.before_verification
-                        ? `${VERIFICATION_LABELS[cap.before_verification]} → `
-                        : ''}
-                      <b>{VERIFICATION_LABELS[cap.after_verification]}</b>
-                      {isInvalidate ? ' · 生命周期：已失效' : ''}
-                    </span>
-                  </div>
-
-                  {isVerifyingThis && (
-                    <form
-                      className="inline-verify-form"
-                      onSubmit={async (event) => {
-                        event.preventDefault();
-                        const trimmed = verifyNote.trim();
-                        if (trimmed.length < 4) {
-                          setVerifyError('请填写至少 4 字的人工核验依据后再确认核实。');
-                          return;
-                        }
-                        setVerifyError('');
-                        setVerifyingBusy(true);
-                        try {
-                          const errMsg = await onQuickVerifyCapture(cap, trimmed);
-                          if (errMsg) {
-                            setVerifyError(errMsg);
-                          } else {
-                            setVerifyingEventId(null);
-                            setVerifyNote('');
-                          }
-                        } catch (err) {
-                          setVerifyError(
-                            err instanceof Error ? `核实提交异常：${err.message}` : '核实提交异常，请稍后重试。',
-                          );
-                        } finally {
-                          setVerifyingBusy(false);
-                        }
-                      }}
-                    >
-                      <label className="inline-verify-label">
-                        核验依据：
-                        <input
-                          aria-label="填写人工核验依据"
-                          placeholder="例如：已核对原始访谈底稿与定点通知，事实准确"
-                          value={verifyNote}
-                          onChange={(e) => {
-                            setVerifyNote(e.target.value);
-                            setVerifyError('');
-                          }}
-                        />
-                      </label>
-                      {verifyError && (
-                        <div className="edit-warning" role="alert">
-                          {verifyError}
-                        </div>
-                      )}
-                      <div className="inline-diff-actions">
-                        <button
-                          type="submit"
-                          className="primary-button is-compact-btn"
-                          disabled={verifyingBusy}
-                        >
-                          <CheckIcon size={12} />
-                          <span>{verifyingBusy ? '提交中…' : '提交核实'}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="outline-button is-compact-btn"
-                          disabled={verifyingBusy}
-                          onClick={() => {
-                            setVerifyingEventId(null);
-                            setVerifyError('');
-                          }}
-                        >
-                          取消
-                        </button>
-                      </div>
-                    </form>
-                  )}
-
                   <div className="inline-diff-actions">
                     {!isDispute && !isInvalidate && (
-                      <>
-                        {cap.confirmed_verified ? (
-                          <span className="diff-verified-tag">
-                            <CheckIcon size={11} />
-                            <span>已人工核实</span>
-                          </span>
-                        ) : (
-                          !isVerifyingThis && (
-                            <button
-                              type="button"
-                              className="primary-button is-compact-btn"
-                              onClick={() => {
-                                setVerifyingEventId(cap.event_id);
-                                setVerifyNote('');
-                                setVerifyError('');
-                              }}
-                            >
-                              <CheckIcon size={12} />
-                              <span>确认核实</span>
-                            </button>
-                          )
-                        )}
-                      </>
+                      <button
+                        type="button"
+                        className="outline-button is-compact-btn"
+                        aria-expanded={isDiffOpen}
+                        onClick={() =>
+                          setExpandedDiffIds((prev) => ({
+                            ...prev,
+                            [cap.event_id]: !prev[cap.event_id],
+                          }))
+                        }
+                      >
+                        <span>{isDiffOpen ? '收起明细' : '展开对照'}</span>
+                      </button>
                     )}
                     {!isInvalidate && (
                       <button
@@ -467,7 +377,7 @@ export function TurnMemoryTraceCard({
                         className="outline-button is-compact-btn"
                         onClick={() => onOpenCompanyMemory(cap.company_id, cap.memory_id)}
                       >
-                        {isDispute ? '核查详情' : '修订'}
+                        {isDispute ? '核查详情' : '查看详情'}
                       </button>
                     )}
                     <button
@@ -475,7 +385,7 @@ export function TurnMemoryTraceCard({
                       className="link-button"
                       onClick={() => onOpenEvent(cap.event_id)}
                     >
-                      <span>查看演进</span>
+                      <span>演进对比</span>
                       <ChevronRightIcon size={12} />
                     </button>
                   </div>
