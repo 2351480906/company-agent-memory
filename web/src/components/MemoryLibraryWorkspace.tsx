@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type {
   CompanyCardSummaryView,
   CompanyOverview,
@@ -23,9 +23,15 @@ import {
   VERIFICATION_LABELS,
   type EventAction,
   type LifecycleStatus,
+  type MemoryCategory,
   type VerificationStatus,
 } from '../services/taxonomy.js';
 import { filterMemoryLibraryRecords } from '../services/memory-library-filter.js';
+import {
+  applyProfileChartFilter,
+  type ProfileChartFocus,
+  type WallQuickFilter,
+} from '../services/viz-metrics.js';
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -52,8 +58,15 @@ import {
   type SourceKindFilter,
 } from './SourceProvenanceView.js';
 import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadges.js';
+import { CompanyCoverageMiniBar, LibraryOverviewStrip } from './viz/LibraryOverviewStrip.js';
+import { CompanyCoverageMatrix } from './viz/CompanyCoverageMatrix.js';
+import { CompanyProfileOverviewCard } from './viz/CompanyProfileOverviewCard.js';
+import { TopicCoverageGrid } from './viz/TopicCoverageGrid.js';
+import { EvolutionTimelineRail } from './viz/EvolutionTimelineRail.js';
+import { ProvenanceTraceGraph } from './viz/ProvenanceTraceGraph.js';
+import { SourceTrustOverviewBar } from './viz/SourceTrustOverviewBar.js';
 
-export type LibraryTab = 'profile' | 'evolution' | 'sources';
+export type LibraryTab = 'profile' | 'evolution' | 'trace' | 'sources';
 
 export function MemoryLibraryWorkspace({
   companies,
@@ -147,15 +160,45 @@ export function MemoryLibraryWorkspace({
   onOpenAnchor: (sourceId: string, anchor: string) => void;
 }) {
   const [companyQuery, setCompanyQuery] = useState('');
-  const [onlyAlerts, setOnlyAlerts] = useState(false);
+  const [wallFilter, setWallFilter] = useState<WallQuickFilter>('all');
 
   const [showFilters, setShowFilters] = useState(false);
   const [showGaps, setShowGaps] = useState(false);
   const [memSearch, setMemSearch] = useState('');
   const [verificationFilter, setVerificationFilter] = useState<VerificationStatus | 'all'>('all');
   const [lifecycleFilter, setLifecycleFilter] = useState<LifecycleStatus | 'all'>('active');
+  const [chartFocus, setChartFocus] = useState<ProfileChartFocus>({ kind: 'none' });
   const [actionFilter, setActionFilter] = useState<EventAction | 'ALL'>('ALL');
+  const [evolutionViewMode, setEvolutionViewMode] = useState<'rail' | 'swimlane'>('rail');
   const fileRef = useRef<HTMLInputElement>(null);
+  const gapsRef = useRef<HTMLDivElement>(null);
+  const pendingFocusRef = useRef<{ companyId: string; focus: ProfileChartFocus } | null>(null);
+
+  useEffect(() => {
+    if (
+      selectedCompanyId &&
+      pendingFocusRef.current &&
+      pendingFocusRef.current.companyId === selectedCompanyId
+    ) {
+      setChartFocus(pendingFocusRef.current.focus);
+      pendingFocusRef.current = null;
+    } else {
+      setChartFocus({ kind: 'none' });
+    }
+  }, [selectedCompanyId, asOf]);
+
+  const openCompanyProfile = (companyId: string, initialCategory?: MemoryCategory) => {
+    pendingFocusRef.current = initialCategory
+      ? { companyId, focus: { kind: 'category', category: initialCategory } }
+      : null;
+    onSelectCompany(companyId);
+    onChangeTab('profile');
+    setMemSearch('');
+    setVerificationFilter('all');
+    setLifecycleFilter('active');
+    setShowFilters(false);
+    setShowGaps(false);
+  };
 
   const hasCustomFilters =
     memSearch.trim().length > 0 || verificationFilter !== 'all' || lifecycleFilter !== 'active';
@@ -213,13 +256,16 @@ export function MemoryLibraryWorkspace({
       const pendingCount = p.memories.filter(
         (m) => m.current.verification_status === 'pending' || m.current.verification_status === 'unverified',
       ).length;
-      const hasAlert = p.disputed_count > 0 || p.risk_count > 0 || pendingCount > 0 || p.data_incomplete;
+      const hasAlert = p.disputed_count > 0 || p.risk_count > 0 || p.data_incomplete;
       return { comp, profile: p, synthesis: s, pendingCount, hasAlert };
     });
 
     const alertTotal = decoratedCards.filter((item) => item.hasAlert).length;
-    const filteredCards = decoratedCards.filter(({ comp, hasAlert }) => {
-      if (onlyAlerts && !hasAlert) return false;
+    const filteredCards = decoratedCards.filter(({ comp, profile: p, pendingCount, hasAlert }) => {
+      if (wallFilter === 'alerts' && !hasAlert) return false;
+      if (wallFilter === 'disputed' && p.disputed_count === 0) return false;
+      if (wallFilter === 'risk' && p.risk_count === 0) return false;
+      if (wallFilter === 'pending' && pendingCount === 0) return false;
       if (!companyQuery.trim()) return true;
       const q = companyQuery.trim().toLowerCase();
       return `${comp.name} ${comp.code} ${comp.sector}`.toLowerCase().includes(q);
@@ -273,19 +319,33 @@ export function MemoryLibraryWorkspace({
               <p>查看各企业核心印象、版本演进与原始出处</p>
             </div>
 
+            <LibraryOverviewStrip
+              companyCards={companyCards}
+              activeQuickFilter={wallFilter}
+              onChangeQuickFilter={setWallFilter}
+            />
+
+            <CompanyCoverageMatrix
+              companyCards={companyCards}
+              onSelectCompany={(companyId) => openCompanyProfile(companyId)}
+              onSelectCompanyCategory={(companyId, category) =>
+                openCompanyProfile(companyId, category)
+              }
+            />
+
             <div className="wall-toolbar">
               <div className="company-pills">
                 <button
                   type="button"
-                  className={`company-pill-btn ${!onlyAlerts ? 'is-selected' : ''}`}
-                  onClick={() => setOnlyAlerts(false)}
+                  className={`company-pill-btn ${wallFilter === 'all' ? 'is-selected' : ''}`}
+                  onClick={() => setWallFilter('all')}
                 >
                   全部企业 ({companies.length})
                 </button>
                 <button
                   type="button"
-                  className={`company-pill-btn ${onlyAlerts ? 'is-selected' : ''}`}
-                  onClick={() => setOnlyAlerts(true)}
+                  className={`company-pill-btn ${wallFilter === 'alerts' ? 'is-selected' : ''}`}
+                  onClick={() => setWallFilter('alerts')}
                 >
                   仅看异常 ({alertTotal})
                 </button>
@@ -342,6 +402,8 @@ export function MemoryLibraryWorkspace({
                   </div>
                   <p className="wall-card-summary">{s?.card_stance ?? '选择企业后，可在授权确认后按需生成。'}</p>
 
+                  <CompanyCoverageMiniBar profile={p} />
+
                   <div className="wall-card-foot">
                     <span className="badge-row">
                       {p.disputed_count > 0 && (
@@ -353,10 +415,7 @@ export function MemoryLibraryWorkspace({
                       {p.data_incomplete && p.risk_count === 0 && (
                         <span className="status-badge tone-pending">风险信息不完整</span>
                       )}
-                      {pendingCount > 0 && (
-                        <span className="status-badge tone-pending">待复核 {pendingCount}</span>
-                      )}
-                      {p.disputed_count === 0 && p.risk_count === 0 && pendingCount === 0 && !p.data_incomplete && (
+                      {p.disputed_count === 0 && p.risk_count === 0 && !p.data_incomplete && (
                         <span className="wall-card-clean">
                           <i className="wall-clean-dot" />
                           <span>正常</span>
@@ -390,9 +449,22 @@ export function MemoryLibraryWorkspace({
   // ============================================================================
   // LEVEL 2: Focused Single-Company Detail View (inline 6th-category 综合观察)
   // ============================================================================
-  const displayedMemories = hasCustomFilters
-    ? filterMemoryLibraryRecords(profile.library_memories, { query: memSearch, verificationStatus: verificationFilter, lifecycleStatus: lifecycleFilter })
-    : profile.memories;
+  const baseProfileMemories =
+    chartFocus.kind === 'invalidated'
+      ? filterMemoryLibraryRecords(profile.library_memories, {
+          query: memSearch,
+          verificationStatus: verificationFilter,
+          lifecycleStatus: 'invalidated',
+        })
+      : hasCustomFilters
+        ? filterMemoryLibraryRecords(profile.library_memories, {
+            query: memSearch,
+            verificationStatus: verificationFilter,
+            lifecycleStatus: lifecycleFilter,
+          })
+        : profile.memories;
+
+  const displayedMemories = applyProfileChartFilter(baseProfileMemories, chartFocus);
 
   const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
   const riskStatusUnknown = profile.data_incomplete || Boolean(partialWarning);
@@ -526,13 +598,14 @@ export function MemoryLibraryWorkspace({
             <div className="status-badge tone-pending">风险信息不完整，不能据此判断无风险</div>
           )}
 
-          {/* Crisp 3-Tab Bar */}
+          {/* Crisp 4-Tab Bar */}
           <div className="library-tabs-row">
             <nav className="library-tabs" role="tablist" aria-label="企业记忆库功能视图">
               {(
                 [
                   ['profile', `记忆印象 (${profile.memories.length})`],
                   ['evolution', `演进 (${events.length})`],
+                  ['trace', '溯源脉络'],
                   ['sources', `原始出处 (${sources.length})`],
                 ] as const
               ).map(([key, label]) => (
@@ -564,6 +637,20 @@ export function MemoryLibraryWorkspace({
           {/* TAB 1: SCANNABLE 5-CATEGORY IMPRESSION SECTIONS */}
           {activeTab === 'profile' && (
             <div className="section-stack">
+              <CompanyProfileOverviewCard
+                profile={profile}
+                riskStatusUnknown={riskStatusUnknown}
+                focus={chartFocus}
+                matchedCount={displayedMemories.length}
+                onChangeFocus={setChartFocus}
+                onOpenGaps={() => {
+                  setShowGaps(true);
+                  if (typeof gapsRef.current?.scrollIntoView === 'function') {
+                    gapsRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  }
+                }}
+              />
+
               {showFilters && (
                 <div className="panel-card compact-filter-bar">
                   <input
@@ -631,7 +718,19 @@ export function MemoryLibraryWorkspace({
                 </div>
               )}
 
-              <div className="gaps-disclosure">
+              <TopicCoverageGrid
+                profile={profile}
+                asOf={asOf}
+                onOpenMemory={onOpenMemory}
+                onClickGap={() => {
+                  setShowGaps(true);
+                  if (typeof gapsRef.current?.scrollIntoView === 'function') {
+                    gapsRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                  }
+                }}
+              />
+
+              <div className="gaps-disclosure" ref={gapsRef}>
                 <button
                   type="button"
                   className="gaps-disclosure-btn"
@@ -695,7 +794,18 @@ export function MemoryLibraryWorkspace({
                   <b>暂无演进记录</b>
                 </div>
               ) : (
-                <div className="library-split-pane">
+                <>
+                  <EvolutionTimelineRail
+                    events={visibleEvents}
+                    activeEventId={currentEvent.event_id}
+                    asOf={asOf}
+                    allowSwimlane
+                    viewMode={evolutionViewMode}
+                    onChangeViewMode={setEvolutionViewMode}
+                    onSelectEvent={onSelectEvent}
+                  />
+
+                  <div className="library-split-pane">
                   <aside className="memory-row-list">
                     {visibleEvents.map((evt) => (
                       <button
@@ -778,11 +888,26 @@ export function MemoryLibraryWorkspace({
                     )}
                   </section>
                 </div>
+                </>
               )}
             </div>
           )}
 
-          {/* TAB 3: PROVENANCE SOURCES & PDF PREPROCESSING */}
+          {/* TAB 3: LAYERED PROVENANCE & RELATION TRACE GRAPH */}
+          {activeTab === 'trace' && (
+            <ProvenanceTraceGraph
+              profile={profile}
+              synthesis={synthesis}
+              synthesisPending={synthesisPending}
+              sources={sources}
+              asOf={asOf}
+              onOpenMemory={onOpenMemory}
+              onOpenAnchor={onOpenAnchor}
+              onGenerateSynthesis={onGenerateSynthesis}
+            />
+          )}
+
+          {/* TAB 4: PROVENANCE SOURCES & PDF PREPROCESSING */}
           {activeTab === 'sources' && (
             <div className="tab-stack">
               <div className="panel-card compact-filter-bar">
@@ -886,7 +1011,15 @@ export function MemoryLibraryWorkspace({
                   }}
                 />
               ) : (
-                <div className="library-split-pane">
+                <>
+                  <SourceTrustOverviewBar
+                    sources={visibleSources}
+                    activeMemories={profile.memories}
+                    asOf={asOf}
+                    selectedSourceId={activeSource?.id}
+                    onSelectSource={onSelectSource}
+                  />
+                  <div className="library-split-pane">
                   <aside className="memory-row-list" aria-label="出处列表">
                     {visibleSources.map((doc) => (
                       <button
@@ -921,7 +1054,8 @@ export function MemoryLibraryWorkspace({
                       asOf={asOf}
                     />
                   )}
-                </div>
+                  </div>
+                </>
               )}
             </div>
           )}

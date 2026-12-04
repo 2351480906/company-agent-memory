@@ -1,0 +1,2936 @@
+/* Swiss-Minimalist V1.3 Memory Visualizations (BSE Deep Navy on Warm Rice-Paper) */
+
+/* Shared Micro Semantic Dots & Stacked Bars */
+.viz-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  display: inline-block;
+  flex: none;
+}
+
+.viz-dot.tone-verified {
+  background: var(--st-verified-fg);
+}
+
+.viz-dot.tone-pending {
+  background: var(--st-pending-fg);
+}
+
+.viz-dot.tone-unverified {
+  background: var(--st-unverified-fg);
+}
+
+.viz-dot.tone-disputed {
+  background: var(--st-disputed-fg);
+}
+
+.viz-dot.tone-risk {
+  background: var(--st-risk-fg);
+}
+
+.viz-dot.tone-tracking {
+  background: var(--st-tracking-fg);
+}
+
+.viz-dot.tone-navy {
+  background: var(--accent-ink);
+}
+
+.viz-dot.tone-invalidated {
+  background: var(--st-invalid-fg);
+}
+
+.viz-dot.is-hollow {
+  background: var(--bg-surface);
+  border: 1.5px solid var(--st-invalid-fg);
+}
+
+.viz-legend-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.viz-stacked-bar {
+  display: flex;
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-subtle);
+  gap: 1.5px;
+}
+
+.viz-stacked-bar.is-thin {
+  height: 6px;
+}
+
+.viz-stack-seg {
+  height: 100%;
+  border: 0;
+  padding: 0;
+  min-width: 4px;
+  transition: opacity 0.15s ease, filter 0.15s ease;
+}
+
+.viz-stacked-bar.is-interactive .viz-stack-seg:hover {
+  filter: brightness(0.92);
+}
+
+.viz-stack-seg.is-selected {
+  box-shadow: inset 0 0 0 1.5px #ffffff;
+}
+
+.viz-stack-seg.seg-verified {
+  background: var(--st-verified-fg);
+}
+
+.viz-stack-seg.seg-pending {
+  background: var(--st-pending-fg);
+}
+
+.viz-stack-seg.seg-unverified {
+  background: #8a9bb0;
+}
+
+.viz-stack-seg.seg-disputed {
+  background: var(--st-disputed-fg);
+}
+
+.viz-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.viz-filter-chip:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.viz-filter-chip:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.viz-filter-chip.is-active {
+  border-color: var(--accent-ink);
+  background: var(--accent-slate-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.viz-filter-chip.is-disputed.is-active {
+  border-color: var(--st-disputed-bd);
+  background: var(--st-disputed-bg);
+  color: var(--st-disputed-fg);
+}
+
+.viz-filter-chip.is-risk.is-active {
+  border-color: var(--st-risk-bd);
+  background: var(--st-risk-bg);
+  color: var(--st-risk-fg);
+}
+
+.viz-filter-chip.is-pending.is-active {
+  border-color: var(--st-pending-bd);
+  background: var(--st-pending-bg);
+  color: var(--st-pending-fg);
+}
+
+/* ============================================================================
+   1. Level 1 Card Wall: Single-Line Overview Strip + 5-Segment Mini Coverage Bar
+   ============================================================================ */
+.viz-wall-strip {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-md);
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  flex-wrap: wrap;
+  box-shadow: var(--shadow-xs);
+}
+
+.viz-wall-metrics {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.viz-wall-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.viz-wall-stat-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.viz-wall-stat-val {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+}
+
+.viz-wall-divider {
+  width: 1px;
+  height: 26px;
+  background: var(--border-hairline);
+  flex: none;
+}
+
+.viz-wall-quick-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.viz-wall-incomplete-note {
+  font-size: 11px;
+  color: var(--st-pending-fg);
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--st-pending-bg);
+  border: 1px solid var(--st-pending-bd);
+}
+
+.viz-wall-verif {
+  min-width: 240px;
+  flex: 1;
+  max-width: 340px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.viz-wall-verif-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.viz-wall-verif-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+/* Embedded 5-Segment Mini Coverage Bar inside Level 1 Company Card */
+.viz-card-cov {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 2px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.viz-card-cov-bars {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
+  align-items: center;
+}
+
+.viz-card-cov-slot {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 12px;
+}
+
+.viz-card-cov-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 3px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: block;
+}
+
+.viz-card-cov-fill {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent-ink);
+  opacity: 0.82;
+}
+
+.viz-card-cov-dot {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 4.5px;
+  height: 4.5px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--bg-surface);
+}
+
+.viz-card-cov-dot.tone-disputed {
+  background: var(--st-disputed-fg);
+}
+
+.viz-card-cov-dot.tone-risk {
+  background: var(--st-risk-fg);
+}
+
+.viz-card-cov-p0 {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* ============================================================================
+   2. Level 2 "记忆印象": Swiss Dual-Column Profile Overview Card
+   ============================================================================ */
+.viz-profile-overview {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.viz-profile-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.22fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+
+.viz-profile-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.viz-profile-col-right {
+  padding-left: 20px;
+  border-left: 1px solid var(--border-hairline);
+  justify-content: space-between;
+  gap: 11px;
+}
+
+.viz-col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.viz-col-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.01em;
+}
+
+.viz-col-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.viz-cat-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.viz-cat-row {
+  display: grid;
+  grid-template-columns: 64px 1fr 56px;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 4px 7px;
+  margin: 0 -7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.viz-cat-row:hover {
+  background: var(--bg-canvas);
+}
+
+.viz-cat-row.is-selected {
+  background: var(--accent-slate-soft);
+  border-color: var(--accent-slate-border);
+}
+
+.viz-cat-row.is-empty {
+  opacity: 0.62;
+}
+
+.viz-cat-label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.viz-cat-row.is-selected .viz-cat-label {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.viz-cat-track {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: block;
+}
+
+.viz-cat-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-ink);
+  transition: width 0.2s ease;
+}
+
+.viz-cat-row.is-selected .viz-cat-fill {
+  background: var(--accent-slate);
+}
+
+.viz-cat-nums {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-cat-ratio {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.viz-cat-alerts {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 14px;
+  justify-content: flex-end;
+}
+
+.viz-status-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.viz-stacked-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 4px 0;
+}
+
+.viz-verif-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.viz-mini-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.viz-mini-pill:hover:not(:disabled) {
+  background: var(--bg-canvas);
+  border-color: var(--border-hairline);
+  color: var(--text-primary);
+}
+
+.viz-mini-pill:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+.viz-mini-pill.is-active {
+  background: var(--accent-slate-soft);
+  border-color: var(--accent-slate-border);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.viz-p0-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.viz-inline-link {
+  font-size: 11.5px;
+  padding: 0 3px;
+}
+
+.viz-p0-track {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.viz-p0-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-slate);
+  transition: width 0.2s ease;
+}
+
+.viz-ortho-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.viz-ortho-note {
+  font-size: 11.5px;
+  color: var(--st-pending-fg);
+  background: var(--st-pending-bg);
+  border: 1px solid var(--st-pending-bd);
+  border-radius: 999px;
+  padding: 2px 9px;
+}
+
+.viz-active-focus-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 11px;
+  border-radius: 8px;
+  background: var(--accent-slate-soft);
+  border: 1px solid var(--accent-slate-border);
+  font-size: 12px;
+  color: var(--accent-ink);
+}
+
+/* ============================================================================
+   3. Level 2 "演进": Horizontal Interactive SVG Timeline Rail
+   ============================================================================ */
+/* Ensure flex wrappers never let wide SVG rails break out of the focused container */
+.library-focused-container .tab-stack,
+.library-focused-container .section-stack {
+  min-width: 0;
+  width: 100%;
+}
+
+.viz-timeline-card {
+  padding: 13px 16px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.viz-timeline-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.viz-timeline-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.viz-timeline-scroll {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 2px;
+}
+
+.viz-timeline-svg {
+  display: block;
+  margin: 0 auto;
+}
+
+.viz-svg-num {
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-timeline-node {
+  cursor: pointer;
+  outline: none;
+}
+
+.viz-timeline-node:focus-visible circle {
+  stroke: var(--accent-slate);
+  stroke-width: 2.5;
+}
+
+/* ============================================================================
+   4. Level 2 "溯源脉络": 3-Column Layered Trace Flow Graph
+   ============================================================================ */
+.viz-trace-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  min-width: 0;
+}
+
+.viz-trace-toolbar {
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.viz-trace-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.viz-trace-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.viz-trace-toggle input {
+  accent-color: var(--accent-ink);
+}
+
+.viz-trace-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.viz-trace-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.viz-line-swatch {
+  width: 16px;
+  height: 0;
+  border-top: 2px solid var(--accent-slate);
+  display: inline-block;
+}
+
+.viz-line-swatch.is-relation {
+  border-top: 2px dashed var(--accent-ink);
+}
+
+.viz-line-swatch.is-synth {
+  border-top: 2px dashed var(--synth-accent);
+}
+
+.viz-trace-note {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  border-radius: 7px;
+  padding: 6px 10px;
+}
+
+.viz-trace-canvas {
+  padding: 14px 16px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.viz-trace-stage {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.36fr) minmax(0, 0.94fr);
+  column-gap: clamp(44px, 5.2vw, 68px);
+  align-items: start;
+  width: 100%;
+  min-width: 0;
+}
+
+.viz-trace-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: visible;
+}
+
+.viz-trace-col {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.viz-trace-col-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.viz-trace-col-head b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.viz-trace-col-head span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.viz-trace-col-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.viz-trace-col-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 14px 10px;
+  border: 1px dashed var(--border-light);
+  border-radius: 8px;
+  text-align: center;
+}
+
+.viz-trace-node {
+  width: 100%;
+  text-align: left;
+  padding: 10px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  box-shadow: var(--shadow-xs);
+  transition: opacity 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+
+.viz-trace-node:hover,
+.viz-trace-node.is-highlighted {
+  border-color: var(--accent-ink);
+  box-shadow: var(--shadow-sm);
+}
+
+.viz-trace-node.is-dimmed {
+  opacity: 0.22;
+}
+
+.viz-trace-node.is-source {
+  background: var(--bg-canvas);
+}
+
+.viz-trace-node.is-memory.tone-node-disputed {
+  border-left: 3px solid var(--st-disputed-fg);
+}
+
+.viz-trace-node.is-memory.tone-node-risk {
+  border-left: 3px solid var(--st-risk-fg);
+}
+
+.viz-trace-node.is-memory.tone-node-pending {
+  border-left: 3px solid var(--st-pending-fg);
+}
+
+.viz-trace-node.is-memory.is-invalidated {
+  border-style: dashed;
+  border-color: var(--st-invalid-bd);
+  background: var(--st-invalid-bg);
+}
+
+.viz-trace-node.is-synthesis {
+  border-style: dashed;
+  border-color: var(--synth-border);
+  background: var(--synth-surface);
+}
+
+.viz-trace-node.is-synthesis.is-pinned,
+.viz-trace-node.is-synthesis:hover {
+  border-color: var(--synth-accent);
+  background: var(--synth-bg);
+}
+
+.viz-trace-node-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.viz-trace-node-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.viz-trace-node-end {
+  color: var(--text-faint);
+  margin-left: auto;
+  display: inline-flex;
+}
+
+.viz-trace-topic {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-trace-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.viz-trace-ver {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-trace-node-title {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.viz-trace-node-title.is-struck {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.viz-trace-node-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.viz-trace-synth-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--synth-text);
+}
+
+.viz-trace-synth-copy {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.viz-trace-synth-empty {
+  padding: 14px;
+  border: 1px dashed var(--synth-border);
+  border-radius: 10px;
+  background: var(--synth-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.viz-trace-synth-empty b {
+  font-size: 12.5px;
+  color: var(--synth-text);
+}
+
+.viz-trace-synth-empty p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.viz-trace-invalid-group {
+  margin-top: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.viz-trace-invalid-head {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+/* ============================================================================
+   5. Memory Detail Drawer: Related Memories Quick-Jump Section
+   ============================================================================ */
+.drawer-related-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.drawer-related-chip {
+  width: 100%;
+  text-align: left;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.drawer-related-chip:hover {
+  border-color: var(--accent-slate-border);
+  background: var(--accent-slate-soft);
+}
+
+.drawer-related-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.drawer-related-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.drawer-related-topic {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.drawer-related-copy {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Responsive Degradation */
+@media (max-width: 760px) {
+  .viz-profile-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+
+  .viz-profile-col-right {
+    padding-left: 0;
+    border-left: 0;
+    padding-top: 12px;
+    border-top: 1px solid var(--border-hairline);
+  }
+
+  .viz-trace-stage {
+    grid-template-columns: 1fr;
+    column-gap: 0;
+    row-gap: 20px;
+    min-width: 0;
+  }
+
+  .viz-trace-svg {
+    display: none;
+  }
+}
+
+/* ============================================================================
+   6. Phase 1: Compact Profile Overview (Right Panel "印象")
+   ============================================================================ */
+.viz-profile-overview.is-compact {
+  padding: 12px 13px;
+  gap: 10px;
+}
+
+.viz-profile-overview.is-compact .viz-profile-grid {
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+
+.viz-profile-overview.is-compact .viz-profile-col-right {
+  padding-left: 0;
+  border-left: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+  gap: 9px;
+}
+
+/* ============================================================================
+   7. Phase 1: Right Panel "动态" Live Enterprise Memory Constellation
+   ============================================================================ */
+.viz-live-map-card {
+  padding: 12px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.viz-live-map-head {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.viz-live-map-legend {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex-wrap: wrap;
+}
+
+.viz-live-cat-strip {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.viz-live-cat-cell {
+  border: 1px solid var(--border-hairline);
+  border-radius: 7px;
+  background: var(--bg-canvas);
+  padding: 5px 6px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.viz-live-cat-cell:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-surface);
+}
+
+.viz-live-cat-cell.is-recalled {
+  border-color: var(--accent-slate-border);
+  background: var(--accent-slate-soft);
+}
+
+.viz-live-cat-cell.is-updated {
+  border-color: var(--capture-bd);
+  background: var(--capture-bg);
+}
+
+.viz-live-cat-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px;
+}
+
+.viz-live-cat-name {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-live-cat-cell.is-recalled .viz-live-cat-name {
+  color: var(--accent-ink);
+}
+
+.viz-live-cat-cell.is-updated .viz-live-cat-name {
+  color: var(--capture-fg);
+}
+
+.viz-live-cat-count {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.viz-live-cat-cell.is-recalled .viz-live-cat-count {
+  color: var(--accent-ink);
+}
+
+.viz-live-cat-cell.is-updated .viz-live-cat-count {
+  color: var(--capture-fg);
+}
+
+.viz-live-cat-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: block;
+}
+
+.viz-live-cat-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-ink);
+}
+
+.viz-live-cat-cell.is-updated .viz-live-cat-fill {
+  background: var(--capture-fg);
+}
+
+.viz-live-flow-box {
+  border: 1px solid var(--border-hairline);
+  border-radius: 9px;
+  background: var(--bg-canvas);
+  padding: 10px 10px 11px;
+}
+
+.viz-live-flow-stage {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.15fr) minmax(0, 0.96fr);
+  column-gap: 30px;
+  align-items: start;
+}
+
+.viz-live-flow-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: visible;
+}
+
+.viz-live-flow-col {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.viz-live-col-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.viz-live-col-items {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.viz-flow-pill {
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  box-shadow: var(--shadow-xs);
+  transition: opacity 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.viz-flow-pill:hover {
+  border-color: var(--accent-ink);
+}
+
+.viz-flow-pill.is-dimmed {
+  opacity: 0.22;
+}
+
+.viz-flow-pill.is-source {
+  background: #ffffff;
+}
+
+.viz-flow-pill.is-focal.is-recalled {
+  border-color: var(--accent-ink);
+  background: var(--accent-slate-soft);
+}
+
+.viz-flow-pill.is-focal.is-updated {
+  border-color: var(--capture-fg);
+  background: var(--capture-bg);
+}
+
+.viz-flow-pill.is-related.has-risk {
+  border-left: 3px solid var(--st-risk-fg);
+}
+
+.viz-flow-pill.is-related.has-dispute {
+  border-left: 3px solid var(--st-disputed-fg);
+}
+
+.viz-flow-kicker {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.viz-flow-text {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+  line-height: 1.35;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.viz-flow-pill-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.viz-flow-topic {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-flow-ver {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.viz-flow-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.viz-flow-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 0 5px;
+  border-radius: 4px;
+  line-height: 1.5;
+}
+
+.viz-flow-tag.tone-recalled {
+  background: #ffffff;
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-slate-border);
+}
+
+.viz-flow-tag.tone-updated {
+  background: #ffffff;
+  color: var(--capture-fg);
+  border: 1px solid var(--capture-bd);
+}
+
+.viz-flow-tag.tone-disputed {
+  background: var(--st-disputed-bg);
+  color: var(--st-disputed-fg);
+}
+
+.viz-flow-tag.tone-risk {
+  background: var(--st-risk-bg);
+  color: var(--st-risk-fg);
+}
+
+.viz-flow-tag.tone-tracking {
+  background: var(--st-tracking-bg);
+  color: var(--st-tracking-fg);
+}
+
+.viz-flow-empty {
+  font-size: 11px;
+  color: var(--text-faint);
+  padding: 8px 6px;
+  border: 1px dashed var(--border-light);
+  border-radius: 6px;
+  text-align: center;
+}
+
+/* Dual-Track Banner & Write Track (Extraction -> Update Decision -> Storage Impact) */
+.viz-track-banner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.viz-track-banner b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.viz-track-banner small {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+.viz-track-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex: none;
+}
+
+.viz-track-badge.is-read {
+  background: var(--accent-slate-soft);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-slate-border);
+}
+
+.viz-track-badge.is-write {
+  background: var(--capture-bg);
+  color: var(--capture-fg);
+  border: 1px solid var(--capture-bd);
+}
+
+.viz-track-badge.is-skip {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  border: 1px solid var(--border-light);
+}
+
+.viz-live-flow-box.is-write-track {
+  background: #f9fcfb;
+  border-color: var(--capture-bd);
+}
+
+.viz-write-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.viz-write-flow-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) 20px minmax(0, 1fr) 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 4px;
+}
+
+.viz-write-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.viz-write-cell {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  border-radius: 8px;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: left;
+  min-width: 0;
+  box-shadow: var(--shadow-xs);
+}
+
+.viz-write-cell.is-extract {
+  border-left: 3px solid var(--capture-fg);
+}
+
+.viz-write-cell.is-decision {
+  cursor: pointer;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.viz-write-cell.is-decision:hover {
+  border-color: var(--accent-ink);
+}
+
+.viz-write-cell.is-decision.is-update,
+.viz-write-cell.is-decision.is-add {
+  border-color: var(--capture-bd);
+  background: var(--capture-bg);
+}
+
+.viz-write-cell.is-decision.is-dispute {
+  border-color: var(--st-disputed-bd);
+  background: var(--st-disputed-bg);
+}
+
+.viz-write-cell.is-decision.is-invalidate {
+  border-color: var(--st-invalid-bd);
+  background: var(--st-invalid-bg);
+}
+
+.viz-write-step-kicker {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.viz-write-topic-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.viz-write-topic-line b {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-write-topic-line small {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  flex: none;
+}
+
+.viz-write-delta {
+  margin: 0;
+  font-size: 10.5px;
+  line-height: 1.38;
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.viz-write-action-text {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.viz-write-ver-pill {
+  align-self: flex-start;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-light);
+  color: var(--accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-write-target-btn {
+  border: 1px solid var(--accent-slate-border);
+  background: var(--accent-slate-soft);
+  color: var(--accent-ink);
+  border-radius: 6px;
+  padding: 3px 6px;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: left;
+  transition: background 0.14s ease;
+}
+
+.viz-write-target-btn:hover {
+  background: #dfeaf8;
+}
+
+.viz-write-related-links {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 2px;
+}
+
+.viz-write-rel-chip {
+  border: 0;
+  background: var(--bg-canvas);
+  color: var(--text-secondary);
+  border-radius: 4px;
+  padding: 2px 5px;
+  font-size: 10px;
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-write-rel-chip:hover {
+  background: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.viz-write-pending {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: var(--capture-fg);
+  padding: 4px 2px;
+}
+
+.viz-write-skip-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.viz-activity-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 4px 2px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* Keep TurnMemoryTraceCard crisp & compact above the dual-track visual */
+.right-memory-panel .live-trace-card {
+  padding: 11px 12px;
+  gap: 8px;
+}
+
+.right-memory-panel .live-recalled-item {
+  padding: 6px 9px;
+}
+
+.right-memory-panel .inline-diff-card {
+  padding: 9px 10px;
+  gap: 6px;
+}
+
+/* ============================================================================
+   10. Shared Rice-Paper Hover Popover & 1-Line Minimalist Graph Nodes
+   ============================================================================ */
+.viz-popover {
+  position: fixed;
+  z-index: 65;
+  pointer-events: none;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 10px 12px;
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.viz-popover.is-above {
+  transform: translateY(-100%);
+}
+
+.viz-popover.is-below {
+  transform: translateY(0);
+}
+
+.viz-popover-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.viz-popover-kicker {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.viz-popover-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.viz-pop-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.viz-pop-badge.tone-navy {
+  background: var(--accent-slate-soft);
+  color: var(--accent-ink);
+}
+
+.viz-pop-badge.tone-verified {
+  background: var(--capture-bg);
+  color: var(--capture-fg);
+}
+
+.viz-pop-badge.tone-disputed {
+  background: var(--st-disputed-bg);
+  color: var(--st-disputed-fg);
+}
+
+.viz-pop-badge.tone-risk {
+  background: var(--st-risk-bg);
+  color: var(--st-risk-fg);
+}
+
+.viz-pop-badge.tone-tracking {
+  background: var(--st-tracking-bg);
+  color: var(--st-tracking-fg);
+}
+
+.viz-pop-badge.tone-invalidated {
+  background: var(--st-invalid-bg);
+  color: var(--st-invalid-fg);
+}
+
+.viz-pop-badge.tone-synth {
+  background: var(--synth-bg);
+  color: var(--synth-text);
+}
+
+.viz-popover-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.viz-popover-summary {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.viz-popover-diff {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.viz-popover-diff-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.viz-popover-diff-line span {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.viz-popover-diff-line p {
+  margin: 0;
+  color: var(--text-secondary);
+}
+
+.viz-popover-diff-line.is-before span {
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+}
+
+.viz-popover-diff-line.is-after span {
+  background: var(--capture-bg);
+  color: var(--capture-fg);
+}
+
+.viz-popover-hint {
+  font-size: 10px;
+  color: var(--text-faint);
+  padding-top: 3px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+/* Slim 1-Line Trace Graph Nodes (ProvenanceTraceGraph) */
+.viz-trace-col-list.is-compact {
+  gap: 6px;
+}
+
+.viz-trace-node.is-slim {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 7px 10px;
+  min-height: 34px;
+}
+
+.viz-trace-slim-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-trace-slim-text.is-struck {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.viz-trace-slim-meta {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex: none;
+}
+
+/* Slim 1-Line Read Track Pills (LiveMemoryActivityVisual) */
+.viz-flow-pill.is-oneline {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  padding: 5px 7px;
+  min-height: 28px;
+}
+
+.viz-oneline-tag {
+  font-size: 9.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  padding: 0 4px;
+  border-radius: 3px;
+  white-space: nowrap;
+  flex: none;
+}
+
+.viz-oneline-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-oneline-text.is-bold {
+  font-weight: 600;
+}
+
+.viz-oneline-end {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* 5-Action SVG Write Router */
+.viz-router-wrap {
+  width: 100%;
+  overflow: hidden;
+}
+
+.viz-router-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.viz-svg-interactive {
+  cursor: pointer;
+  outline: none;
+}
+
+.viz-svg-interactive:hover rect {
+  filter: brightness(0.98);
+}
+
+.viz-router-skip-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+}
+
+.viz-skip-pills {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.viz-skip-pill {
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  color: var(--text-faint);
+  background: var(--bg-surface);
+  opacity: 0.6;
+}
+
+.viz-skip-pill.is-active {
+  opacity: 1;
+  font-weight: 600;
+  color: var(--accent-ink);
+  border-color: var(--accent-slate-border);
+  background: var(--accent-slate-soft);
+}
+
+/* Compact 1-Line Recalled Chips & Collapsible Diff in TurnMemoryTraceCard */
+.live-recalled-item.is-compact-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+}
+
+.live-recalled-item.is-compact-row .live-recalled-topic {
+  flex: none;
+  font-size: 11.5px;
+}
+
+.live-recalled-summary-inline {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.trace-compact-delta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--capture-bg);
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.inline-diff-card.is-dispute .trace-compact-delta {
+  background: var(--st-disputed-bg);
+}
+
+.inline-diff-card.is-invalidate .trace-compact-delta {
+  background: var(--st-invalid-bg);
+}
+
+.trace-compact-delta-text {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ============================================================================
+   8. Phase 1: Source Trust Layering & Evidence Contribution Bar
+   ============================================================================ */
+.viz-source-overview {
+  padding: 12px 14px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+  gap: 16px;
+}
+
+.viz-source-overview.is-compact {
+  grid-template-columns: 1fr;
+  gap: 11px;
+}
+
+.viz-source-col {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+}
+
+.viz-source-overview:not(.is-compact) .viz-source-contrib {
+  padding-left: 16px;
+  border-left: 1px solid var(--border-hairline);
+}
+
+.viz-source-overview.is-compact .viz-source-contrib {
+  padding-top: 9px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.viz-stack-seg.seg-doc-trust {
+  background: var(--accent-ink);
+}
+
+.viz-stack-seg.seg-ai-ref {
+  background: repeating-linear-gradient(
+    -45deg,
+    #cbd5e1,
+    #cbd5e1 3px,
+    #f1f5f9 3px,
+    #f1f5f9 6px
+  );
+}
+
+.viz-source-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.viz-contrib-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.viz-contrib-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(54px, 0.9fr) 36px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 3px 6px;
+  margin: 0 -6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  text-align: left;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.viz-contrib-row:hover {
+  background: var(--bg-canvas);
+}
+
+.viz-contrib-row.is-selected {
+  background: var(--accent-slate-soft);
+  border-color: var(--accent-slate-border);
+}
+
+.viz-contrib-name {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.viz-contrib-row.is-selected .viz-contrib-name {
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.viz-contrib-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  display: block;
+}
+
+.viz-contrib-fill {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-ink);
+}
+
+.viz-contrib-fill.is-context {
+  background: var(--st-verified-fg);
+}
+
+.viz-contrib-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ============================================================================
+   9. Phase 1: Memory Detail Drawer Version & Local Provenance Micro-Chain
+   ============================================================================ */
+.viz-drawer-chain {
+  padding: 11px 13px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.viz-chain-ver-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.viz-chain-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.viz-chain-ver-track {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.viz-chain-ver-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.viz-chain-arrow {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.viz-chain-ver-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  transition: border-color 0.14s ease, background 0.14s ease, color 0.14s ease;
+}
+
+.viz-chain-ver-pill small {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.viz-chain-ver-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.viz-chain-ver-pill.is-selected {
+  border-color: var(--accent-ink);
+  background: var(--accent-slate-soft);
+  color: var(--accent-ink);
+}
+
+.viz-chain-ver-pill.is-selected small {
+  color: var(--accent-slate);
+}
+
+.viz-chain-flow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20px auto 20px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.viz-chain-stage {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.viz-chain-stage.is-center {
+  align-items: center;
+}
+
+.viz-chain-stage-title {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.viz-chain-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.viz-chain-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--border-light);
+  background: var(--bg-surface);
+  font-size: 11px;
+  color: var(--text-secondary);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.viz-chain-chip:hover:not(:disabled) {
+  border-color: var(--accent-slate-border);
+  background: var(--accent-slate-soft);
+  color: var(--accent-ink);
+}
+
+.viz-chain-chip.is-muted {
+  opacity: 0.6;
+  border-style: dashed;
+}
+
+.viz-chain-center-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent-ink);
+  background: var(--accent-slate-soft);
+  color: var(--accent-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.viz-chain-connector {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 14px;
+}
+
+.viz-chain-empty {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+@media (max-width: 560px) {
+  .viz-chain-flow {
+    grid-template-columns: 1fr;
+  }
+  .viz-chain-connector {
+    display: none;
+  }
+  .viz-chain-stage.is-center {
+    align-items: flex-start;
+  }
+}
+
+
+/* ============================================================================
+   11. Phase 2: Level 1 Company x 5-Category Coverage Heatmap Matrix
+   ============================================================================ */
+.viz-matrix-card {
+  padding: 13px 16px;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.viz-matrix-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.viz-matrix-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.viz-matrix-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.viz-matrix-scale-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-right: 2px;
+}
+
+.viz-heat-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+  border: 1px solid var(--border-hairline);
+}
+
+.viz-heat-swatch.lvl-0 {
+  background: var(--bg-canvas);
+  border-style: dashed;
+  border-color: var(--border-strong);
+}
+
+.viz-heat-swatch.lvl-1 {
+  background: rgba(20, 50, 92, 0.1);
+  border-color: rgba(20, 50, 92, 0.16);
+}
+
+.viz-heat-swatch.lvl-2 {
+  background: rgba(20, 50, 92, 0.22);
+  border-color: rgba(20, 50, 92, 0.28);
+}
+
+.viz-heat-swatch.lvl-3 {
+  background: rgba(20, 50, 92, 0.42);
+  border-color: rgba(20, 50, 92, 0.48);
+}
+
+.viz-heat-swatch.lvl-4 {
+  background: var(--accent-ink);
+  border-color: var(--accent-ink);
+}
+
+.viz-matrix-legend-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--border-hairline);
+  margin: 0 4px;
+}
+
+.viz-matrix-toggle {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.viz-matrix-scroll {
+  width: 100%;
+  overflow-x: auto;
+}
+
+.viz-matrix-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 4px 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-matrix-table thead th {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding: 0 4px 4px;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.viz-matrix-table thead th.viz-matrix-th-company {
+  text-align: left;
+  padding-left: 6px;
+  min-width: 132px;
+}
+
+.viz-matrix-table thead th.viz-matrix-th-cat small {
+  font-weight: 500;
+  color: var(--text-faint);
+  margin-left: 2px;
+}
+
+.viz-matrix-company-cell {
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 7px;
+  cursor: pointer;
+  white-space: nowrap;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-primary);
+  background: transparent;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.viz-matrix-company-cell:hover,
+.viz-matrix-company-cell:focus-visible {
+  background: var(--accent-slate-soft);
+  color: var(--accent-ink);
+  outline: none;
+}
+
+.viz-matrix-company-name {
+  margin-right: 6px;
+}
+
+.viz-matrix-company-count {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.viz-matrix-td {
+  padding: 0;
+  cursor: pointer;
+  outline: none;
+  min-width: 72px;
+}
+
+.viz-heat-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: transform 0.12s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.viz-matrix-td:hover .viz-heat-cell,
+.viz-matrix-td:focus-visible .viz-heat-cell {
+  border-color: var(--accent-ink);
+  box-shadow: 0 0 0 1px var(--accent-ink);
+  transform: translateY(-0.5px);
+}
+
+.viz-heat-cell.lvl-0 {
+  background: var(--bg-canvas);
+  border: 1px dashed var(--border-light);
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.viz-heat-cell.lvl-1 {
+  background: rgba(20, 50, 92, 0.08);
+  border-color: rgba(20, 50, 92, 0.12);
+  color: var(--accent-ink);
+}
+
+.viz-heat-cell.lvl-2 {
+  background: rgba(20, 50, 92, 0.18);
+  border-color: rgba(20, 50, 92, 0.22);
+  color: var(--accent-ink);
+}
+
+.viz-heat-cell.lvl-3 {
+  background: rgba(20, 50, 92, 0.36);
+  border-color: rgba(20, 50, 92, 0.4);
+  color: #0b1f3a;
+}
+
+.viz-heat-cell.lvl-4 {
+  background: var(--accent-ink);
+  border-color: var(--accent-ink);
+  color: #ffffff;
+}
+
+.viz-heat-corner-dots {
+  position: absolute;
+  top: 3px;
+  right: 4px;
+  display: inline-flex;
+  gap: 2.5px;
+}
+
+.viz-micro-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  display: inline-block;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.85);
+}
+
+.viz-micro-dot.is-disputed {
+  background: var(--st-disputed-fg);
+}
+
+.viz-micro-dot.is-risk {
+  background: var(--st-risk-fg);
+}
+
+.viz-matrix-p0-cell {
+  text-align: center;
+  padding: 0 6px;
+  min-width: 68px;
+}
+
+.viz-matrix-p0-num {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 3px;
+}
+
+.viz-matrix-p0-bar {
+  display: block;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.viz-matrix-p0-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-ink);
+}
+
+.viz-matrix-alert-cell {
+  text-align: center;
+  padding: 0 4px;
+  min-width: 74px;
+  white-space: nowrap;
+}
+
+.viz-matrix-alert-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.viz-matrix-tag {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+
+.viz-matrix-tag.is-disputed {
+  background: var(--st-disputed-bg);
+  color: var(--st-disputed-fg);
+}
+
+.viz-matrix-tag.is-risk {
+  background: var(--st-risk-bg);
+  color: var(--st-risk-fg);
+}
+
+.viz-matrix-tag.is-incomplete {
+  background: var(--st-pending-bg);
+  color: var(--st-pending-fg);
+}
+
+.viz-matrix-clean {
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.viz-matrix-tfoot-row th,
+.viz-matrix-tfoot-row td {
+  padding-top: 7px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.viz-matrix-foot-label {
+  text-align: left;
+  padding-left: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.viz-matrix-foot-cell {
+  text-align: center;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.viz-matrix-foot-pct {
+  display: block;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  margin-bottom: 3px;
+}
+
+.viz-matrix-foot-bar {
+  display: block;
+  width: 100%;
+  height: 3.5px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+}
+
+.viz-matrix-foot-bar > span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-slate);
+}
+
+.viz-matrix-foot-alert {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+/* ============================================================================
+   12. Phase 2: Profile Overview SVG Donut Ring
+   ============================================================================ */
+.viz-donut-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.viz-donut-svg {
+  flex: none;
+  display: block;
+  overflow: visible;
+}
+
+.viz-donut-slice {
+  cursor: pointer;
+  transition: stroke-width 0.15s ease, opacity 0.15s ease;
+}
+
+.viz-donut-slice:hover {
+  filter: brightness(0.92);
+}
+
+.viz-verif-pills.is-grid {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.viz-verif-pills.is-grid .viz-mini-pill {
+  justify-content: flex-start;
+  width: 100%;
+}
+
+/* ============================================================================
+   13. Phase 2: Level 2 41-Topic Coverage Puzzle Grid
+   ============================================================================ */
+.viz-puzzle-card {
+  padding: 13px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.viz-puzzle-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.viz-puzzle-head-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.viz-puzzle-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.viz-puzzle-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+.viz-puzzle-swatch.is-covered {
+  background: var(--accent-slate-soft);
+  border: 1px solid var(--accent-slate-border);
+}
+
+.viz-puzzle-swatch.is-gap {
+  background: var(--bg-canvas);
+  border: 1px dashed var(--border-strong);
+}
+
+.viz-puzzle-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.viz-puzzle-row {
+  display: grid;
+  grid-template-columns: 82px minmax(0, 1fr);
+  align-items: start;
+  gap: 10px;
+  padding-top: 7px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.viz-puzzle-row:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+
+.viz-puzzle-cat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-top: 3px;
+}
+
+.viz-puzzle-cat-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.viz-puzzle-cat-ratio {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-puzzle-tiles {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.viz-puzzle-tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 25px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-hairline);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.12s ease;
+}
+
+.viz-puzzle-tile:hover {
+  transform: translateY(-0.5px);
+}
+
+.viz-puzzle-tile.is-covered {
+  background: var(--accent-slate-soft);
+  border-color: var(--accent-slate-border);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.viz-puzzle-tile.is-covered:hover {
+  border-color: var(--accent-ink);
+}
+
+.viz-puzzle-tile.is-disputed {
+  background: var(--st-disputed-bg);
+  border-color: var(--st-disputed-bd);
+  color: var(--st-disputed-fg);
+  font-weight: 600;
+}
+
+.viz-puzzle-tile.is-risk {
+  background: var(--st-risk-bg);
+  border-color: var(--st-risk-bd);
+  color: var(--st-risk-fg);
+  font-weight: 600;
+}
+
+.viz-puzzle-tile.is-tracking {
+  background: var(--st-tracking-bg);
+  border-color: var(--st-tracking-bd);
+  color: var(--st-tracking-fg);
+  font-weight: 600;
+}
+
+.viz-puzzle-tile.is-gap {
+  background: var(--bg-canvas);
+  border-style: dashed;
+  border-color: var(--border-light);
+  color: var(--text-faint);
+}
+
+.viz-puzzle-tile.is-gap:hover {
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
+}
+
+.viz-puzzle-tile.is-gap.is-p0 {
+  border-color: var(--st-pending-bd);
+  color: var(--text-muted);
+}
+
+.viz-puzzle-tile-ver {
+  font-size: 9.5px;
+  font-weight: 600;
+  opacity: 0.72;
+  font-variant-numeric: tabular-nums;
+}
+
+.viz-puzzle-p0-tag {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: var(--st-pending-bg);
+  color: var(--st-pending-fg);
+}
+
+/* ============================================================================
+   14. Phase 2: Evolution Swimlane Switcher & Human/Agent Actor Bar
+   ============================================================================ */
+.viz-timeline-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.viz-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  gap: 2px;
+}
+
+.viz-mode-tab {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 3px 9px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.viz-mode-tab:hover {
+  color: var(--text-primary);
+}
+
+.viz-mode-tab.is-active {
+  background: var(--bg-surface);
+  color: var(--accent-ink);
+  font-weight: 600;
+  box-shadow: var(--shadow-xs);
+}
+
+.viz-actor-strip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.viz-actor-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.viz-actor-bar {
+  flex: 1;
+  min-width: 110px;
+  max-width: 240px;
+}
+
+.viz-stack-seg.seg-actor-human {
+  background: var(--st-verified-fg);
+}
+
+.viz-stack-seg.seg-actor-agent {
+  background: var(--accent-ink);
+}
+
+.viz-stack-seg.seg-actor-system {
+  background: #9aa8b8;
+}
+
+.viz-actor-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 760px) {
+  .viz-puzzle-row {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+
+  .viz-puzzle-cat {
+    flex-direction: row;
+    align-items: baseline;
+    gap: 6px;
+  }
+
+  .viz-source-overview {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+
+  .viz-source-overview:not(.is-compact) .viz-source-contrib {
+    padding-left: 0;
+    border-left: 0;
+    padding-top: 10px;
+    border-top: 1px solid var(--border-hairline);
+  }
+}

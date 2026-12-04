@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AutoMemoryCaptureView, LiveMemoryTraceView } from '../services/chat-types.js';
 import type {
   CompanyCardSummaryView,
@@ -23,6 +23,10 @@ import {
   type MemoryCategory,
 } from '../services/taxonomy.js';
 import {
+  applyProfileChartFilter,
+  type ProfileChartFocus,
+} from '../services/viz-metrics.js';
+import {
   ArrowLeftIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -45,6 +49,10 @@ import {
 } from './SourceProvenanceView.js';
 import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadges.js';
 import { TurnMemoryTraceCard } from './TurnMemoryTraceCard.js';
+import { LiveMemoryActivityVisual } from './viz/LiveMemoryActivityVisual.js';
+import { CompanyProfileOverviewCard } from './viz/CompanyProfileOverviewCard.js';
+import { EvolutionTimelineRail } from './viz/EvolutionTimelineRail.js';
+import { SourceTrustOverviewBar } from './viz/SourceTrustOverviewBar.js';
 
 export type PanelMode = 'collapsed' | 'regular' | 'wide';
 export type PanelTab = 'activity' | 'profile' | 'evolution' | 'sources';
@@ -154,10 +162,16 @@ export function RightMemoryPanel({
   const [companySearch, setCompanySearch] = useState('');
   const [showDirectory, setShowDirectory] = useState(false);
   const [catFilter, setCatFilter] = useState<MemoryCategory | 'all'>('all');
+  const [panelChartFocus, setPanelChartFocus] = useState<ProfileChartFocus>({ kind: 'none' });
   const [memSearch, setMemSearch] = useState('');
   const [showGaps, setShowGaps] = useState(false);
   const [actionFilter, setActionFilter] = useState<EventAction | 'ALL'>('ALL');
   const panelFileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setPanelChartFocus({ kind: 'none' });
+    setCatFilter('all');
+  }, [companyId, asOf]);
 
   if (mode === 'collapsed') {
     return <aside className="right-memory-panel state-collapsed" aria-hidden="true" />;
@@ -455,7 +469,29 @@ export function RightMemoryPanel({
   const touchedMemories = profile.memories.filter((rec) => highlightedSet.has(rec.memory_id));
   const companyCaptures = latestCaptures.filter((c) => c.company_id === companyId);
 
-  const filteredProfileMemories = profile.memories.filter((rec) => {
+  const latestTurn = turnTraces[0];
+  const liveRecalledIds = Array.from(
+    new Set([
+      ...highlightedMemoryIds,
+      ...(latestTurn?.recalled_items
+        .filter((item) => item.company_id === companyId)
+        .map((item) => item.memory_id) ?? []),
+    ]),
+  );
+  const liveUpdatedIds = Array.from(
+    new Set([
+      ...companyCaptures.map((c) => c.memory_id),
+      ...(latestTurn?.captures
+        .filter((c) => c.company_id === companyId)
+        .map((c) => c.memory_id) ?? []),
+    ]),
+  );
+
+  const profileSourcePool =
+    panelChartFocus.kind === 'invalidated' ? profile.library_memories : profile.memories;
+  const chartFilteredMemories = applyProfileChartFilter(profileSourcePool, panelChartFocus);
+
+  const filteredProfileMemories = chartFilteredMemories.filter((rec) => {
     const snap = rec.current;
     if (catFilter !== 'all' && snap.memory_category !== catFilter) return false;
     if (memSearch.trim()) {
@@ -507,12 +543,25 @@ export function RightMemoryPanel({
               onChange={(event) => {
                 onSelectCompany(event.target.value || null);
                 setCatFilter('all');
+                setPanelChartFocus({ kind: 'none' });
                 setMemSearch('');
               }}
             >
               {companies.map((c) => (
                 <option key={c.company_id} value={c.company_id}>
                   {c.name}
+                </option>
+              ))}
+            </select>
+            <select
+              className={`panel-asof-select ${asOf ? 'is-historical' : ''}`}
+              aria-label="全局历史时间点"
+              value={asOf ?? ''}
+              onChange={(event) => onChangeAsOf(event.target.value || null)}
+            >
+              {company.as_of_presets.map((preset) => (
+                <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
+                  {preset.label}
                 </option>
               ))}
             </select>
@@ -542,39 +591,6 @@ export function RightMemoryPanel({
           </div>
         </div>
 
-        {sessionCompanyIds.length > 1 && (
-          <div className="pill-filter-row" aria-label="本会话涉及企业快捷切换">
-            <span className="inline-label-muted">本会话涉及：</span>
-            {sessionCompanyIds.map((cid) => {
-              const c = companies.find((item) => item.company_id === cid);
-              if (!c) return null;
-              return (
-                <button
-                  type="button"
-                  key={cid}
-                  className={`pill-btn ${companyId === cid ? 'active' : ''}`}
-                  onClick={() => onSelectCompany(cid)}
-                >
-                  {c.name}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        <select
-          className={`panel-asof-select ${asOf ? 'is-historical' : ''}`}
-          aria-label="全局历史时间点"
-          value={asOf ?? ''}
-          onChange={(event) => onChangeAsOf(event.target.value || null)}
-        >
-          {company.as_of_presets.map((preset) => (
-            <option key={preset.value ?? 'latest'} value={preset.value ?? ''}>
-              {preset.label}
-            </option>
-          ))}
-        </select>
-
         {asOf && (
           <div className="historical-banner" role="note">
             <span>历史快照回放（截至 {asOf.slice(0, 10)}）</span>
@@ -591,23 +607,44 @@ export function RightMemoryPanel({
         )}
       </div>
 
-      <nav className="panel-tabs" role="tablist" aria-label="记忆面板视图切换">
-        {PANEL_TABS.map((tab) => (
-          <button
-            type="button"
-            role="tab"
-            key={tab.key}
-            aria-selected={activeTab === tab.key}
-            className={`panel-tab ${activeTab === tab.key ? 'active' : ''}`}
-            onClick={() => onChangeTab(tab.key)}
-          >
-            <span>{tab.label}</span>
-            {tab.key === 'activity' && touchedMemories.length > 0 && (
-              <span className="status-badge tone-topic">{touchedMemories.length}</span>
-            )}
-          </button>
-        ))}
-      </nav>
+      <div className="panel-tabs-bar">
+        <nav className="panel-tabs" role="tablist" aria-label="记忆面板视图切换">
+          {PANEL_TABS.map((tab) => (
+            <button
+              type="button"
+              role="tab"
+              key={tab.key}
+              aria-selected={activeTab === tab.key}
+              className={`panel-tab ${activeTab === tab.key ? 'active' : ''}`}
+              onClick={() => onChangeTab(tab.key)}
+            >
+              <span>{tab.label}</span>
+              {tab.key === 'activity' && touchedMemories.length > 0 && (
+                <span className="status-badge tone-topic">{touchedMemories.length}</span>
+              )}
+            </button>
+          ))}
+        </nav>
+
+        {sessionCompanyIds.length > 1 && (
+          <div className="panel-session-switcher" aria-label="本会话涉及企业快捷切换">
+            {sessionCompanyIds.map((cid) => {
+              const c = companies.find((item) => item.company_id === cid);
+              if (!c) return null;
+              return (
+                <button
+                  type="button"
+                  key={cid}
+                  className={`pill-btn ${companyId === cid ? 'active' : ''}`}
+                  onClick={() => onSelectCompany(cid)}
+                >
+                  {c.name}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       <div className="panel-scroll">
         {/* TAB 1: LIVE TURN ACTIVITY (Two-phase recall + inline diff + collapsible session history) */}
@@ -637,7 +674,7 @@ export function RightMemoryPanel({
                       <div key={cap.event_id} className="capture-alert-item">
                         <div className="capture-alert-head">
                           <span>
-                            已自动更新 {cap.memory_id} v{cap.to_version} · 待复核
+                            已自动更新 {cap.memory_id} v{cap.to_version}
                           </span>
                         </div>
                         <p className="capture-alert-copy">{cap.summary}</p>
@@ -675,34 +712,39 @@ export function RightMemoryPanel({
               </>
             )}
 
-            <section className="memory-group">
-              <div className="drawer-section-head">
-                <h3 className="memory-group-title">最近演进</h3>
+            <LiveMemoryActivityVisual
+              profile={profile}
+              sources={sources}
+              recalledMemoryIds={liveRecalledIds}
+              updatedMemoryIds={liveUpdatedIds}
+              captures={
+                latestTurn?.captures.filter((c) => c.company_id === companyId) ?? companyCaptures
+              }
+              turnStage={latestTurn?.stage}
+              asOf={asOf}
+              onOpenMemory={onOpenMemory}
+              onOpenCompanyMemory={onOpenCompanyMemory}
+              onOpenEvent={(eventId) => {
+                onSelectEvent(eventId);
+                onChangeTab('evolution');
+              }}
+              onOpenAnchor={onOpenAnchor}
+              onSelectCategory={(cat) => {
+                setCatFilter(cat);
+                setPanelChartFocus({ kind: 'category', category: cat });
+                onChangeTab('profile');
+              }}
+            />
+
+            {events.length > 0 && (
+              <div className="viz-activity-footer">
+                <span>该企业累计 {events.length} 次版本演进留痕</span>
                 <button type="button" className="link-button" onClick={() => onChangeTab('evolution')}>
-                  <span>全部</span>
-                  <ChevronRightIcon size={13} />
+                  <span>查看演进时间轨</span>
+                  <ChevronRightIcon size={12} />
                 </button>
               </div>
-              <div className="memory-row-list">
-                {events.slice(0, 3).map((evt) => (
-                  <button
-                    type="button"
-                    key={evt.event_id}
-                    className="history-button"
-                    onClick={() => {
-                      onSelectEvent(evt.event_id);
-                      onChangeTab('evolution');
-                    }}
-                  >
-                    <div className="drawer-section-head">
-                      <b>{TOPIC_MAP[evt.topic_key]?.label ?? evt.topic_key}</b>
-                      <small>{evt.changed_at.slice(0, 10)}</small>
-                    </div>
-                    <p>{evt.diff_summary}</p>
-                  </button>
-                ))}
-              </div>
-            </section>
+            )}
           </>
         )}
 
@@ -724,6 +766,23 @@ export function RightMemoryPanel({
               </div>
             )}
 
+            <CompanyProfileOverviewCard
+              compact
+              profile={profile}
+              riskStatusUnknown={profile.data_incomplete || Boolean(partialWarning)}
+              focus={panelChartFocus}
+              matchedCount={filteredProfileMemories.length}
+              onChangeFocus={(next) => {
+                setPanelChartFocus(next);
+                if (next.kind === 'category') {
+                  setCatFilter(next.category);
+                } else {
+                  setCatFilter('all');
+                }
+              }}
+              onOpenGaps={() => setShowGaps(true)}
+            />
+
             <div className="compact-filter-bar">
               <input
                 aria-label="筛选记忆关键词"
@@ -741,7 +800,10 @@ export function RightMemoryPanel({
               <button
                 type="button"
                 className={`pill-btn ${catFilter === 'all' ? 'active' : ''}`}
-                onClick={() => setCatFilter('all')}
+                onClick={() => {
+                  setCatFilter('all');
+                  if (panelChartFocus.kind === 'category') setPanelChartFocus({ kind: 'none' });
+                }}
               >
                 全部
               </button>
@@ -750,7 +812,10 @@ export function RightMemoryPanel({
                   type="button"
                   key={cat.key}
                   className={`pill-btn ${catFilter === cat.key ? 'active' : ''}`}
-                  onClick={() => setCatFilter(cat.key)}
+                  onClick={() => {
+                    setCatFilter(cat.key);
+                    setPanelChartFocus({ kind: 'category', category: cat.key });
+                  }}
                 >
                   {cat.shortLabel}
                 </button>
@@ -847,6 +912,13 @@ export function RightMemoryPanel({
               </div>
             ) : (
               <>
+                <EvolutionTimelineRail
+                  events={visibleEvents}
+                  activeEventId={currentEvent.event_id}
+                  asOf={asOf}
+                  onSelectEvent={onSelectEvent}
+                />
+
                 <div className="memory-row-list is-scrollable-events">
                   {visibleEvents.map((evt) => (
                     <button
@@ -1024,6 +1096,15 @@ export function RightMemoryPanel({
               />
             ) : (
               <>
+                <SourceTrustOverviewBar
+                  compact
+                  sources={visibleSources}
+                  activeMemories={profile.memories}
+                  asOf={asOf}
+                  selectedSourceId={activeSource?.id}
+                  onSelectSource={onSelectSource}
+                />
+
                 <div className="pill-filter-row" aria-label="出处列表">
                   {visibleSources.map((doc) => (
                     <button
