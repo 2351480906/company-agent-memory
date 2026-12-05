@@ -2155,9 +2155,31 @@ const LEFT_MAP_CATEGORIES = new Set<MemoryCategory>([
   'financial_characteristics',
 ]);
 
+function resolveMemoryRecordsAtAsOf(
+  memories: readonly MemoryRecordView[],
+  asOf: string | null,
+): MemoryRecordView[] {
+  if (asOf === null) return [...memories];
+  const resolved: MemoryRecordView[] = [];
+  for (const rec of memories) {
+    const pool = rec.versions.length > 0 ? rec.versions : [rec.current];
+    const visibleVersions = pool
+      .filter((snap) => isTimestampAtOrBefore(snap.changed_at, asOf))
+      .sort((a, b) => b.version - a.version);
+    if (visibleVersions.length === 0) continue;
+    resolved.push({
+      ...rec,
+      current: visibleVersions[0]!,
+      versions: visibleVersions,
+      is_as_of_historical: true,
+    });
+  }
+  return resolved;
+}
+
 /**
  * Builds a deterministic bilateral Hub-and-Spoke Cognitive Topic Map for a single company,
- * strictly respecting <= as_of isolation and real related_memory_ids edges.
+ * strictly respecting <= as_of historical version rollback and real related_memory_ids edges.
  */
 export function buildCompanyTopicRelationMap(params: {
   profile: CompanyProfileView;
@@ -2165,9 +2187,7 @@ export function buildCompanyTopicRelationMap(params: {
   asOf: string | null;
 }): CompanyTopicRelationMapModel {
   const { profile, memories, asOf } = params;
-  const safeMemories = memories.filter((rec) =>
-    isTimestampAtOrBefore(rec.current.changed_at, asOf),
-  );
+  const safeMemories = resolveMemoryRecordsAtAsOf(memories, asOf);
   const visibleIds = new Set(safeMemories.map((rec) => rec.memory_id));
   const categorySummaryMap = new Map(
     profile.categories_summary.map((s) => [s.category, s]),
@@ -2328,15 +2348,20 @@ export interface CoreCausalChainsModel {
   totalMemories: number;
   connectedMemoriesCount: number;
   chains: CoreCausalChain[];
+  /** Total memories not included in the selected core threads (otherConnectedCount + isolatedMemoriesCount). */
   unlinkedCount: number;
+  /** Memories that have real related_memory_ids edges but were not selected into the top core threads. */
+  otherConnectedCount: number;
+  /** Memories that genuinely have zero visible related_memory_ids edges at this as_of cutoff. */
+  isolatedMemoriesCount: number;
 }
 
 const CAUSAL_STAGE_ORDER: readonly CausalStageKey[] = ['foundation', 'impact', 'outcome'];
 
 const CAUSAL_STAGE_LABELS: Record<CausalStageKey, string> = {
-  foundation: '基本面与诱因',
+  foundation: '基础画像与结构特征',
   impact: '关键事件与财务表现',
-  outcome: '风险定性与后续跟踪',
+  outcome: '跟踪进展与核查记录',
 };
 
 const FOUNDATION_FINANCE_TOPICS = new Set<string>([
@@ -2392,9 +2417,11 @@ function resolveCausalNodeStatus(rec: MemoryRecordView): {
 }
 
 /**
- * Deterministically clusters real <= as_of related_memory_ids edges into 2-4 high-signal
- * cross-topic causal storylines ("基本面与诱因 -> 关键事件与财务表现 -> 风险定性与后续跟踪").
- * Never fabricates links, never hardcodes company copy, and strictly enforces as_of isolation.
+ * Deterministically clusters real <= as_of related_memory_ids edges into 1-3 high-signal
+ * cross-stage associative threads ("基础画像与结构特征 · 关键事件与财务表现 · 跟踪进展与核查记录").
+ * - Rolls back each memory's versions strictly to the latest version <= as_of (never drops older valid versions).
+ * - Requires every thread to span >= 2 distinct stages AND contain >= 1 real cross-stage relation edge.
+ * - Never asserts unverified causal direction and never fabricates edges.
  */
 export function buildCoreCausalChains(params: {
   profile: CompanyProfileView;
@@ -2403,9 +2430,7 @@ export function buildCoreCausalChains(params: {
   maxChains?: number;
 }): CoreCausalChainsModel {
   const { profile, memories, asOf, maxChains = 3 } = params;
-  const safeMemories = memories.filter((rec) =>
-    isTimestampAtOrBefore(rec.current.changed_at, asOf),
-  );
+  const safeMemories = resolveMemoryRecordsAtAsOf(memories, asOf);
   const recById = new Map(safeMemories.map((rec) => [rec.memory_id, rec]));
 
   // Symmetric undirected adjacency strictly within as_of-visible memories
@@ -2420,7 +2445,7 @@ export function buildCoreCausalChains(params: {
     }
   }
 
-  // Broad omnibus review memos linking >=4 items act as meta-summaries rather than specific chain bridges
+  // Broad omnibus review memos linking >=4 items act as meta-summaries rather than specific bridges
   const omnibusReviewIds = new Set(
     safeMemories
       .filter(
@@ -2457,6 +2482,7 @@ export function buildCoreCausalChains(params: {
     });
 
   const coveredIds = new Set<string>();
+  const acceptedNodeSets: Set<string>[] = [];
   const chains: CoreCausalChain[] = [];
 
   for (const anchor of candidates) {
@@ -2467,14 +2493,13 @@ export function buildCoreCausalChains(params: {
       anchorSnap.verification_status === 'disputed' ||
       isActiveRisk(anchorSnap.memory_type, anchorSnap.risk_status);
 
+    // Strictly exclude omnibus review memos (never fall back to re-introducing excluded nodes)
     const directNeighbors = Array.from(adj.get(anchorId) ?? []).filter(
       (id) => !omnibusReviewIds.has(id),
     );
-    const usableDirect =
-      directNeighbors.length > 0 ? directNeighbors : Array.from(adj.get(anchorId) ?? []);
-    if (usableDirect.length === 0) continue;
+    if (directNeighbors.length === 0) continue;
 
-    // Collect candidate pool: anchor + 1-hop neighbors + optional 2-hop neighbors to fill missing causal stages
+    // Collect candidate pool: anchor + 1-hop neighbors + optional 2-hop neighbors to fill missing stages
     const memberIds = new Set<string>([anchorId]);
     const anchorStage = classifyCausalStage(anchor);
     const presentStages = new Set<CausalStageKey>([anchorStage]);
@@ -2496,7 +2521,7 @@ export function buildCoreCausalChains(params: {
       return s;
     };
 
-    const sortedDirect = [...usableDirect].sort((a, b) => rankNeighbor(b) - rankNeighbor(a));
+    const sortedDirect = [...directNeighbors].sort((a, b) => rankNeighbor(b) - rankNeighbor(a));
     for (const nid of sortedDirect) {
       if (memberIds.size >= 6) break;
       memberIds.add(nid);
@@ -2504,7 +2529,7 @@ export function buildCoreCausalChains(params: {
       if (nRec) presentStages.add(classifyCausalStage(nRec));
     }
 
-    // If chain still has < 5 nodes and is missing foundation or impact stage, pull at most 2 high-signal 2-hop nodes
+    // If thread still has < 5 nodes and is missing stages, pull at most 2 high-signal 2-hop nodes
     if (memberIds.size < 5 && presentStages.size < 3) {
       const twoHopPool = new Set<string>();
       for (const nid of Array.from(memberIds)) {
@@ -2530,15 +2555,54 @@ export function buildCoreCausalChains(params: {
     }
 
     const memberList = Array.from(memberIds);
+
+    // Build edges first so we can verify cross-stage associative linkage (Major 4)
+    const edgeSet = new Set<string>();
+    const edgePairs: Array<[string, string]> = [];
+    let hasCrossStageEdge = false;
+    for (const id of memberList) {
+      for (const nb of adj.get(id) ?? []) {
+        if (!memberIds.has(nb)) continue;
+        const [u, v] = id < nb ? [id, nb] : [nb, id];
+        const key = `${u}::${v}`;
+        if (edgeSet.has(key)) continue;
+        edgeSet.add(key);
+        edgePairs.push([u, v]);
+        const ru = recById.get(u);
+        const rv = recById.get(v);
+        if (ru && rv && classifyCausalStage(ru) !== classifyCausalStage(rv)) {
+          hasCrossStageEdge = true;
+        }
+      }
+    }
+
+    // Enforce genuine cross-stage associative structure (>= 2 stages AND >= 1 cross-stage edge)
+    if (presentStages.size < 2 || !hasCrossStageEdge) continue;
+
+    // Unified overlap & Jaccard similarity guard for ALL anchors including priority anchors (Minor 1)
     const newCount = memberList.filter((id) => !coveredIds.has(id)).length;
     if (chains.length > 0) {
       const noveltyRatio = newCount / memberList.length;
-      if (coveredIds.has(anchorId) && noveltyRatio < 0.5) continue;
-      if (!isPriorityAnchor && noveltyRatio < 0.5) continue;
-      if (!isPriorityAnchor && newCount === 0) continue;
+      let maxJaccard = 0;
+      for (const prevSet of acceptedNodeSets) {
+        let intersection = 0;
+        for (const id of memberIds) {
+          if (prevSet.has(id)) intersection += 1;
+        }
+        const union = prevSet.size + memberIds.size - intersection;
+        const jaccard = union > 0 ? intersection / union : 0;
+        if (jaccard > maxJaccard) maxJaccard = jaccard;
+      }
+      if (maxJaccard >= 0.6) continue;
+      if (isPriorityAnchor) {
+        if (newCount === 0 || (newCount < 2 && noveltyRatio < 0.35)) continue;
+      } else {
+        if (newCount < 2 || noveltyRatio < 0.5) continue;
+      }
     }
 
     for (const id of memberList) coveredIds.add(id);
+    acceptedNodeSets.push(memberIds);
 
     // Build stage groups (Foundation -> Impact -> Outcome)
     const stageBuckets = new Map<CausalStageKey, CausalChainNode[]>();
@@ -2586,19 +2650,6 @@ export function buildCoreCausalChains(params: {
       };
     }).filter((g) => g.nodes.length > 0);
 
-    const edgeSet = new Set<string>();
-    const edgePairs: Array<[string, string]> = [];
-    for (const id of memberList) {
-      for (const nb of adj.get(id) ?? []) {
-        if (!memberIds.has(nb)) continue;
-        const [u, v] = id < nb ? [id, nb] : [nb, id];
-        const key = `${u}::${v}`;
-        if (edgeSet.has(key)) continue;
-        edgeSet.add(key);
-        edgePairs.push([u, v]);
-      }
-    }
-
     const hasDisputed = memberList.some(
       (id) => recById.get(id)?.current.verification_status === 'disputed',
     );
@@ -2620,12 +2671,12 @@ export function buildCoreCausalChains(params: {
           : 'neutral';
     const toneLabel =
       tone === 'disputed'
-        ? '争议传导主线'
+        ? '争议关联脉络'
         : tone === 'risk'
-          ? '风险传导主线'
+          ? '风险关联脉络'
           : tone === 'tracking'
-            ? '跟踪演进主线'
-            : '业务与财务主线';
+            ? '跟踪关联脉络'
+            : '业务与财务脉络';
 
     chains.push({
       id: `chain-${anchorId}`,
@@ -2640,12 +2691,21 @@ export function buildCoreCausalChains(params: {
   }
 
   const connectedMemoriesCount = Array.from(adj.values()).filter((s) => s.size > 0).length;
+  const isolatedMemoriesCount = safeMemories.filter(
+    (rec) => (adj.get(rec.memory_id)?.size ?? 0) === 0,
+  ).length;
+  const otherConnectedCount = safeMemories.filter(
+    (rec) => (adj.get(rec.memory_id)?.size ?? 0) > 0 && !coveredIds.has(rec.memory_id),
+  ).length;
+
   return {
     companyName: profile.company.name,
     totalMemories: safeMemories.length,
     connectedMemoriesCount,
     chains,
-    unlinkedCount: Math.max(0, safeMemories.length - coveredIds.size),
+    unlinkedCount: otherConnectedCount + isolatedMemoriesCount,
+    otherConnectedCount,
+    isolatedMemoriesCount,
   };
 }
 

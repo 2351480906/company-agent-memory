@@ -102,10 +102,18 @@ function formatProseSentence(text: string): string {
   return `${clean}。`;
 }
 
+function hasSemanticStatusBadge(snap: MemoryRecordView['current']): boolean {
+  return (
+    snap.verification_status !== 'verified' ||
+    snap.lifecycle_status === 'invalidated' ||
+    snap.risk_status !== null ||
+    snap.tracking_status !== null
+  );
+}
+
 function renderProseParagraph(
   items: readonly MemoryRecordView[],
   onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void,
-  showTrackingBadge = false,
 ) {
   return (
     <p className="dossier-prose-para">
@@ -113,11 +121,7 @@ function renderProseParagraph(
         const snap = rec.current;
         const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
         const impression = snap.impression ?? snap.title;
-        const needsBadge =
-          snap.verification_status !== 'verified' ||
-          snap.lifecycle_status === 'invalidated' ||
-          isActiveRisk(snap.memory_type, snap.risk_status) ||
-          (showTrackingBadge && isOpenTrackingStatus(snap.tracking_status));
+        const needsBadge = hasSemanticStatusBadge(snap);
         return (
           <button
             type="button"
@@ -132,7 +136,7 @@ function renderProseParagraph(
             </span>
             {needsBadge && (
               <span className="dossier-prose-inline-badge">
-                <ExceptionBadges snapshot={snap} />
+                <ExceptionBadges snapshot={snap} showClosedStates />
               </span>
             )}
           </button>
@@ -294,36 +298,7 @@ export function IntegratedMemoryDossier({
               </div>
               {viewMode === 'prose' ? (
                 <div className="dossier-card dossier-prose-card" aria-label="企业基础画像汇总">
-                  <p className="dossier-prose-para">
-                    {sorted.map((rec) => {
-                      const snap = rec.current;
-                      const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
-                      const impression = snap.impression ?? snap.title;
-                      const needsBadge =
-                        snap.verification_status !== 'verified' ||
-                        snap.lifecycle_status === 'invalidated' ||
-                        isActiveRisk(snap.memory_type, snap.risk_status);
-                      return (
-                        <button
-                          type="button"
-                          key={rec.memory_id}
-                          aria-label={`${topicLabel}：${impression}`}
-                          title={`「${topicLabel} · v${snap.version}」点击查看详情与原文出处`}
-                          className={`dossier-prose-clause ${itemToneClass(rec)}`}
-                          onClick={() => onOpenMemory(rec, 0)}
-                        >
-                          <span className="dossier-prose-text">
-                            {renderMetricEmphasis(formatProseSentence(impression))}
-                          </span>
-                          {needsBadge && (
-                            <span className="dossier-prose-inline-badge">
-                              <ExceptionBadges snapshot={snap} />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </p>
+                  {renderProseParagraph(sorted, onOpenMemory)}
                 </div>
               ) : (
                 <div className="dossier-card dossier-profile-sheet" aria-label="企业基础画像汇总">
@@ -403,36 +378,7 @@ export function IntegratedMemoryDossier({
                       ))}
                     </div>
                   )}
-                  <p className="dossier-prose-para">
-                    {sorted.map((rec) => {
-                      const snap = rec.current;
-                      const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
-                      const impression = snap.impression ?? snap.title;
-                      const needsBadge =
-                        snap.verification_status !== 'verified' ||
-                        snap.lifecycle_status === 'invalidated' ||
-                        isActiveRisk(snap.memory_type, snap.risk_status);
-                      return (
-                        <button
-                          type="button"
-                          key={rec.memory_id}
-                          aria-label={`${topicLabel}：${impression}`}
-                          title={`「${topicLabel} · v${snap.version}」点击查看详情与原文出处`}
-                          className={`dossier-prose-clause ${itemToneClass(rec)}`}
-                          onClick={() => onOpenMemory(rec, 0)}
-                        >
-                          <span className="dossier-prose-text">
-                            {renderMetricEmphasis(formatProseSentence(impression))}
-                          </span>
-                          {needsBadge && (
-                            <span className="dossier-prose-inline-badge">
-                              <ExceptionBadges snapshot={snap} />
-                            </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </p>
+                  {renderProseParagraph(sorted, onOpenMemory)}
                 </div>
               ) : (
                 <div className="dossier-card dossier-finance-grid">
@@ -491,7 +437,7 @@ export function IntegratedMemoryDossier({
               </div>
               {viewMode === 'prose' ? (
                 <div className="dossier-card dossier-prose-card" aria-label="重大事件汇总">
-                  {renderProseParagraph(sorted, onOpenMemory, false)}
+                  {renderProseParagraph(sorted, onOpenMemory)}
                 </div>
               ) : (
                 <div className="dossier-card dossier-stream-list">
@@ -546,7 +492,7 @@ export function IntegratedMemoryDossier({
                   </span>
                 </div>
                 <div className="dossier-card dossier-prose-card" aria-label="持续跟踪事项汇总">
-                  {renderProseParagraph(sorted, onOpenMemory, true)}
+                  {renderProseParagraph(sorted, onOpenMemory)}
                 </div>
               </section>
             );
@@ -654,7 +600,7 @@ export function IntegratedMemoryDossier({
             </div>
             {viewMode === 'prose' ? (
               <div className="dossier-card dossier-prose-card" aria-label="历史审查与工作记录汇总">
-                {renderProseParagraph(sorted, onOpenMemory, false)}
+                {renderProseParagraph(sorted, onOpenMemory)}
               </div>
             ) : (
               <div className="dossier-card dossier-review-log">

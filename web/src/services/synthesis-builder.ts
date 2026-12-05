@@ -22,6 +22,7 @@ import {
   TRACKING_LABELS,
   VERIFICATION_LABELS,
 } from './taxonomy.js';
+import { compareUtcTimestamps, isTimestampAtOrBefore } from './validation.js';
 
 function toSynthesisRef(snap: MemorySnapshotView): SynthesisCitationRef {
   return {
@@ -145,11 +146,38 @@ export function buildCompanySynthesisFromProfile(params: {
       ? clampSentence(cardParts.join('；'), 44)
       : '当前截止时点已沉淀基础档案，核心财务与跟踪记忆待补充。';
 
-  // Curated as_of-isolated institutional synthesis path (only active when validated curated entry matches asOf)
-  if (curated) {
+  // Curated as_of-isolated institutional synthesis path:
+  // Strict runtime defense-in-depth — ONLY used when curated.as_of matches, generated_at <= as_of,
+  // basis_memories is non-empty, and EVERY referenced (memory_id, version) matches a currently active
+  // snapshot at this as_of cutoff. Any version drift, invalidation, or missing basis cleanly falls
+  // back to live deterministic generation so stale prose is NEVER returned with silently dropped refs.
+  const canUseCurated = (() => {
+    if (!curated) return false;
+    const asOfMatches =
+      asOf === null
+        ? curated.as_of === null
+        : curated.as_of !== null && compareUtcTimestamps(curated.as_of, asOf) === 0;
+    if (!asOfMatches) return false;
+    if (asOf !== null && !isTimestampAtOrBefore(curated.generated_at, asOf)) return false;
+    if (!curated.basis_memories || curated.basis_memories.length === 0) return false;
     const snapById = new Map(activeSnaps.map((s) => [s.memory_id, s]));
-    const basisSnaps = (curated.basis_memory_ids ?? [])
-      .map((id) => snapById.get(id))
+    const matchesActiveExact = (ref: { memory_id: string; version: number }): boolean => {
+      const snap = snapById.get(ref.memory_id);
+      return Boolean(snap && snap.lifecycle_status === 'active' && snap.version === ref.version);
+    };
+    if (!curated.basis_memories.every(matchesActiveExact)) return false;
+    for (const fu of curated.follow_up_focus) {
+      if (fu.basis_memories && !fu.basis_memories.every(matchesActiveExact)) {
+        return false;
+      }
+    }
+    return true;
+  })();
+
+  if (curated && canUseCurated) {
+    const snapById = new Map(activeSnaps.map((s) => [s.memory_id, s]));
+    const basisSnaps = curated.basis_memories
+      .map((ref) => snapById.get(ref.memory_id))
       .filter((s): s is MemorySnapshotView => s !== undefined);
 
     const curatedHighlightSnaps = basisSnaps.filter(
@@ -168,9 +196,17 @@ export function buildCompanySynthesisFromProfile(params: {
         s.topic_key === 'profitability' ||
         s.topic_key === 'cash_flow',
     );
-    const curatedFollowupSnaps = basisSnaps.filter(
-      (s) => s.memory_category === 'tracking_issue' || s.memory_category === 'review_record',
+    const explicitFollowupSnaps = curated.follow_up_focus.flatMap((fu) =>
+      (fu.basis_memories ?? [])
+        .map((ref) => snapById.get(ref.memory_id))
+        .filter((s): s is MemorySnapshotView => s !== undefined),
     );
+    const curatedFollowupSnaps =
+      explicitFollowupSnaps.length > 0
+        ? explicitFollowupSnaps
+        : basisSnaps.filter(
+            (s) => s.memory_category === 'tracking_issue' || s.memory_category === 'review_record',
+          );
 
     const hiCitations = collectRefs(
       curatedHighlightSnaps.length > 0
@@ -194,6 +230,7 @@ export function buildCompanySynthesisFromProfile(params: {
     collectRefs(basisSnaps);
     collectRefs(cautionSnaps);
 
+    const followUpTexts = curated.follow_up_focus.map((fu) => fu.text);
     const curatedDimensions: SynthesisDimensionView[] = [
       {
         key: 'highlights',
@@ -219,10 +256,10 @@ export function buildCompanySynthesisFromProfile(params: {
         key: 'follow_up_focus',
         title: '后续关注重点',
         summary:
-          curated.follow_up_focus.length > 0
-            ? curated.follow_up_focus.join(' ')
+          followUpTexts.length > 0
+            ? followUpTexts.join(' ')
             : '建议结合后续定期报告与披露文件持续观察。',
-        highlights: curated.follow_up_focus,
+        highlights: followUpTexts,
         citations: followupCitations,
       },
     ];
@@ -237,24 +274,26 @@ export function buildCompanySynthesisFromProfile(params: {
       });
     }
 
+    // Bind follow-up citations ONLY from each item's explicit basis_memories (never by array index!)
     const curatedFollowups: string[] = [];
-    for (let i = 0; i < curated.follow_up_focus.length; i += 1) {
-      const text = curated.follow_up_focus[i]!;
-      const refSnap = curatedFollowupSnaps[i] ?? trackSnaps[i] ?? activeRiskSnaps[i];
-      if (refSnap) {
-        collectRefs([refSnap]);
-        curatedFollowups.push(
-          `${text.replace(/[。；;]+$/, '')}（${refSnap.memory_id}@v${refSnap.version}）。`,
-        );
+    for (const fu of curated.follow_up_focus) {
+      const cleanText = fu.text.replace(/[。；;]+$/, '');
+      const itemSnaps = (fu.basis_memories ?? [])
+        .map((ref) => snapById.get(ref.memory_id))
+        .filter((s): s is MemorySnapshotView => s !== undefined);
+      if (itemSnaps.length > 0) {
+        collectRefs(itemSnaps);
+        const refTags = itemSnaps.map((s) => `${s.memory_id}@v${s.version}`).join('、');
+        curatedFollowups.push(`${cleanText}（${refTags}）。`);
       } else {
-        curatedFollowups.push(text.endsWith('。') ? text : `${text}。`);
+        curatedFollowups.push(`${cleanText}。`);
       }
     }
 
     return {
       company_id: profile.company.company_id,
       as_of: asOf,
-      generated_at: generatedAt,
+      generated_at: curated.generated_at,
       query_text: queryText,
       is_derived_non_memory: true,
       disclaimer:

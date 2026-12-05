@@ -30,7 +30,6 @@ import {
   applyProfileChartFilter,
   buildExecutiveBriefModel,
   getVisibleAsOfSelectOptions,
-  isOpenTrackingStatus,
   type BriefBulletItem,
   type ProfileChartFocus,
 } from '../services/viz-metrics.js';
@@ -206,6 +205,7 @@ export function RightMemoryPanel({
     setCatFilter('all');
     setActionFilter('ALL');
     setSelectedEvolutionDate(null);
+    setMemSearch('');
   }, [companyId, asOf]);
 
   if (mode === 'collapsed') {
@@ -539,6 +539,7 @@ export function RightMemoryPanel({
 
   const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
   const panelBrief = buildExecutiveBriefModel(profile, synthesis);
+  const riskStatusUnknown = profile.data_incomplete || Boolean(partialWarning);
   const visibleEvents =
     actionFilter === 'ALL' ? events : events.filter((evt) => evt.action === actionFilter);
   const dateFilteredEvents = selectedEvolutionDate
@@ -671,15 +672,21 @@ export function RightMemoryPanel({
         </nav>
 
         {sessionCompanyIds.length > 1 && (
-          <div className="panel-session-switcher" aria-label="本会话涉及企业快捷切换">
+          <div
+            className="panel-session-switcher"
+            role="group"
+            aria-label="本会话涉及企业快捷切换"
+          >
             {sessionCompanyIds.map((cid) => {
               const c = companies.find((item) => item.company_id === cid);
               if (!c) return null;
+              const isSelected = companyId === cid;
               return (
                 <button
                   type="button"
                   key={cid}
-                  className={`pill-btn ${companyId === cid ? 'active' : ''}`}
+                  aria-pressed={isSelected}
+                  className={`pill-btn ${isSelected ? 'active' : ''}`}
                   onClick={() => onSelectCompany(cid)}
                 >
                   {c.name}
@@ -848,6 +855,26 @@ export function RightMemoryPanel({
               </div>
             )}
 
+            {profile.backend_information_gaps.length > 0 && (
+              <div className="edit-warning" role="note">
+                <b>后端画像限定与信息缺口</b>
+                <ul>
+                  {profile.backend_information_gaps.map((gap, index) => (
+                    <li key={`${index}-${gap}`}>{gap}</li>
+                  ))}
+                </ul>
+                {profile.risk_count === 0 && <span>当前数据不足以判断“无风险”。</span>}
+              </div>
+            )}
+
+            {riskStatusUnknown && (
+              <div className="status-badge tone-pending" role="status">
+                {profile.risk_count === 0
+                  ? '风险信息不完整，不能据此判断无风险'
+                  : '部分企业记忆数据不完整，当前速览与统计仅反映已获取记录'}
+              </div>
+            )}
+
             {/* Lightweight Executive Brief (Highlights + Risks & Attention) */}
             {(panelBrief.highlights.length > 0 || panelBrief.risksAndConcerns.length > 0) && (
               <section className="panel-card panel-quick-brief" aria-label="企业记忆轻量速览">
@@ -957,10 +984,11 @@ export function RightMemoryPanel({
             <div className="pill-filter-row">
               <button
                 type="button"
-                className={`pill-btn ${catFilter === 'all' ? 'active' : ''}`}
+                className={`pill-btn ${catFilter === 'all' && panelChartFocus.kind !== 'invalidated' ? 'active' : ''}`}
+                aria-pressed={catFilter === 'all' && panelChartFocus.kind !== 'invalidated'}
                 onClick={() => {
                   setCatFilter('all');
-                  if (panelChartFocus.kind === 'category') setPanelChartFocus({ kind: 'none' });
+                  setPanelChartFocus({ kind: 'none' });
                 }}
               >
                 全部
@@ -969,7 +997,8 @@ export function RightMemoryPanel({
                 <button
                   type="button"
                   key={cat.key}
-                  className={`pill-btn ${catFilter === cat.key ? 'active' : ''}`}
+                  className={`pill-btn ${catFilter === cat.key && panelChartFocus.kind !== 'invalidated' ? 'active' : ''}`}
+                  aria-pressed={catFilter === cat.key && panelChartFocus.kind !== 'invalidated'}
                   onClick={() => {
                     setCatFilter(cat.key);
                     setPanelChartFocus({ kind: 'category', category: cat.key });
@@ -978,6 +1007,23 @@ export function RightMemoryPanel({
                   {cat.shortLabel}
                 </button>
               ))}
+              {profile.invalidated_count > 0 && (
+                <button
+                  type="button"
+                  className={`pill-btn ${panelChartFocus.kind === 'invalidated' ? 'active' : ''}`}
+                  aria-pressed={panelChartFocus.kind === 'invalidated'}
+                  onClick={() => {
+                    setCatFilter('all');
+                    setPanelChartFocus(
+                      panelChartFocus.kind === 'invalidated'
+                        ? { kind: 'none' }
+                        : { kind: 'invalidated' },
+                    );
+                  }}
+                >
+                  已失效 ({profile.invalidated_count})
+                </button>
+              )}
             </div>
 
             {MEMORY_CATEGORIES.map((cat) => {
@@ -1005,8 +1051,8 @@ export function RightMemoryPanel({
                           const needsBadge =
                             snap.verification_status !== 'verified' ||
                             snap.lifecycle_status === 'invalidated' ||
-                            isActiveRisk(snap.memory_type, snap.risk_status) ||
-                            isOpenTrackingStatus(snap.tracking_status);
+                            snap.risk_status !== null ||
+                            snap.tracking_status !== null;
                           const toneClasses = [
                             snap.verification_status === 'disputed' ? 'is-disputed' : '',
                             isActiveRisk(snap.memory_type, snap.risk_status) ? 'is-risk' : '',
@@ -1030,7 +1076,7 @@ export function RightMemoryPanel({
                               </span>
                               {needsBadge && (
                                 <span className="dossier-prose-inline-badge">
-                                  <ExceptionBadges snapshot={snap} />
+                                  <ExceptionBadges snapshot={snap} showClosedStates />
                                 </span>
                               )}
                             </button>

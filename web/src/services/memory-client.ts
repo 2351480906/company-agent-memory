@@ -259,9 +259,22 @@ export interface SynthesisHighlightTerm {
   tone?: 'positive' | 'risk' | 'tracking' | 'neutral' | undefined;
 }
 
+export interface CuratedMemoryBasisRef {
+  memory_id: string;
+  version: number;
+}
+
+export interface CuratedFollowUpFocusItem {
+  text: string;
+  /** Optional explicit versioned memory references supporting this follow-up item. */
+  basis_memories?: CuratedMemoryBasisRef[] | undefined;
+}
+
 export interface CuratedSynthesisRecord {
   /** null matches latest view (as_of === null); otherwise strict UTC ISO (.000Z) matching an as_of cutoff. */
   as_of: string | null;
+  /** Strict UTC ISO timestamp when this curated synthesis was authored; historical cutoffs must satisfy generated_at <= as_of. */
+  generated_at: string;
   /** Concise thematic positioning (e.g. "过会后的上市推进与经营合规性"). */
   company_theme: string;
   /** Calm, abstract institutional overall stance (~75-115 chars). */
@@ -272,12 +285,12 @@ export interface CuratedSynthesisRecord {
   highlights: string[];
   /** Abstract risks and concerns. */
   risks_and_concerns: string[];
-  /** Abstract follow-up focus points. */
-  follow_up_focus: string[];
+  /** Structured follow-up focus points with optional explicit versioned basis_memories. */
+  follow_up_focus: CuratedFollowUpFocusItem[];
   /** Optional explicit phrases inside overall_stance to subtly highlight. */
   highlight_terms?: SynthesisHighlightTerm[] | undefined;
-  /** Formal memory_ids cited as basis at this as_of cutoff. */
-  basis_memory_ids?: string[] | undefined;
+  /** Mandatory non-empty exact (memory_id, version) basis verified active & visible at as_of. */
+  basis_memories: CuratedMemoryBasisRef[];
 }
 
 export interface CompanySynthesisView {

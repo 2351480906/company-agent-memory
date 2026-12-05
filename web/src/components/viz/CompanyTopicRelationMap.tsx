@@ -8,7 +8,6 @@ import {
   type TopicMapDomainGroup,
   type TopicMapNode,
 } from '../../services/viz-metrics.js';
-import { ArrowRightIcon } from '../Icons.js';
 import { VizHoverPopover, type VizPopoverBadge, type VizPopoverData } from './VizHoverPopover.js';
 
 interface BoxRect {
@@ -279,11 +278,11 @@ export function CompanyTopicRelationMap({
       <div className="viz-tmap-head">
         <div className="viz-col-head">
           <span className="viz-col-title">
-            {effectiveMode === 'chains' ? '核心逻辑传导链' : '全量主题胶囊总览'}
+            {effectiveMode === 'chains' ? '核心关联脉络' : '全量主题胶囊总览'}
           </span>
           <span className="viz-col-sub">
             {effectiveMode === 'chains'
-              ? `基于真实跨主题关联自动提炼 ${chainsModel.chains.length} 条核心主线 · 直观呈现「基本面诱因 → 事件与财务 → 风险跟踪」传导，点击任意卡片查原文`
+              ? `基于真实 related_memory_ids 跨主题关联自动聚类 ${chainsModel.chains.length} 条跨阶段脉络（呈现关联结构，不自动断言因果方向）· 点击任意卡片查原文`
               : `共 ${model.totalNodes} 项主题记忆 · ${model.relationEdges.length} 条跨主题关联 · 悬浮胶囊高亮关联线并预览摘要`}
           </span>
         </div>
@@ -300,7 +299,7 @@ export function CompanyTopicRelationMap({
                   setViewMode('chains');
                 }}
               >
-                传导主线 ({chainsModel.chains.length})
+                关联脉络 ({chainsModel.chains.length})
               </button>
               <button
                 type="button"
@@ -338,7 +337,7 @@ export function CompanyTopicRelationMap({
               <article
                 key={chain.id}
                 className={`viz-chain-card is-${chain.tone}`}
-                aria-label={`传导主线：${chain.title}`}
+                aria-label={`关联脉络：${chain.title}`}
                 onMouseLeave={() => setHoveredChainNode(null)}
               >
                 <header className="viz-chain-card-head">
@@ -350,7 +349,7 @@ export function CompanyTopicRelationMap({
                     <h4 className="viz-chain-title">{chain.title}</h4>
                   </div>
                   <span className="viz-chain-meta">
-                    {chain.nodeIds.length} 项关联记忆 · {chain.edgePairs.length} 条因果联结
+                    {chain.nodeIds.length} 项关联记忆 · {chain.edgePairs.length} 条跨主题关联
                   </span>
                 </header>
 
@@ -416,8 +415,8 @@ export function CompanyTopicRelationMap({
                       </div>
 
                       {stIdx < chain.stages.length - 1 && (
-                        <div className="viz-chain-arrow" aria-hidden="true">
-                          <ArrowRightIcon size={16} />
+                        <div className="viz-chain-arrow" aria-hidden="true" title="跨阶段真实关联">
+                          <span className="viz-chain-link-chip">关联</span>
                         </div>
                       )}
                     </Fragment>
@@ -430,7 +429,11 @@ export function CompanyTopicRelationMap({
           {chainsModel.unlinkedCount > 0 && (
             <div className="viz-chain-footer">
               <span>
-                另有 {chainsModel.unlinkedCount} 项相对独立的基础档案或单点记录未纳入上述核心传导链
+                {chainsModel.otherConnectedCount > 0 && chainsModel.isolatedMemoriesCount > 0
+                  ? `另有 ${chainsModel.otherConnectedCount} 项关联记忆与 ${chainsModel.isolatedMemoriesCount} 项无关联边的独立记录未纳入上述核心脉络`
+                  : chainsModel.otherConnectedCount > 0
+                    ? `另有 ${chainsModel.otherConnectedCount} 项关联记忆未纳入上述核心脉络`
+                    : `另有 ${chainsModel.isolatedMemoriesCount} 项无关联边的独立记录未纳入上述核心脉络`}
               </span>
               <button
                 type="button"

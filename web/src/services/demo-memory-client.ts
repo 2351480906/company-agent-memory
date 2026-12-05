@@ -224,6 +224,10 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     };
   }
 
+  private invalidateCuratedSyntheses(dataset: RuntimeCompanyDataset): void {
+    dataset.curated_syntheses = undefined;
+  }
+
   private getDataset(companyId: string): RuntimeCompanyDataset {
     return this.datasets.find((item) => item.company.company_id === companyId) ?? this.datasets[0]!;
   }
@@ -597,7 +601,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         change_reason: `Agent 依据对话输入自动沉淀更新（默认置为待复核，保留历史版本 v${prev.version}）。`,
       };
       history.unshift(nextSnap);
-    dataset.curated_syntheses = undefined;
+      this.invalidateCuratedSyntheses(dataset);
 
       const eventId = `EVT-LIVE-${seq}`;
       const evtBase: Omit<MemoryEventView, 'before_snapshot' | 'after_snapshot'> = {
@@ -680,6 +684,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       keywords: [cleanedNote.slice(0, 6), '调研', '反馈', '会话'],
     };
     dataset.memory_histories[newMemId] = [newSnap];
+    this.invalidateCuratedSyntheses(dataset);
 
     const eventId = `EVT-LIVE-${seq}`;
     const evtBase: Omit<MemoryEventView, 'before_snapshot' | 'after_snapshot'> = {
@@ -828,7 +833,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       change_reason: reason || '人工审阅补充与完善（生成不可变新版本）。',
     };
     history.unshift(nextSnap);
-    dataset.curated_syntheses = undefined;
+    this.invalidateCuratedSyntheses(dataset);
 
     const eventId = `EVT-EDIT-${seq}`;
     const reviewerId = input.reviewer_id?.trim() || 'reviewer-local';
@@ -923,7 +928,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       change_reason: `人工复核确认核实（依据来源：${anchorSummary}）：${note}`,
     };
     history.unshift(nextSnap);
-    dataset.curated_syntheses = undefined;
+    this.invalidateCuratedSyntheses(dataset);
 
     // Major-02: Verification confirmation updates verification_status only (not tracking/risk progress and no new independent source),
     // so the accurate V1.3 audit subtype is always 'refine'.

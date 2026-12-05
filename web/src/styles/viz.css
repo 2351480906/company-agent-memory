@@ -3277,8 +3277,19 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--text-faint);
-  padding: 0 1px;
+  color: var(--text-muted);
+  padding: 0 2px;
+}
+
+.viz-chain-link-chip {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: 999px;
+  padding: 2px 6px;
+  white-space: nowrap;
 }
 
 .viz-chain-node {

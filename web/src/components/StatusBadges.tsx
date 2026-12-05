@@ -57,7 +57,13 @@ export function FourDimStatusBadges({
  * Compact status badges for scannable list surfaces preserving all orthogonal non-verified
  * states (invalidated, disputed, pending, unverified, active risk, open/terminated tracking).
  */
-export function ExceptionBadges({ snapshot }: { snapshot: MemorySnapshotView }) {
+export function ExceptionBadges({
+  snapshot,
+  showClosedStates = false,
+}: {
+  snapshot: MemorySnapshotView;
+  showClosedStates?: boolean;
+}) {
   const activeRisk = isActiveRisk(snapshot.memory_type, snapshot.risk_status);
   return (
     <span className="badge-row" style={{ flexShrink: 0 }}>
@@ -78,6 +84,11 @@ export function ExceptionBadges({ snapshot }: { snapshot: MemorySnapshotView }) 
           {RISK_LABELS[snapshot.risk_status]}
         </span>
       )}
+      {showClosedStates && !activeRisk && snapshot.risk_status && (
+        <span className="status-badge tone-unverified" title={RISK_LABELS[snapshot.risk_status]}>
+          {RISK_LABELS[snapshot.risk_status]}
+        </span>
+      )}
       {snapshot.tracking_status && snapshot.tracking_status === 'terminated' && (
         <span className="status-badge tone-risk">{TRACKING_LABELS.terminated}</span>
       )}
@@ -86,8 +97,10 @@ export function ExceptionBadges({ snapshot }: { snapshot: MemorySnapshotView }) 
         snapshot.tracking_status !== 'terminated' && (
           <span className="status-badge tone-tracking">{TRACKING_LABELS[snapshot.tracking_status]}</span>
         )}
-      {activeRisk && snapshot.tracking_status === 'completed' && (
-        <span className="status-badge tone-tracking">{TRACKING_LABELS.completed}</span>
+      {(activeRisk || showClosedStates) && snapshot.tracking_status === 'completed' && (
+        <span className={`status-badge ${activeRisk ? 'tone-tracking' : 'tone-verified'}`}>
+          {TRACKING_LABELS.completed}
+        </span>
       )}
     </span>
   );

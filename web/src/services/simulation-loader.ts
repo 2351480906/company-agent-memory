@@ -9,6 +9,8 @@ import type {
   AsOfPreset,
   CompanyOverview,
   CompetingHypothesisView,
+  CuratedFollowUpFocusItem,
+  CuratedMemoryBasisRef,
   CuratedSynthesisRecord,
   DisputeSideView,
   LocalSimulationStatus,
@@ -427,6 +429,70 @@ const VALID_HIGHLIGHT_TONES = new Set<NonNullable<SynthesisHighlightTerm['tone']
   'neutral',
 ]);
 
+function parseCuratedBasisMemories(
+  raw: unknown,
+  memoryHistories: Record<string, MemorySnapshotView[]>,
+  asOf: string | null,
+  fieldPath: string,
+  requireNonEmpty: boolean,
+): CuratedMemoryBasisRef[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(`精选综合观察来源绑定 basis_memories 必须为数组：${fieldPath}`);
+  }
+  if (requireNonEmpty && raw.length === 0) {
+    throw new Error(`精选综合观察缺少可验证来源版本绑定（basis_memories 不能为空）：${fieldPath}`);
+  }
+  const seenIds = new Set<string>();
+  const refs: CuratedMemoryBasisRef[] = [];
+  for (let idx = 0; idx < raw.length; idx += 1) {
+    const bp = `${fieldPath}[${idx}]`;
+    const entry = raw[idx];
+    if (!isRecord(entry)) {
+      throw new Error(`basis_memories 条目必须为对象（含 memory_id 与 version）：${bp}`);
+    }
+    const mid = asNonEmptyString(entry.memory_id, `${bp}.memory_id`);
+    if (
+      typeof entry.version !== 'number' ||
+      !Number.isInteger(entry.version) ||
+      entry.version < 1
+    ) {
+      throw new Error(`basis_memories.version 必须为正整数：${bp}.version`);
+    }
+    if (seenIds.has(mid)) {
+      throw new Error(`basis_memories 存在重复记忆 ID：${bp}.memory_id=${mid}`);
+    }
+    seenIds.add(mid);
+
+    const hist = memoryHistories[mid];
+    if (!hist || hist.length === 0) {
+      throw new Error(`精选综合观察引用了不存在的记忆 ID：${bp}.memory_id=${mid}`);
+    }
+    const visible =
+      asOf === null
+        ? [...hist]
+        : hist.filter((snap) => compareUtcTimestamps(snap.changed_at, asOf) <= 0);
+    if (visible.length === 0) {
+      throw new Error(
+        `时间一致性错误：${bp} 在 as_of=${asOf} 引用了尚未生成的未来记忆 ${mid}。`,
+      );
+    }
+    visible.sort((a, b) => b.version - a.version);
+    const latestVisible = visible[0]!;
+    if (latestVisible.version !== entry.version) {
+      throw new Error(
+        `版本一致性错误：${bp} 声明引用 ${mid}@v${entry.version}，但截止 ${asOf ?? '当前最新'} 的有效可见版本为 v${latestVisible.version}。`,
+      );
+    }
+    if (latestVisible.lifecycle_status !== 'active') {
+      throw new Error(
+        `生命周期一致性错误：${bp} 引用的 ${mid}@v${latestVisible.version} 在截止 ${asOf ?? '当前最新'} 已处于失效状态，不能作为有效综合观察依据。`,
+      );
+    }
+    refs.push({ memory_id: mid, version: entry.version });
+  }
+  return refs;
+}
+
 function parseCuratedSyntheses(
   raw: unknown,
   memoryHistories: Record<string, MemorySnapshotView[]>,
@@ -454,6 +520,13 @@ function parseCuratedSyntheses(
     }
     seenKeys.add(dedupeKey);
 
+    const generatedAt = asUtcTimestamp(item.generated_at, `${p}.generated_at`);
+    if (asOf !== null && compareUtcTimestamps(generatedAt, asOf) > 0) {
+      throw new Error(
+        `时间一致性错误：${p}.generated_at (${generatedAt}) 晚于历史截止时间 as_of (${asOf})。`,
+      );
+    }
+
     const companyTheme = asNonEmptyString(item.company_theme, `${p}.company_theme`);
     const overallStance = asNonEmptyString(item.overall_stance, `${p}.overall_stance`);
     const cardStance =
@@ -462,14 +535,50 @@ function parseCuratedSyntheses(
         : asNonEmptyString(item.card_stance, `${p}.card_stance`);
     const highlights = asStringArray(item.highlights ?? [], `${p}.highlights`);
     const risksAndConcerns = asStringArray(item.risks_and_concerns ?? [], `${p}.risks_and_concerns`);
-    const followUpFocus = asStringArray(item.follow_up_focus ?? [], `${p}.follow_up_focus`);
+
+    const basisMemories = parseCuratedBasisMemories(
+      item.basis_memories,
+      memoryHistories,
+      asOf,
+      `${p}.basis_memories`,
+      true,
+    );
+
+    const rawFollowUps = item.follow_up_focus ?? [];
+    if (!Array.isArray(rawFollowUps)) {
+      throw new Error(`follow_up_focus 必须为数组：${p}.follow_up_focus`);
+    }
+    const followUpFocus: CuratedFollowUpFocusItem[] = rawFollowUps.map((fu, fIdx) => {
+      const fp = `${p}.follow_up_focus[${fIdx}]`;
+      if (!isRecord(fu)) {
+        throw new Error(`follow_up_focus 条目必须为结构化对象 { text, basis_memories? }：${fp}`);
+      }
+      const text = asNonEmptyString(fu.text, `${fp}.text`);
+      const itemBasis =
+        fu.basis_memories !== undefined
+          ? parseCuratedBasisMemories(
+              fu.basis_memories,
+              memoryHistories,
+              asOf,
+              `${fp}.basis_memories`,
+              false,
+            )
+          : undefined;
+      return {
+        text,
+        ...(itemBasis && itemBasis.length > 0 ? { basis_memories: itemBasis } : {}),
+      };
+    });
 
     let highlightTerms: SynthesisHighlightTerm[] | undefined;
     if (item.highlight_terms !== undefined) {
       if (!Array.isArray(item.highlight_terms)) {
         throw new Error(`highlight_terms 必须为数组：${p}.highlight_terms`);
       }
-      highlightTerms = item.highlight_terms.map((ht, hIdx) => {
+      const seenHighlightTone = new Map<string, SynthesisHighlightTerm['tone']>();
+      highlightTerms = [];
+      for (let hIdx = 0; hIdx < item.highlight_terms.length; hIdx += 1) {
+        const ht = item.highlight_terms[hIdx];
         const hp = `${p}.highlight_terms[${hIdx}]`;
         if (!isRecord(ht)) throw new Error(`highlight_terms 条目必须为对象：${hp}`);
         const text = asNonEmptyString(ht.text, `${hp}.text`);
@@ -483,39 +592,31 @@ function parseCuratedSyntheses(
           }
           tone = ht.tone as NonNullable<SynthesisHighlightTerm['tone']>;
         }
-        return { text, ...(tone ? { tone } : {}) };
-      });
-    }
-
-    let basisMemoryIds: string[] | undefined;
-    if (item.basis_memory_ids !== undefined) {
-      basisMemoryIds = asStringArray(item.basis_memory_ids, `${p}.basis_memory_ids`);
-      for (const mid of basisMemoryIds) {
-        const hist = memoryHistories[mid];
-        if (!hist || hist.length === 0) {
-          throw new Error(`精选综合观察引用了不存在的记忆 ID：${p}.basis_memory_ids=${mid}`);
-        }
-        if (asOf !== null) {
-          const visible = hist.some((snap) => compareUtcTimestamps(snap.changed_at, asOf) <= 0);
-          if (!visible) {
+        const normalizedTone = tone ?? 'neutral';
+        if (seenHighlightTone.has(text)) {
+          if (seenHighlightTone.get(text) !== normalizedTone) {
             throw new Error(
-              `时间一致性错误：${p} 在 as_of=${asOf} 引用了尚未生成的未来记忆 ${mid}。`,
+              `highlight_terms 存在同名冲突色标：${hp}.text="${text}"（${seenHighlightTone.get(text)} vs ${normalizedTone}）`,
             );
           }
+          continue;
         }
+        seenHighlightTone.set(text, normalizedTone);
+        highlightTerms.push({ text, ...(tone ? { tone } : {}) });
       }
     }
 
     records.push({
       as_of: asOf,
+      generated_at: generatedAt,
       company_theme: companyTheme,
       overall_stance: overallStance,
       ...(cardStance ? { card_stance: cardStance } : {}),
       highlights,
       risks_and_concerns: risksAndConcerns,
       follow_up_focus: followUpFocus,
-      ...(highlightTerms ? { highlight_terms: highlightTerms } : {}),
-      ...(basisMemoryIds ? { basis_memory_ids: basisMemoryIds } : {}),
+      ...(highlightTerms && highlightTerms.length > 0 ? { highlight_terms: highlightTerms } : {}),
+      basis_memories: basisMemories,
     });
   }
   return records.length > 0 ? records : undefined;

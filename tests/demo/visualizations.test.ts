@@ -1303,14 +1303,19 @@ describe('Workbench visualization UI interactions', () => {
     expect(mapModel.totalNodes).toBe(profile.memories.length);
     expect(mapModel.relationEdges.length).toBeGreaterThan(0);
 
-    // Historical cutoff filters out post-cutoff memories cleanly
+    // Historical cutoff rolls back multi-version memories to <= as_of versions cleanly without dropping older versions
     const histProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', '2026-03-20T23:59:59.000Z')!;
     const histMap = buildCompanyTopicRelationMap({
       profile: histProfile,
       memories: profile.memories,
       asOf: '2026-03-20T23:59:59.000Z',
     });
-    expect(histMap.totalNodes).toBeLessThan(mapModel.totalNodes);
+    expect(histMap.totalNodes).toBeLessThanOrEqual(mapModel.totalNodes);
+    expect(
+      [...histMap.leftDomains, ...histMap.rightDomains]
+        .flatMap((d) => d.nodes)
+        .every((n) => n.record.current.changed_at <= '2026-03-20T23:59:59.000Z'),
+    ).toBe(true);
   });
 
   it('clusters real related_memory_ids into <= as_of Core Causal Chains ordered from foundation to impact to outcome', () => {
@@ -1390,7 +1395,7 @@ describe('Workbench visualization UI interactions', () => {
     const modeTabs = within(library).getByRole('tablist', { name: '记忆印象展示模式' });
     await user.click(within(modeTabs).getByRole('tab', { name: '主题关联图谱' }));
     const topicMap = await within(library).findByLabelText('企业记忆主题关联图谱');
-    expect(within(topicMap).getByText('核心逻辑传导链')).toBeTruthy();
+    expect(within(topicMap).getByText('核心关联脉络')).toBeTruthy();
 
     // Clicking a node in the default Core Causal Chains view opens MemoryDetailDrawer
     const chainNode = within(topicMap).getAllByRole('button', { name: /^图谱节点：/ })[0]!;

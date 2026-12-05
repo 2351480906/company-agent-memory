@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react';
+import { Fragment, useState, type ReactNode } from 'react';
 import type {
   CompanySynthesisView,
   SynthesisCitationRef,
@@ -11,10 +11,6 @@ const LEGACY_INLINE_TOKEN_RE =
   /(「[^」]+」|【[^】]+】|[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:%|亿元|万元|万|亿|倍|pct))/g;
 
 const VERDICT_ALERT_RE = /(?:争议|退市|摘牌|终止|风险|分歧|待定性|待复核)/;
-
-function escapeRegexLiteral(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
 
 function toneClassForHighlight(tone: SynthesisHighlightTerm['tone']): string {
   switch (tone) {
@@ -34,25 +30,64 @@ export function renderHighlightedSynthesisText(
   highlightTerms?: readonly SynthesisHighlightTerm[],
 ) {
   if (highlightTerms && highlightTerms.length > 0) {
-    const validTerms = highlightTerms
-      .filter((t) => t.text.trim().length > 0 && text.includes(t.text))
-      .sort((a, b) => b.text.length - a.text.length);
+    // Deduplicate by exact text (first occurrence wins) and scan literal occurrences deterministically
+    // without regex backtracking or XSS risk. Overlapping spans resolve by (earliest start, longest match).
+    const deduped = new Map<string, SynthesisHighlightTerm['tone']>();
+    for (const item of highlightTerms) {
+      if (item.text.trim().length === 0) continue;
+      if (!deduped.has(item.text)) {
+        deduped.set(item.text, item.tone);
+      }
+    }
 
-    if (validTerms.length > 0) {
-      const toneByText = new Map(validTerms.map((t) => [t.text, t.tone]));
-      const pattern = new RegExp(`(${validTerms.map((t) => escapeRegexLiteral(t.text)).join('|')})`, 'g');
-      const parts = text.split(pattern);
-      return parts.map((part, idx) => {
-        if (!part) return null;
-        if (toneByText.has(part)) {
-          return (
-            <strong key={idx} className={toneClassForHighlight(toneByText.get(part))}>
-              {part}
-            </strong>
-          );
-        }
-        return <Fragment key={idx}>{part}</Fragment>;
+    const candidates: Array<{
+      start: number;
+      end: number;
+      text: string;
+      tone: SynthesisHighlightTerm['tone'];
+    }> = [];
+    for (const [termText, tone] of deduped.entries()) {
+      let fromIndex = 0;
+      while (fromIndex < text.length) {
+        const idx = text.indexOf(termText, fromIndex);
+        if (idx < 0) break;
+        candidates.push({ start: idx, end: idx + termText.length, text: termText, tone });
+        fromIndex = idx + 1;
+      }
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (a.start !== b.start) return a.start - b.start;
+        return b.end - b.start - (a.end - a.start);
       });
+
+      const selected: typeof candidates = [];
+      let cursor = 0;
+      for (const c of candidates) {
+        if (c.start < cursor) continue;
+        selected.push(c);
+        cursor = c.end;
+      }
+
+      const nodes: ReactNode[] = [];
+      let pos = 0;
+      let keyIdx = 0;
+      for (const seg of selected) {
+        if (seg.start > pos) {
+          nodes.push(<Fragment key={keyIdx++}>{text.slice(pos, seg.start)}</Fragment>);
+        }
+        nodes.push(
+          <strong key={keyIdx++} className={toneClassForHighlight(seg.tone)}>
+            {text.slice(seg.start, seg.end)}
+          </strong>,
+        );
+        pos = seg.end;
+      }
+      if (pos < text.length) {
+        nodes.push(<Fragment key={keyIdx++}>{text.slice(pos)}</Fragment>);
+      }
+      return nodes;
     }
   }
 
