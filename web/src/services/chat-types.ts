@@ -172,6 +172,7 @@ export interface AgentTurnRequest {
   text: string;
   sessionCompanyIds: string[];
   asOf: string | null;
+  conversationHistory?: Array<Pick<ChatMessageView, 'role' | 'text'>> | undefined;
   attachment?: ChatAttachmentView | undefined;
   onStage?: ((stage: TurnPipelineStage, partial?: Partial<TurnExecutionResult>) => void) | undefined;
 }

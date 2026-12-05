@@ -385,6 +385,7 @@ export function createHttpWorkbenchServices(options: { fetch?: typeof fetch } = 
           }
           const response = agentResponseSchema.parse(await post<unknown>('/api/agent/turn', {
             company_ids: turn.sessionCompanyIds, text: turn.text, as_of: turn.asOf, read_scope: turn.asOf ? 'history' : 'focused',
+            conversation_history: turn.conversationHistory ?? [],
           }, signal));
           const result = response.results[0]!;
           if (result.company_id !== expectedCompanyId || !directory.some((company) => company.company_id === result.company_id)) throw new Error('Workbench response company identity mismatch');

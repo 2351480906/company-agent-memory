@@ -2,6 +2,7 @@ import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App.js';
 import { createHttpWorkbenchServices } from './services/http-workbench-services.js';
+import { composeSimulationChatServices } from './services/simulation-chat-services.js';
 import { resolveRuntimeWorkbenchMode } from './services/runtime-mode.js';
 import './styles/tokens.css';
 import './styles/layout.css';
@@ -28,9 +29,12 @@ if (__WORKBENCH_BUILD_MODE__ === 'local' || runtimeMode === 'local') {
   );
 } else {
   void import('./services/workbench-services.js').then(({ defaultWorkbenchServices }) => {
+    const services = import.meta.env.VITE_SIMULATION_AGENT_CHAT === 'true'
+      ? composeSimulationChatServices(defaultWorkbenchServices, createHttpWorkbenchServices())
+      : defaultWorkbenchServices;
     root.render(
       <StrictMode>
-        <App services={defaultWorkbenchServices} />
+        <App services={services} />
       </StrictMode>,
     );
   });

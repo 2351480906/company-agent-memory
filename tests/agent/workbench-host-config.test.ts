@@ -1,7 +1,7 @@
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { describe, expect, it } from 'vitest';
-import { parseWorkbenchHostConfig } from '../../src/agent/workbench-host.js';
+import { parseWorkbenchHostConfig, resolveWorkbenchWebOrigin } from '../../src/agent/workbench-host.js';
 
 const valid = {
   root: join(tmpdir(), 'workbench-memory'),
@@ -10,6 +10,12 @@ const valid = {
 };
 
 describe('trusted workbench host config', () => {
+  it('builds an exact loopback Origin from a valid web port', () => {
+    expect(resolveWorkbenchWebOrigin('5175')).toBe('http://127.0.0.1:5175');
+    expect(resolveWorkbenchWebOrigin(undefined)).toBe('http://127.0.0.1:5173');
+    expect(() => resolveWorkbenchWebOrigin('70000')).toThrow();
+  });
+
   it('defaults model outbound off and derives the permitted company list from trusted config', () => {
     expect(parseWorkbenchHostConfig(valid)).toMatchObject({ allow_model_outbound: false, auth: valid.auth, managed_companies: valid.managed_companies });
   });

@@ -1,0 +1,51 @@
+$ErrorActionPreference = 'Stop'
+
+if ((Split-Path -Leaf $PSScriptRoot) -ne '.local-sim-data') {
+  throw 'Copy this template to .local-sim-data/start-workbench.ps1 before editing the API key.'
+}
+
+# Keep the copied file local. Enter the API key here; do not move it into tracked files.
+$env:DEEPSEEK_API_KEY = 'PASTE_YOUR_DEEPSEEK_API_KEY_HERE'
+
+if ([string]::IsNullOrWhiteSpace($env:DEEPSEEK_API_KEY) -or $env:DEEPSEEK_API_KEY -eq 'PASTE_YOUR_DEEPSEEK_API_KEY_HERE') {
+  throw 'Set DEEPSEEK_API_KEY in .local-sim-data/start-workbench.ps1 first.'
+}
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$simulationPath = Join-Path $PSScriptRoot 'all_four_companies_viewmodel.json'
+if (-not (Test-Path -LiteralPath $simulationPath -PathType Leaf)) {
+  throw 'Place all_four_companies_viewmodel.json in .local-sim-data before starting.'
+}
+
+$sourceConfigPath = $env:COMPANY_AGENT_HOST_CONFIG
+if ([string]::IsNullOrWhiteSpace($sourceConfigPath)) {
+  $sourceConfigPath = Read-Host 'Absolute path to trusted host config JSON (not the storage folder)'
+}
+if (-not [System.IO.Path]::IsPathRooted($sourceConfigPath) -or -not (Test-Path -LiteralPath $sourceConfigPath -PathType Leaf)) {
+  throw 'COMPANY_AGENT_HOST_CONFIG must point to an existing trusted config JSON file.'
+}
+
+$hostConfig = [System.IO.File]::ReadAllText($sourceConfigPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+if ([string]::IsNullOrWhiteSpace($hostConfig.root) -or [string]::IsNullOrWhiteSpace($hostConfig.auth.principal_id)) {
+  throw 'Trusted config must contain a Storage root and AuthContext.'
+}
+
+$hostConfig | Add-Member -NotePropertyName allow_model_outbound -NotePropertyValue $true -Force
+$hostConfig | Add-Member -NotePropertyName deepseek_model -NotePropertyValue 'deepseek-flash' -Force
+$localConfigPath = Join-Path $PSScriptRoot ("workbench-host-config.deepseek-$([guid]::NewGuid().ToString('N')).local.json")
+$configJson = ConvertTo-Json -InputObject $hostConfig -Depth 100
+[System.IO.File]::WriteAllText($localConfigPath, $configJson, [System.Text.UTF8Encoding]::new($false))
+
+$env:COMPANY_AGENT_HOST_CONFIG = $localConfigPath
+$env:LOCAL_SIMULATION_FILE = 'all_four_companies_viewmodel.json'
+$env:VITE_WORKBENCH_MODE = 'demo'
+$env:VITE_SIMULATION_AGENT_CHAT = 'true'
+if ([string]::IsNullOrWhiteSpace($env:WORKBENCH_WEB_PORT)) { $env:WORKBENCH_WEB_PORT = '5175' }
+if ([string]::IsNullOrWhiteSpace($env:WORKBENCH_API_PORT)) { $env:WORKBENCH_API_PORT = '4325' }
+
+try {
+  Set-Location -LiteralPath $repoRoot
+  pnpm workbench:dev
+} finally {
+  Remove-Item -LiteralPath $localConfigPath -Force -ErrorAction SilentlyContinue
+}

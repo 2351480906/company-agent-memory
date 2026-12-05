@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   createLocalSimulationMiddleware,
   resolveWorkbenchBuildMode,
+  resolveWorkbenchWebPort,
   shouldEnableLocalSimulationPlugin,
 } from '../../vite.config.js';
 import { resolveRuntimeWorkbenchMode } from '../../web/src/services/runtime-mode.js';
@@ -63,6 +64,12 @@ function invokeMiddleware(
 }
 
 describe('Production read-only mode & dev-only local loader isolation (Major-3)', () => {
+  it('validates a configurable loopback workbench web port', () => {
+    expect(resolveWorkbenchWebPort(undefined)).toBe(5173);
+    expect(resolveWorkbenchWebPort('5175')).toBe(5175);
+    expect(() => resolveWorkbenchWebPort('0')).toThrow(/WORKBENCH_WEB_PORT/);
+  });
+
   const tempDirs: string[] = [];
 
   afterEach(() => {
