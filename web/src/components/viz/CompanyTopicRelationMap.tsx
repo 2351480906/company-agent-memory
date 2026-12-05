@@ -349,7 +349,10 @@ export function CompanyTopicRelationMap({
                     <h4 className="viz-chain-title">{chain.title}</h4>
                   </div>
                   <span className="viz-chain-meta">
-                    {chain.nodeIds.length} 项关联记忆 · {chain.edgePairs.length} 条跨主题关联
+                    {chain.nodeIds.length} 项关联记忆 ·{' '}
+                    {chain.crossTopicEdgeCount === chain.edgePairs.length
+                      ? `${chain.crossTopicEdgeCount} 条跨主题关联`
+                      : `${chain.edgePairs.length} 条关联（含 ${chain.crossTopicEdgeCount} 条跨主题）`}
                   </span>
                 </header>
 
@@ -414,11 +417,18 @@ export function CompanyTopicRelationMap({
                         </div>
                       </div>
 
-                      {stIdx < chain.stages.length - 1 && (
-                        <div className="viz-chain-arrow" aria-hidden="true" title="跨阶段真实关联">
-                          <span className="viz-chain-link-chip">关联</span>
-                        </div>
-                      )}
+                      {stIdx < chain.stages.length - 1 &&
+                        ((chain.adjacentStageEdgeCounts[stIdx] ?? 0) > 0 ? (
+                          <div
+                            className="viz-chain-arrow"
+                            aria-hidden="true"
+                            title={`相邻阶段存在 ${chain.adjacentStageEdgeCounts[stIdx]} 条真实关联`}
+                          >
+                            <span className="viz-chain-link-chip">关联</span>
+                          </div>
+                        ) : (
+                          <div className="viz-chain-stage-gap" aria-hidden="true" />
+                        ))}
                     </Fragment>
                   ))}
                 </div>

@@ -22,7 +22,7 @@ import {
   TRACKING_LABELS,
   VERIFICATION_LABELS,
 } from './taxonomy.js';
-import { compareUtcTimestamps, isTimestampAtOrBefore } from './validation.js';
+import { isTimestampAtOrBefore } from './validation.js';
 
 function toSynthesisRef(snap: MemorySnapshotView): SynthesisCitationRef {
   return {
@@ -146,24 +146,24 @@ export function buildCompanySynthesisFromProfile(params: {
       ? clampSentence(cardParts.join('；'), 44)
       : '当前截止时点已沉淀基础档案，核心财务与跟踪记忆待补充。';
 
-  // Curated as_of-isolated institutional synthesis path:
-  // Strict runtime defense-in-depth — ONLY used when curated.as_of matches, generated_at <= as_of,
-  // basis_memories is non-empty, and EVERY referenced (memory_id, version) matches a currently active
-  // snapshot at this as_of cutoff. Any version drift, invalidation, or missing basis cleanly falls
-  // back to live deterministic generation so stale prose is NEVER returned with silently dropped refs.
+  // Curated latest-view institutional synthesis path:
+  // Strict runtime defense-in-depth —
+  //   1. Historical as_of !== null replays NEVER use pre-authored static prose (always synthesized live
+  //      from as_of-filtered snapshots, making future-fact prose spoilers impossible by construction).
+  //   2. For latest view (asOf === null), curated is ONLY used when curated.as_of === null,
+  //      basis_memories is non-empty, and EVERY referenced (memory_id, version) matches a currently active
+  //      snapshot with exact version AND snap.changed_at <= curated.generated_at.
   const canUseCurated = (() => {
     if (!curated) return false;
-    const asOfMatches =
-      asOf === null
-        ? curated.as_of === null
-        : curated.as_of !== null && compareUtcTimestamps(curated.as_of, asOf) === 0;
-    if (!asOfMatches) return false;
-    if (asOf !== null && !isTimestampAtOrBefore(curated.generated_at, asOf)) return false;
+    if (asOf !== null || curated.as_of !== null) return false;
     if (!curated.basis_memories || curated.basis_memories.length === 0) return false;
     const snapById = new Map(activeSnaps.map((s) => [s.memory_id, s]));
     const matchesActiveExact = (ref: { memory_id: string; version: number }): boolean => {
       const snap = snapById.get(ref.memory_id);
-      return Boolean(snap && snap.lifecycle_status === 'active' && snap.version === ref.version);
+      if (!snap || snap.lifecycle_status !== 'active' || snap.version !== ref.version) {
+        return false;
+      }
+      return isTimestampAtOrBefore(snap.changed_at, curated.generated_at);
     };
     if (!curated.basis_memories.every(matchesActiveExact)) return false;
     for (const fu of curated.follow_up_focus) {

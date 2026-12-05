@@ -271,9 +271,9 @@ export interface CuratedFollowUpFocusItem {
 }
 
 export interface CuratedSynthesisRecord {
-  /** null matches latest view (as_of === null); otherwise strict UTC ISO (.000Z) matching an as_of cutoff. */
-  as_of: string | null;
-  /** Strict UTC ISO timestamp when this curated synthesis was authored; historical cutoffs must satisfy generated_at <= as_of. */
+  /** Strictly null (latest view only). Historical as_of !== null replays ALWAYS derive synthesis live from historical snapshots to prevent future-fact prose spoilers. */
+  as_of: null;
+  /** Strict UTC ISO timestamp when this curated synthesis was authored; must satisfy basis.changed_at <= generated_at for every basis memory. */
   generated_at: string;
   /** Concise thematic positioning (e.g. "过会后的上市推进与经营合规性"). */
   company_theme: string;

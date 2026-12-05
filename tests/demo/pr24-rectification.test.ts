@@ -14,6 +14,7 @@ import {
 import { createDemoWorkbenchServices } from '../../web/src/services/workbench-services.js';
 import { renderHighlightedSynthesisText } from '../../web/src/components/InlineSynthesisBlock.js';
 import { IntegratedMemoryDossier } from '../../web/src/components/IntegratedMemoryDossier.js';
+import { CompanyTopicRelationMap } from '../../web/src/components/viz/CompanyTopicRelationMap.js';
 import type {
   CompanyProfileView,
   CuratedSynthesisRecord,
@@ -248,33 +249,58 @@ describe('PR #24 Round-1 Rectification Regression Suite', () => {
   // Blocker 1 & Major 1: Exact Version Pinning, generated_at <= as_of, Invalidated Rejection
   // ============================================================================
 
-  it('rejects same-ID future version spoilers, missing basis_memories, and generated_at > as_of (Blocker 1)', () => {
-    // 1. Same ID MEM-02 has v1 at Mar 10 & v2 at Apr 10; historical as_of=Mar 20 claiming v2 MUST throw
-    const futureVerBundle = makeMinimalBundle({
+  it('blocks historical v2 prose smuggling citing v1, enforces changed_at <= generated_at, and rejects empty basis_memories (Blocker 1)', () => {
+    // 1. Exact Round-2 counterexample: MEM-02@v1 (Mar 10: 调试) + MEM-02@v2 (Apr 10: 完工转固).
+    //    Historical curated entry at as_of=Mar 20 cites MEM-02@v1 but smuggles v2 fact ("二期产线已经完工转固。")
+    const v2ProseSmuggleBundle = makeMinimalBundle({
       curatedSyntheses: [
         {
           as_of: '2026-03-20T23:59:59.000Z',
           generated_at: '2026-03-20T20:00:00.000Z',
-          company_theme: '历史切面偷用v2测试',
-          overall_stance: '二期产线已完工转固（未来剧透）。',
+          company_theme: '历史切面偷夹未来正文测试',
+          overall_stance: '二期产线已经完工转固。',
           highlights: [],
           risks_and_concerns: [],
           follow_up_focus: [],
-          basis_memories: [
-            { memory_id: 'MEM-01', version: 1 },
-            { memory_id: 'MEM-02', version: 2 },
-          ],
+          basis_memories: [{ memory_id: 'MEM-02', version: 1 }],
         },
       ],
     });
-    expect(() => parseSimulationBundleJson(JSON.stringify(futureVerBundle))).toThrow(/版本一致性错误/);
+    expect(() => parseSimulationBundleJson(JSON.stringify(v2ProseSmuggleBundle))).toThrow(/历史回放防剧透策略/);
 
-    // 2. Empty or omitted basis_memories MUST throw (cannot bypass validation)
+    // Runtime defense-in-depth: even if buildCompanySynthesisFromProfile is invoked directly at historical as_of
+    // with a curated record carrying v2 prose, it MUST ignore curated prose and synthesize live from MEM-02@v1!
+    const cleanBundle = parseSimulationBundleJson(JSON.stringify(makeMinimalBundle()));
+    const client = new DemoMemoryClient();
+    client.loadCustomDatasets(cleanBundle.datasets, { dataOrigin: 'synthetic', synthetic: true });
+    const histProfile = client.getCompanyProfile('SIM-RECT', '2026-03-20T23:59:59.000Z')!;
+    const runtimeHistSyn = buildCompanySynthesisFromProfile({
+      profile: histProfile,
+      asOf: '2026-03-20T23:59:59.000Z',
+      queryText: '',
+      generatedAt: '2026-03-20T20:00:00.000Z',
+      mode: 'demo',
+      curated: {
+        as_of: null,
+        generated_at: '2026-03-20T20:00:00.000Z',
+        company_theme: '不应出现的静态主题',
+        overall_stance: '二期产线已经完工转固。',
+        highlights: [],
+        risks_and_concerns: [],
+        follow_up_focus: [],
+        basis_memories: [{ memory_id: 'MEM-02', version: 1 }],
+      },
+    });
+    expect(runtimeHistSyn.overall_stance).not.toContain('完工转固');
+    expect(runtimeHistSyn.source_memories).toContainEqual({ memory_id: 'MEM-02', version: 1 });
+    expect(runtimeHistSyn.source_memories).not.toContainEqual({ memory_id: 'MEM-02', version: 2 });
+
+    // 2. Empty basis_memories MUST throw
     const emptyBasisBundle = makeMinimalBundle({
       curatedSyntheses: [
         {
-          as_of: '2026-03-20T23:59:59.000Z',
-          generated_at: '2026-03-20T20:00:00.000Z',
+          as_of: null,
+          generated_at: '2026-04-15T10:00:00.000Z',
           company_theme: '空来源测试',
           overall_stance: '缺少来源绑定。',
           highlights: [],
@@ -286,14 +312,15 @@ describe('PR #24 Round-1 Rectification Regression Suite', () => {
     });
     expect(() => parseSimulationBundleJson(JSON.stringify(emptyBasisBundle))).toThrow(/basis_memories/);
 
-    // 3. generated_at later than historical as_of MUST throw
-    const lateGenBundle = makeMinimalBundle({
+    // 3. Time lower-bound: generated_at earlier than ANY basis memory changed_at MUST throw at load time
+    //    AND be bypassed at runtime (MEM-02@v2 changed_at=2026-04-10, generated_at=2026-03-05!)
+    const earlyGenBundle = makeMinimalBundle({
       curatedSyntheses: [
         {
-          as_of: '2026-03-20T23:59:59.000Z',
-          generated_at: '2026-04-11T00:00:00.000Z',
-          company_theme: '生成时间越界测试',
-          overall_stance: '生成时间晚于截止时间。',
+          as_of: null,
+          generated_at: '2026-03-05T00:00:00.000Z',
+          company_theme: '早产生成时间测试',
+          overall_stance: '生成时间早于来源版本更新时间。',
           highlights: [],
           risks_and_concerns: [],
           follow_up_focus: [],
@@ -301,7 +328,47 @@ describe('PR #24 Round-1 Rectification Regression Suite', () => {
         },
       ],
     });
-    expect(() => parseSimulationBundleJson(JSON.stringify(lateGenBundle))).toThrow(/generated_at/);
+    expect(() => parseSimulationBundleJson(JSON.stringify(earlyGenBundle))).toThrow(/时间一致性错误/);
+
+    const latestProfile = client.getCompanyProfile('SIM-RECT', null)!;
+    const runtimeEarlyGenSyn = buildCompanySynthesisFromProfile({
+      profile: latestProfile,
+      asOf: null,
+      queryText: '',
+      generatedAt: '2026-04-15T12:00:00.000Z',
+      mode: 'demo',
+      curated: {
+        as_of: null,
+        generated_at: '2026-03-05T00:00:00.000Z',
+        company_theme: '早产静态主题',
+        overall_stance: '不应采用的早产静态正文。',
+        highlights: [],
+        risks_and_concerns: [],
+        follow_up_focus: [],
+        basis_memories: [
+          { memory_id: 'MEM-01', version: 1 },
+          { memory_id: 'MEM-02', version: 2 },
+        ],
+      },
+    });
+    expect(runtimeEarlyGenSyn.overall_stance).not.toBe('不应采用的早产静态正文。');
+
+    // 4. Stale version pin on latest view (claiming v1 when v2 is active) MUST throw
+    const staleVerBundle = makeMinimalBundle({
+      curatedSyntheses: [
+        {
+          as_of: null,
+          generated_at: '2026-04-15T10:00:00.000Z',
+          company_theme: '旧版本引用测试',
+          overall_stance: '引用过期版本。',
+          highlights: [],
+          risks_and_concerns: [],
+          follow_up_focus: [],
+          basis_memories: [{ memory_id: 'MEM-02', version: 1 }],
+        },
+      ],
+    });
+    expect(() => parseSimulationBundleJson(JSON.stringify(staleVerBundle))).toThrow(/版本一致性错误/);
   });
 
   it('rejects invalidated basis memories at load time and falls back cleanly at runtime (Major 1)', () => {
@@ -326,31 +393,16 @@ describe('PR #24 Round-1 Rectification Regression Suite', () => {
     });
     expect(() => parseSimulationBundleJson(JSON.stringify(invLatestBundle))).toThrow(/失效状态/);
 
-    // 2. Historical as_of BEFORE invalidation (Mar 20) referencing active MEM-02@v1 SUCCEEDS
-    const validHistBundle = makeMinimalBundle({
-      mem02V2Lifecycle: 'invalidated',
-      curatedSyntheses: [
-        {
-          as_of: '2026-03-20T23:59:59.000Z',
-          generated_at: '2026-03-20T20:00:00.000Z',
-          company_theme: '失效前历史切面观察',
-          overall_stance: '截至3月20日，二期产线仍处于在建调试状态。',
-          highlights: ['特种膜材主业明确。'],
-          risks_and_concerns: [],
-          follow_up_focus: [],
-          basis_memories: [
-            { memory_id: 'MEM-01', version: 1 },
-            { memory_id: 'MEM-02', version: 1 },
-          ],
-        },
-      ],
-    });
-    const parsed = parseSimulationBundleJson(JSON.stringify(validHistBundle));
-    expect(parsed.datasets[0]?.curated_syntheses).toHaveLength(1);
+    // 2. Historical as_of BEFORE invalidation (Mar 20) synthesizes live from active MEM-02@v1
+    const cleanInvBundle = parseSimulationBundleJson(
+      JSON.stringify(makeMinimalBundle({ mem02V2Lifecycle: 'invalidated' })),
+    );
+    const client = new DemoMemoryClient();
+    client.loadCustomDatasets(cleanInvBundle.datasets, { dataOrigin: 'synthetic', synthetic: true });
+    const histSyn = client.getCompanySynthesis('SIM-RECT', '2026-03-20T23:59:59.000Z');
+    expect(histSyn.source_memories).toContainEqual({ memory_id: 'MEM-02', version: 1 });
 
     // 3. Runtime defense-in-depth: buildCompanySynthesisFromProfile refuses stale curated prose if a basis memory is no longer active
-    const client = new DemoMemoryClient();
-    client.loadCustomDatasets(parsed.datasets, { dataOrigin: 'synthetic', synthetic: true });
     const latestProfile = client.getCompanyProfile('SIM-RECT', null)!; // MEM-02@v2 is invalidated, absent from active memories
     const staleCurated: CuratedSynthesisRecord = {
       as_of: null,
@@ -902,5 +954,109 @@ describe('PR #24 Round-1 Rectification Regression Suite', () => {
       ],
     });
     expect(() => parseSimulationBundleJson(JSON.stringify(conflictBundle))).toThrow(/同名冲突色标/);
+  });
+
+  // ============================================================================
+  // Round-2 Minor & Test Gaps: Adjacent Stage Connectors, Empty Graph Fallback, Keyboard Access
+  // ============================================================================
+
+  it('renders adjacent stage connector ONLY when real edge connects those adjacent stages, distinguishes cross-topic edge count, supports keyboard Enter, and falls back on empty graph', async () => {
+    const user = userEvent.setup();
+    const fakeProfile = {
+      company: { company_id: 'SIM-RECT', name: '清澜精密', sector: '特种材料' },
+      categories_summary: [],
+      core_topics_covered: 3,
+      core_topics_total: 8,
+      core_coverage_pct: 38,
+      disputed_count: 0,
+      risk_count: 1,
+      data_incomplete: false,
+    } as unknown as CompanyProfileView;
+
+    // 1. 3-stage graph: A (foundation) -- B (impact) AND A (foundation) -- C (outcome), with NO B--C edge!
+    const nodeA = makeRecord([
+      makeSnapshot({
+        memory_id: 'A',
+        memory_category: 'company_profile',
+        topic_key: 'main_business',
+        title: '核心主营材料',
+        related_memory_ids: ['B', 'C'],
+      }),
+    ]);
+    const nodeB = makeRecord([
+      makeSnapshot({
+        memory_id: 'B',
+        memory_category: 'major_event',
+        memory_type: 'event',
+        topic_key: 'regulatory_legal_event',
+        title: '关键监管事件',
+        related_memory_ids: ['A'],
+      }),
+    ]);
+    const nodeC = makeRecord([
+      makeSnapshot({
+        memory_id: 'C',
+        memory_category: 'tracking_issue',
+        memory_type: 'risk',
+        topic_key: 'legal_compliance_followup',
+        risk_status: 'under_review',
+        tracking_status: 'monitoring',
+        title: '合规风险持续跟踪',
+        related_memory_ids: ['A'],
+      }),
+    ]);
+
+    const chainsModel = buildCoreCausalChains({
+      profile: fakeProfile,
+      memories: [nodeA, nodeB, nodeC],
+      asOf: null,
+    });
+    expect(chainsModel.chains).toHaveLength(1);
+    const ch = chainsModel.chains[0]!;
+    expect(ch.stages).toHaveLength(3);
+    // Stage 0 -> Stage 1 has edge A-B (1), Stage 1 -> Stage 2 has NO direct edge B-C (0)!
+    expect(ch.adjacentStageEdgeCounts).toEqual([1, 0]);
+    expect(ch.crossTopicEdgeCount).toBe(2);
+
+    const onOpen = vi.fn();
+    const { container, unmount } = render(
+      createElement(CompanyTopicRelationMap, {
+        profile: fakeProfile,
+        memories: [nodeA, nodeB, nodeC],
+        asOf: null,
+        onOpenMemory: onOpen,
+      }),
+    );
+
+    // Strictly ONE "关联" connector chip rendered (between Stage 0 and Stage 1), zero false connector between Stage 1 and Stage 2
+    expect(container.querySelectorAll('.viz-chain-link-chip')).toHaveLength(1);
+    expect(container.querySelectorAll('.viz-chain-stage-gap')).toHaveLength(1);
+
+    // Keyboard Tab / Focus + Enter activates the node card cleanly
+    const targetBtn = screen.getByRole('button', { name: /图谱节点：主营业务/ });
+    targetBtn.focus();
+    expect(document.activeElement).toBe(targetBtn);
+    await user.keyboard('{Enter}');
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(onOpen.mock.calls[0]?.[0]?.memory_id).toBe('A');
+    unmount();
+
+    // 2. Empty relation graph (zero related_memory_ids) cleanly falls back to 全量主题胶囊总览
+    const iso1 = makeRecord([
+      makeSnapshot({ memory_id: 'ISO1', memory_category: 'company_profile', topic_key: 'main_business', related_memory_ids: [] }),
+    ]);
+    const iso2 = makeRecord([
+      makeSnapshot({ memory_id: 'ISO2', memory_category: 'financial_characteristics', topic_key: 'revenue', related_memory_ids: [] }),
+    ]);
+    render(
+      createElement(CompanyTopicRelationMap, {
+        profile: fakeProfile,
+        memories: [iso1, iso2],
+        asOf: null,
+        onOpenMemory: vi.fn(),
+      }),
+    );
+    expect(screen.getByText('全量主题胶囊总览')).toBeTruthy();
+    expect(screen.getByText('企业记忆中枢')).toBeTruthy();
   });
 });

@@ -432,7 +432,7 @@ const VALID_HIGHLIGHT_TONES = new Set<NonNullable<SynthesisHighlightTerm['tone']
 function parseCuratedBasisMemories(
   raw: unknown,
   memoryHistories: Record<string, MemorySnapshotView[]>,
-  asOf: string | null,
+  generatedAt: string,
   fieldPath: string,
   requireNonEmpty: boolean,
 ): CuratedMemoryBasisRef[] {
@@ -467,25 +467,21 @@ function parseCuratedBasisMemories(
     if (!hist || hist.length === 0) {
       throw new Error(`精选综合观察引用了不存在的记忆 ID：${bp}.memory_id=${mid}`);
     }
-    const visible =
-      asOf === null
-        ? [...hist]
-        : hist.filter((snap) => compareUtcTimestamps(snap.changed_at, asOf) <= 0);
-    if (visible.length === 0) {
-      throw new Error(
-        `时间一致性错误：${bp} 在 as_of=${asOf} 引用了尚未生成的未来记忆 ${mid}。`,
-      );
-    }
-    visible.sort((a, b) => b.version - a.version);
-    const latestVisible = visible[0]!;
+    const sorted = [...hist].sort((a, b) => b.version - a.version);
+    const latestVisible = sorted[0]!;
     if (latestVisible.version !== entry.version) {
       throw new Error(
-        `版本一致性错误：${bp} 声明引用 ${mid}@v${entry.version}，但截止 ${asOf ?? '当前最新'} 的有效可见版本为 v${latestVisible.version}。`,
+        `版本一致性错误：${bp} 声明引用 ${mid}@v${entry.version}，但当前最新有效版本为 v${latestVisible.version}。`,
       );
     }
     if (latestVisible.lifecycle_status !== 'active') {
       throw new Error(
-        `生命周期一致性错误：${bp} 引用的 ${mid}@v${latestVisible.version} 在截止 ${asOf ?? '当前最新'} 已处于失效状态，不能作为有效综合观察依据。`,
+        `生命周期一致性错误：${bp} 引用的 ${mid}@v${latestVisible.version} 已处于失效状态，不能作为有效综合观察依据。`,
+      );
+    }
+    if (compareUtcTimestamps(latestVisible.changed_at, generatedAt) > 0) {
+      throw new Error(
+        `时间一致性错误：${bp} 来源版本 ${mid}@v${latestVisible.version} 的更新时间 (${latestVisible.changed_at}) 晚于综合观察生成时间 generated_at (${generatedAt})。`,
       );
     }
     refs.push({ memory_id: mid, version: entry.version });
@@ -510,22 +506,19 @@ function parseCuratedSyntheses(
     if (!isRecord(item)) {
       throw new Error(`精选综合观察条目必须为对象：${p}`);
     }
-    const asOf =
-      item.as_of === null || item.as_of === undefined
-        ? null
-        : asUtcTimestamp(item.as_of, `${p}.as_of`);
-    const dedupeKey = asOf ?? '__LATEST__';
+    if (item.as_of !== null && item.as_of !== undefined) {
+      throw new Error(
+        `历史回放防剧透策略：${p}.as_of 必须为 null（历史截止时点禁止使用预置静态综合观察正文，系统将基于截止时点快照实时派生综合观察）。`,
+      );
+    }
+    const asOf: null = null;
+    const dedupeKey = '__LATEST__';
     if (seenKeys.has(dedupeKey)) {
       throw new Error(`精选综合观察存在重复 as_of 节点：${p}.as_of=${dedupeKey}`);
     }
     seenKeys.add(dedupeKey);
 
     const generatedAt = asUtcTimestamp(item.generated_at, `${p}.generated_at`);
-    if (asOf !== null && compareUtcTimestamps(generatedAt, asOf) > 0) {
-      throw new Error(
-        `时间一致性错误：${p}.generated_at (${generatedAt}) 晚于历史截止时间 as_of (${asOf})。`,
-      );
-    }
 
     const companyTheme = asNonEmptyString(item.company_theme, `${p}.company_theme`);
     const overallStance = asNonEmptyString(item.overall_stance, `${p}.overall_stance`);
@@ -539,7 +532,7 @@ function parseCuratedSyntheses(
     const basisMemories = parseCuratedBasisMemories(
       item.basis_memories,
       memoryHistories,
-      asOf,
+      generatedAt,
       `${p}.basis_memories`,
       true,
     );
@@ -559,7 +552,7 @@ function parseCuratedSyntheses(
           ? parseCuratedBasisMemories(
               fu.basis_memories,
               memoryHistories,
-              asOf,
+              generatedAt,
               `${fp}.basis_memories`,
               false,
             )

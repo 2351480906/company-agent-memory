@@ -3292,6 +3292,11 @@
   white-space: nowrap;
 }
 
+.viz-chain-stage-gap {
+  flex: none;
+  width: 8px;
+}
+
 .viz-chain-node {
   width: 100%;
   border: 1px solid var(--border-hairline);

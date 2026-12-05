@@ -2341,6 +2341,10 @@ export interface CoreCausalChain {
   stages: CausalChainStageGroup[];
   nodeIds: string[];
   edgePairs: Array<[string, string]>;
+  /** Exact count of real edges directly connecting stages[i] to stages[i + 1] (length = max(0, stages.length - 1)). */
+  adjacentStageEdgeCounts: number[];
+  /** Count of edgePairs whose two endpoints belong to distinct V1.3 topic_keys. */
+  crossTopicEdgeCount: number;
 }
 
 export interface CoreCausalChainsModel {
@@ -2678,6 +2682,22 @@ export function buildCoreCausalChains(params: {
             ? '跟踪关联脉络'
             : '业务与财务脉络';
 
+    const adjacentStageEdgeCounts: number[] = [];
+    for (let stIdx = 0; stIdx < stages.length - 1; stIdx += 1) {
+      const leftIds = new Set(stages[stIdx]!.nodes.map((n) => n.memoryId));
+      const rightIds = new Set(stages[stIdx + 1]!.nodes.map((n) => n.memoryId));
+      const directCount = edgePairs.filter(
+        ([u, v]) => (leftIds.has(u) && rightIds.has(v)) || (leftIds.has(v) && rightIds.has(u)),
+      ).length;
+      adjacentStageEdgeCounts.push(directCount);
+    }
+
+    const crossTopicEdgeCount = edgePairs.filter(([u, v]) => {
+      const ru = recById.get(u);
+      const rv = recById.get(v);
+      return Boolean(ru && rv && ru.current.topic_key !== rv.current.topic_key);
+    }).length;
+
     chains.push({
       id: `chain-${anchorId}`,
       title: anchorSnap.title,
@@ -2687,6 +2707,8 @@ export function buildCoreCausalChains(params: {
       stages,
       nodeIds: memberList,
       edgePairs,
+      adjacentStageEdgeCounts,
+      crossTopicEdgeCount,
     });
   }
 

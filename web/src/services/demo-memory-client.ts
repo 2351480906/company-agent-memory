@@ -403,10 +403,11 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   ): CompanySynthesisView {
     const dataset = this.getDataset(companyId);
     const profile = this.getCompanyProfile(companyId, asOf);
-    const curated = dataset.curated_syntheses?.find((entry) => {
-      if (asOf === null) return entry.as_of === null;
-      return entry.as_of !== null && compareUtcTimestamps(entry.as_of, asOf) === 0;
-    });
+    // Historical as_of !== null replays NEVER consume static curated prose; always synthesized live from historical snapshots
+    const curated =
+      asOf === null
+        ? dataset.curated_syntheses?.find((entry) => entry.as_of === null)
+        : undefined;
     return buildCompanySynthesisFromProfile({
       profile,
       asOf,
