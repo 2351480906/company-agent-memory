@@ -167,7 +167,8 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     expect(within(library).queryByRole('tab', { name: '综合观察' })).toBeNull();
     const inlineSynth = within(library).getByLabelText('第六类综合观察');
     expect(within(inlineSynth).getByText('综合观察')).toBeTruthy();
-    expect(within(inlineSynth).getByText(/2025 年研发费用 5,420 万（占营收 11\.8%），专项审计印证/)).toBeTruthy();
+    expect(inlineSynth.textContent).toContain('2025 年研发费用 5,420 万');
+    expect(inlineSynth.textContent).toContain('存在未闭环风险');
 
     // Expand inline synthesis provenance disclosure (crisp UI copy while preserving V1.3 disclaimer tooltip)
     const synthTag = within(inlineSynth).getByText('综合观察').closest('.inline-synth-tag');

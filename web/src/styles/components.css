@@ -2971,6 +2971,283 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* View Mode Bar & Prose Narrative Mode (Option A) */
+.dossier-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 2px 2px 4px;
+}
+
+.dossier-mode-hint {
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.dossier-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border);
+  gap: 2px;
+}
+
+.dossier-mode-btn {
+  border: 0;
+  background: transparent;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background var(--transition-fast), color var(--transition-fast), box-shadow var(--transition-fast);
+}
+
+.dossier-mode-btn:hover {
+  color: var(--ink-1);
+}
+
+.dossier-mode-btn.is-active {
+  background: var(--bg-surface);
+  color: var(--accent-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.dossier-prose-card {
+  padding: 15px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.dossier-prose-kpi-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.dossier-prose-kpi-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+
+.dossier-prose-kpi-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.dossier-prose-kpi-label {
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.dossier-prose-kpi-val {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.dossier-prose-para {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.95;
+  color: var(--ink-1);
+  word-break: break-word;
+}
+
+.dossier-prose-clause {
+  display: inline;
+  border: 0;
+  padding: 1px 2px;
+  margin: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-radius: 4px;
+  transition: background var(--transition-fast), color var(--transition-fast);
+}
+
+.dossier-prose-clause:hover,
+.dossier-prose-clause:focus-visible {
+  background: var(--accent-soft);
+  outline: none;
+}
+
+.dossier-prose-clause:hover .dossier-prose-text,
+.dossier-prose-clause:focus-visible .dossier-prose-text {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 4px;
+}
+
+.dossier-prose-clause.is-disputed .dossier-prose-text {
+  color: var(--st-disputed-fg);
+}
+
+.dossier-prose-clause.is-risk .dossier-prose-text {
+  color: var(--st-risk-fg);
+}
+
+.dossier-prose-clause.is-invalidated .dossier-prose-text {
+  color: var(--ink-3);
+  text-decoration: line-through;
+}
+
+.dossier-prose-inline-badge {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  margin: 0 5px 0 3px;
+  gap: 3px;
+}
+
+.dossier-mode-switch.is-compact {
+  flex: none;
+}
+
+.dossier-mode-switch.is-compact .dossier-mode-btn {
+  padding: 3px 8px;
+  font-size: 11.5px;
+}
+
+/* Right Memory Panel: Lightweight Quick Brief & Flowing Prose Cards */
+.panel-quick-brief {
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.panel-quick-brief-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.panel-quick-brief-badge {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  padding: 1px 7px;
+  border-radius: 999px;
+}
+
+.panel-quick-brief-focus {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel-quick-brief-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.panel-quick-brief-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.panel-quick-brief-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.panel-quick-brief-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 3px 5px;
+  margin: 0 -5px;
+  border-radius: 6px;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: background var(--transition-fast);
+}
+
+.panel-quick-brief-item:hover,
+.panel-quick-brief-item:focus-visible {
+  background: var(--bg-subtle);
+  outline: none;
+}
+
+.panel-quick-brief-text {
+  display: inline;
+  word-break: break-word;
+}
+
+.panel-quick-brief-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border-hairline);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.memory-group-card.is-prose-card {
+  padding: 11px 13px;
+}
+
+.panel-prose-para {
+  margin: 0;
+  font-size: 12.8px;
+  line-height: 1.85;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.panel-prose-clause.is-highlighted {
+  background: var(--accent-soft);
+}
+
+.panel-prose-clause.is-pulsed {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
 /* 1. Company Profile Unified Single-Block Fact Sheet (Compact inline key:value rows) */
 .dossier-profile-sheet {
   padding: 7px 6px;
@@ -3541,6 +3818,18 @@
   color: var(--text-primary);
 }
 
+.exec-brief-kind-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  background: var(--accent-soft);
+  border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+  padding: 1px 8px;
+  border-radius: 999px;
+  align-self: center;
+  white-space: nowrap;
+}
+
 .exec-brief-head-right {
   display: inline-flex;
   align-items: center;
@@ -4013,8 +4302,83 @@
   flex: 1 1 260px;
   min-width: 0;
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.65;
   color: var(--text-secondary);
+}
+
+/* 6th-Category Synthesis Theme & Keyword Highlights */
+.inline-synth-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.inline-synth-theme {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-1);
+  letter-spacing: 0.01em;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.synth-hl-verdict {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 1px 7px;
+  border-radius: 5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.synth-hl-verdict.is-alert {
+  color: var(--st-risk-fg);
+  background: var(--st-risk-bg);
+  border: 1px solid var(--st-risk-bd);
+}
+
+.synth-hl-verdict.is-calm {
+  color: var(--st-verified-fg);
+  background: var(--st-verified-bg);
+  border: 1px solid var(--st-verified-bd);
+}
+
+.synth-hl-risk,
+.synth-hl-focus {
+  padding: 0 3px;
+  border-radius: 3px;
+  font-weight: 600;
+  color: var(--st-risk-fg);
+  background: color-mix(in srgb, var(--st-risk-bg) 72%, transparent);
+}
+
+.synth-hl-positive {
+  font-weight: 600;
+  color: var(--accent-ink);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent-ink) 32%, transparent);
+  text-underline-offset: 3px;
+  text-decoration-thickness: 1.5px;
+}
+
+.synth-hl-tracking {
+  font-weight: 600;
+  color: var(--st-tracking-fg);
+}
+
+.synth-hl-neutral {
+  font-weight: 600;
+  color: var(--ink-1);
+}
+
+.synth-hl-caution {
+  font-weight: 600;
+  color: var(--st-pending-fg);
 }
 
 /* ============================================================================

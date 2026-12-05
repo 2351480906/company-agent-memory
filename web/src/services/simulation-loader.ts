@@ -9,6 +9,9 @@ import type {
   AsOfPreset,
   CompanyOverview,
   CompetingHypothesisView,
+  CuratedFollowUpFocusItem,
+  CuratedMemoryBasisRef,
+  CuratedSynthesisRecord,
   DisputeSideView,
   LocalSimulationStatus,
   MemoryEventView,
@@ -19,6 +22,7 @@ import type {
   SourceDocumentView,
   SourceRefView,
   SourceSegmentView,
+  SynthesisHighlightTerm,
 } from './memory-client.js';
 import {
   CATEGORY_MAP,
@@ -52,8 +56,12 @@ import {
 export type { LocalSimulationStatus };
 export { classifySourceProvenance, getSourceProvenancePrefix };
 
+export type LoadedCompanyDataset = CompanyDataset & {
+  curated_syntheses?: CuratedSynthesisRecord[] | undefined;
+};
+
 export interface ParsedSimulationBundle {
-  datasets: CompanyDataset[];
+  datasets: LoadedCompanyDataset[];
   label: string;
   scope: string | null;
   complianceNotice: string | null;
@@ -414,11 +422,204 @@ function normalizeQuickAsks(
   return buildFallbackProfileQuickAsks(company, histories);
 }
 
+const VALID_HIGHLIGHT_TONES = new Set<NonNullable<SynthesisHighlightTerm['tone']>>([
+  'positive',
+  'risk',
+  'tracking',
+  'neutral',
+]);
+
+function parseCuratedBasisMemories(
+  raw: unknown,
+  memoryHistories: Record<string, MemorySnapshotView[]>,
+  generatedAt: string,
+  fieldPath: string,
+  requireNonEmpty: boolean,
+): CuratedMemoryBasisRef[] {
+  if (!Array.isArray(raw)) {
+    throw new Error(`精选综合观察来源绑定 basis_memories 必须为数组：${fieldPath}`);
+  }
+  if (requireNonEmpty && raw.length === 0) {
+    throw new Error(`精选综合观察缺少可验证来源版本绑定（basis_memories 不能为空）：${fieldPath}`);
+  }
+  const seenIds = new Set<string>();
+  const refs: CuratedMemoryBasisRef[] = [];
+  for (let idx = 0; idx < raw.length; idx += 1) {
+    const bp = `${fieldPath}[${idx}]`;
+    const entry = raw[idx];
+    if (!isRecord(entry)) {
+      throw new Error(`basis_memories 条目必须为对象（含 memory_id 与 version）：${bp}`);
+    }
+    const mid = asNonEmptyString(entry.memory_id, `${bp}.memory_id`);
+    if (
+      typeof entry.version !== 'number' ||
+      !Number.isInteger(entry.version) ||
+      entry.version < 1
+    ) {
+      throw new Error(`basis_memories.version 必须为正整数：${bp}.version`);
+    }
+    if (seenIds.has(mid)) {
+      throw new Error(`basis_memories 存在重复记忆 ID：${bp}.memory_id=${mid}`);
+    }
+    seenIds.add(mid);
+
+    const hist = memoryHistories[mid];
+    if (!hist || hist.length === 0) {
+      throw new Error(`精选综合观察引用了不存在的记忆 ID：${bp}.memory_id=${mid}`);
+    }
+    const sorted = [...hist].sort((a, b) => b.version - a.version);
+    const latestVisible = sorted[0]!;
+    if (latestVisible.version !== entry.version) {
+      throw new Error(
+        `版本一致性错误：${bp} 声明引用 ${mid}@v${entry.version}，但当前最新有效版本为 v${latestVisible.version}。`,
+      );
+    }
+    if (latestVisible.lifecycle_status !== 'active') {
+      throw new Error(
+        `生命周期一致性错误：${bp} 引用的 ${mid}@v${latestVisible.version} 已处于失效状态，不能作为有效综合观察依据。`,
+      );
+    }
+    if (compareUtcTimestamps(latestVisible.changed_at, generatedAt) > 0) {
+      throw new Error(
+        `时间一致性错误：${bp} 来源版本 ${mid}@v${latestVisible.version} 的更新时间 (${latestVisible.changed_at}) 晚于综合观察生成时间 generated_at (${generatedAt})。`,
+      );
+    }
+    refs.push({ memory_id: mid, version: entry.version });
+  }
+  return refs;
+}
+
+function parseCuratedSyntheses(
+  raw: unknown,
+  memoryHistories: Record<string, MemorySnapshotView[]>,
+  fieldPath: string,
+): CuratedSynthesisRecord[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new Error(`精选综合观察 curated_syntheses 必须为数组：${fieldPath}`);
+  }
+  const seenKeys = new Set<string>();
+  const records: CuratedSynthesisRecord[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const p = `${fieldPath}[${i}]`;
+    const item = raw[i];
+    if (!isRecord(item)) {
+      throw new Error(`精选综合观察条目必须为对象：${p}`);
+    }
+    if (item.as_of !== null && item.as_of !== undefined) {
+      throw new Error(
+        `历史回放防剧透策略：${p}.as_of 必须为 null（历史截止时点禁止使用预置静态综合观察正文，系统将基于截止时点快照实时派生综合观察）。`,
+      );
+    }
+    const asOf: null = null;
+    const dedupeKey = '__LATEST__';
+    if (seenKeys.has(dedupeKey)) {
+      throw new Error(`精选综合观察存在重复 as_of 节点：${p}.as_of=${dedupeKey}`);
+    }
+    seenKeys.add(dedupeKey);
+
+    const generatedAt = asUtcTimestamp(item.generated_at, `${p}.generated_at`);
+
+    const companyTheme = asNonEmptyString(item.company_theme, `${p}.company_theme`);
+    const overallStance = asNonEmptyString(item.overall_stance, `${p}.overall_stance`);
+    const cardStance =
+      item.card_stance === undefined || item.card_stance === null
+        ? undefined
+        : asNonEmptyString(item.card_stance, `${p}.card_stance`);
+    const highlights = asStringArray(item.highlights ?? [], `${p}.highlights`);
+    const risksAndConcerns = asStringArray(item.risks_and_concerns ?? [], `${p}.risks_and_concerns`);
+
+    const basisMemories = parseCuratedBasisMemories(
+      item.basis_memories,
+      memoryHistories,
+      generatedAt,
+      `${p}.basis_memories`,
+      true,
+    );
+
+    const rawFollowUps = item.follow_up_focus ?? [];
+    if (!Array.isArray(rawFollowUps)) {
+      throw new Error(`follow_up_focus 必须为数组：${p}.follow_up_focus`);
+    }
+    const followUpFocus: CuratedFollowUpFocusItem[] = rawFollowUps.map((fu, fIdx) => {
+      const fp = `${p}.follow_up_focus[${fIdx}]`;
+      if (!isRecord(fu)) {
+        throw new Error(`follow_up_focus 条目必须为结构化对象 { text, basis_memories? }：${fp}`);
+      }
+      const text = asNonEmptyString(fu.text, `${fp}.text`);
+      const itemBasis =
+        fu.basis_memories !== undefined
+          ? parseCuratedBasisMemories(
+              fu.basis_memories,
+              memoryHistories,
+              generatedAt,
+              `${fp}.basis_memories`,
+              false,
+            )
+          : undefined;
+      return {
+        text,
+        ...(itemBasis && itemBasis.length > 0 ? { basis_memories: itemBasis } : {}),
+      };
+    });
+
+    let highlightTerms: SynthesisHighlightTerm[] | undefined;
+    if (item.highlight_terms !== undefined) {
+      if (!Array.isArray(item.highlight_terms)) {
+        throw new Error(`highlight_terms 必须为数组：${p}.highlight_terms`);
+      }
+      const seenHighlightTone = new Map<string, SynthesisHighlightTerm['tone']>();
+      highlightTerms = [];
+      for (let hIdx = 0; hIdx < item.highlight_terms.length; hIdx += 1) {
+        const ht = item.highlight_terms[hIdx];
+        const hp = `${p}.highlight_terms[${hIdx}]`;
+        if (!isRecord(ht)) throw new Error(`highlight_terms 条目必须为对象：${hp}`);
+        const text = asNonEmptyString(ht.text, `${hp}.text`);
+        let tone: SynthesisHighlightTerm['tone'];
+        if (ht.tone !== undefined) {
+          if (
+            typeof ht.tone !== 'string' ||
+            !VALID_HIGHLIGHT_TONES.has(ht.tone as NonNullable<SynthesisHighlightTerm['tone']>)
+          ) {
+            throw new Error(`highlight_terms.tone 无效：${hp}.tone`);
+          }
+          tone = ht.tone as NonNullable<SynthesisHighlightTerm['tone']>;
+        }
+        const normalizedTone = tone ?? 'neutral';
+        if (seenHighlightTone.has(text)) {
+          if (seenHighlightTone.get(text) !== normalizedTone) {
+            throw new Error(
+              `highlight_terms 存在同名冲突色标：${hp}.text="${text}"（${seenHighlightTone.get(text)} vs ${normalizedTone}）`,
+            );
+          }
+          continue;
+        }
+        seenHighlightTone.set(text, normalizedTone);
+        highlightTerms.push({ text, ...(tone ? { tone } : {}) });
+      }
+    }
+
+    records.push({
+      as_of: asOf,
+      generated_at: generatedAt,
+      company_theme: companyTheme,
+      overall_stance: overallStance,
+      ...(cardStance ? { card_stance: cardStance } : {}),
+      highlights,
+      risks_and_concerns: risksAndConcerns,
+      follow_up_focus: followUpFocus,
+      ...(highlightTerms && highlightTerms.length > 0 ? { highlight_terms: highlightTerms } : {}),
+      basis_memories: basisMemories,
+    });
+  }
+  return records.length > 0 ? records : undefined;
+}
+
 function validateAndNormalizeCompanyDataset(
   raw: unknown,
   index: number,
   bundleProv: { dataOrigin: SourceDataOrigin; synthetic: boolean },
-): CompanyDataset {
+): LoadedCompanyDataset {
   const basePath = `companies[${index}]`;
   if (!isRecord(raw)) {
     throw new Error(`数据包 ${basePath} 必须是 JSON 对象。`);
@@ -900,6 +1101,11 @@ function validateAndNormalizeCompanyDataset(
   const quickQuestions =
     rawQuestions.length > 0 ? rawQuestions : buildFallbackQuickQuestions(company, memoryHistories);
   const profileQuickAsks = normalizeQuickAsks(raw.profile_quick_asks, company, memoryHistories);
+  const curatedSyntheses = parseCuratedSyntheses(
+    raw.curated_syntheses,
+    memoryHistories,
+    `${basePath}.curated_syntheses`,
+  );
 
   return {
     company,
@@ -908,6 +1114,7 @@ function validateAndNormalizeCompanyDataset(
     sources,
     memory_histories: memoryHistories,
     events,
+    ...(curatedSyntheses ? { curated_syntheses: curatedSyntheses } : {}),
   };
 }
 
@@ -941,7 +1148,7 @@ export function parseSimulationBundleJson(
     throw new Error('数据包中未找到非空的 companies 数组。');
   }
 
-  const datasets: CompanyDataset[] = [];
+  const datasets: LoadedCompanyDataset[] = [];
   const seenIds = new Set<string>();
   for (let i = 0; i < parsed.companies.length; i += 1) {
     const ds = validateAndNormalizeCompanyDataset(parsed.companies[i], i, bundleProv);

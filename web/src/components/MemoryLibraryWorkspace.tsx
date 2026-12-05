@@ -780,7 +780,7 @@ export function MemoryLibraryWorkspace({
                     <span className="dossier-mode-caption">
                       {profileViewMode === 'dossier'
                         ? '按五类业务语义结构化整合 · 点击任意条目查看详情与出处'
-                        : '以企业为中枢呈现五大域主题结构与真实关联链'}
+                        : '基于真实跨主题关联呈现跨阶段关联脉络（不自动断言因果方向）'}
                     </span>
                   </div>
 

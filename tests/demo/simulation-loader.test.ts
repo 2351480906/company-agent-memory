@@ -495,4 +495,77 @@ describe('Local-only simulation JSON loader & strict V1.3 contract validation', 
     expect(resetRes.status).toBe('OK');
     expect(freshClient.listCompanies()).toHaveLength(6);
   });
+
+  it('validates curated_syntheses latest-only policy, enforces changed_at <= generated_at, and invalidates on live mutation', () => {
+    // 1. Valid latest-only (as_of: null) curated_syntheses with exact version pinning & changed_at <= generated_at
+    const validBundle = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true });
+    const validCompanies = validBundle.companies as Record<string, unknown>[];
+    validCompanies[0]!.curated_syntheses = [
+      {
+        as_of: null,
+        generated_at: '2026-06-15T12:00:00.000Z',
+        company_theme: '二期转固后的产线兑现观察',
+        overall_stance: '特种膜材主业稳健，二期产线已完工转固，后续关注产能释放与客户验收节奏。',
+        highlights: ['二期产线已完工转固。'],
+        risks_and_concerns: ['后续产能爬坡进度待跟踪。'],
+        follow_up_focus: [
+          {
+            text: '跟踪二期产线爬坡节奏。',
+            basis_memories: [{ memory_id: 'SIM-MEM-02', version: 2 }],
+          },
+        ],
+        highlight_terms: [{ text: '二期产线已完工转固', tone: 'positive' }],
+        basis_memories: [
+          { memory_id: 'SIM-MEM-01', version: 1 },
+          { memory_id: 'SIM-MEM-02', version: 2 },
+        ],
+      },
+    ];
+    const parsed = parseSimulationBundleJson(JSON.stringify(validBundle));
+    const client = new DemoMemoryClient();
+    client.loadCustomDatasets(parsed.datasets, { dataOrigin: 'synthetic', synthetic: true });
+
+    // Historical as_of ALWAYS derives synthesis live from historical snapshots (SIM-MEM-02@v1 only, never v2 prose!)
+    const histSyn = client.getCompanySynthesis('SIM-ALPHA', '2026-03-20T23:59:59.000Z');
+    expect(histSyn.overall_stance).not.toContain('已完工转固');
+    expect(histSyn.source_memories).toContainEqual({ memory_id: 'SIM-MEM-02', version: 1 });
+    expect(histSyn.source_memories).not.toContainEqual({ memory_id: 'SIM-MEM-02', version: 2 });
+
+    // Latest resolves SIM-MEM-02@v2 and carries highlight_terms
+    const latestSyn = client.getCompanySynthesis('SIM-ALPHA', null);
+    expect(latestSyn.company_theme).toBe('二期转固后的产线兑现观察');
+    expect(latestSyn.source_memories).toContainEqual({ memory_id: 'SIM-MEM-02', version: 2 });
+    expect(latestSyn.highlight_terms?.[0]?.text).toBe('二期产线已完工转固');
+
+    // Manual edit invalidates stale curated_syntheses so synthesis regenerates live
+    client.editMemoryVersion({
+      company_id: 'SIM-ALPHA',
+      memory_id: 'SIM-MEM-01',
+      expected_version: 1,
+      title: '特种膜材主营业务（修订）',
+      impression: '修订后的特种膜材主业印象',
+      body: '修订正文[S1]。',
+      verification_status: 'verified',
+      change_reason: '人工修订测试',
+    });
+    const afterEditSyn = client.getCompanySynthesis('SIM-ALPHA', null);
+    expect(afterEditSyn.overall_stance).not.toBe(latestSyn.overall_stance);
+
+    // 2. Historical curated_syntheses (as_of !== null) MUST be rejected to prevent static future-fact spoilers
+    const spoilerBundle = makeValidBundleObject({ data_origin: 'synthetic', synthetic: true });
+    const spoilerCompanies = spoilerBundle.companies as Record<string, unknown>[];
+    spoilerCompanies[0]!.curated_syntheses = [
+      {
+        as_of: '2026-03-20T23:59:59.000Z',
+        generated_at: '2026-03-20T20:00:00.000Z',
+        company_theme: '历史静态覆盖拒绝测试',
+        overall_stance: '不应允许历史切面使用静态综合观察正文。',
+        highlights: [],
+        risks_and_concerns: [],
+        follow_up_focus: [],
+        basis_memories: [{ memory_id: 'SIM-MEM-01', version: 1 }],
+      },
+    ];
+    expect(() => parseSimulationBundleJson(JSON.stringify(spoilerBundle))).toThrow(/历史回放防剧透策略/);
+  });
 });

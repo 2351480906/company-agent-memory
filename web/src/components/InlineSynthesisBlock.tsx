@@ -1,7 +1,126 @@
-import { useState } from 'react';
-import type { CompanySynthesisView, SynthesisCitationRef } from '../services/memory-client.js';
+import { Fragment, useState, type ReactNode } from 'react';
+import type {
+  CompanySynthesisView,
+  SynthesisCitationRef,
+  SynthesisHighlightTerm,
+} from '../services/memory-client.js';
 import { TOPIC_MAP, VERIFICATION_LABELS } from '../services/taxonomy.js';
 import { ChevronDownIcon, ChevronUpIcon, SynthesisIcon } from './Icons.js';
+
+const LEGACY_INLINE_TOKEN_RE =
+  /(「[^」]+」|【[^】]+】|[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:%|亿元|万元|万|亿|倍|pct))/g;
+
+const VERDICT_ALERT_RE = /(?:争议|退市|摘牌|终止|风险|分歧|待定性|待复核)/;
+
+function toneClassForHighlight(tone: SynthesisHighlightTerm['tone']): string {
+  switch (tone) {
+    case 'positive':
+      return 'synth-hl-positive';
+    case 'risk':
+      return 'synth-hl-risk';
+    case 'tracking':
+      return 'synth-hl-tracking';
+    default:
+      return 'synth-hl-neutral';
+  }
+}
+
+export function renderHighlightedSynthesisText(
+  text: string,
+  highlightTerms?: readonly SynthesisHighlightTerm[],
+) {
+  if (highlightTerms && highlightTerms.length > 0) {
+    // Deduplicate by exact text (first occurrence wins) and scan literal occurrences deterministically
+    // without regex backtracking or XSS risk. Overlapping spans resolve by (earliest start, longest match).
+    const deduped = new Map<string, SynthesisHighlightTerm['tone']>();
+    for (const item of highlightTerms) {
+      if (item.text.trim().length === 0) continue;
+      if (!deduped.has(item.text)) {
+        deduped.set(item.text, item.tone);
+      }
+    }
+
+    const candidates: Array<{
+      start: number;
+      end: number;
+      text: string;
+      tone: SynthesisHighlightTerm['tone'];
+    }> = [];
+    for (const [termText, tone] of deduped.entries()) {
+      let fromIndex = 0;
+      while (fromIndex < text.length) {
+        const idx = text.indexOf(termText, fromIndex);
+        if (idx < 0) break;
+        candidates.push({ start: idx, end: idx + termText.length, text: termText, tone });
+        fromIndex = idx + 1;
+      }
+    }
+
+    if (candidates.length > 0) {
+      candidates.sort((a, b) => {
+        if (a.start !== b.start) return a.start - b.start;
+        return b.end - b.start - (a.end - a.start);
+      });
+
+      const selected: typeof candidates = [];
+      let cursor = 0;
+      for (const c of candidates) {
+        if (c.start < cursor) continue;
+        selected.push(c);
+        cursor = c.end;
+      }
+
+      const nodes: ReactNode[] = [];
+      let pos = 0;
+      let keyIdx = 0;
+      for (const seg of selected) {
+        if (seg.start > pos) {
+          nodes.push(<Fragment key={keyIdx++}>{text.slice(pos, seg.start)}</Fragment>);
+        }
+        nodes.push(
+          <strong key={keyIdx++} className={toneClassForHighlight(seg.tone)}>
+            {text.slice(seg.start, seg.end)}
+          </strong>,
+        );
+        pos = seg.end;
+      }
+      if (pos < text.length) {
+        nodes.push(<Fragment key={keyIdx++}>{text.slice(pos)}</Fragment>);
+      }
+      return nodes;
+    }
+  }
+
+  const parts = text.split(LEGACY_INLINE_TOKEN_RE);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (part.startsWith('「') && part.endsWith('」')) {
+      const inner = part.slice(1, -1);
+      const tone = VERDICT_ALERT_RE.test(inner) ? 'is-alert' : 'is-calm';
+      return (
+        <strong key={idx} className={`synth-hl-verdict ${tone}`}>
+          {inner}
+        </strong>
+      );
+    }
+    if (part.startsWith('【') && part.endsWith('】')) {
+      const inner = part.slice(1, -1);
+      return (
+        <strong key={idx} className="synth-hl-risk">
+          {inner}
+        </strong>
+      );
+    }
+    if (/^[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:%|亿元|万元|万|亿|倍|pct)$/.test(part)) {
+      return (
+        <strong key={idx} className="synth-hl-positive">
+          {part}
+        </strong>
+      );
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
+}
 
 function citationChipTone(ref: SynthesisCitationRef): string {
   if (ref.verification_status === 'disputed') return 'is-disputed';
@@ -53,8 +172,11 @@ export function InlineSynthesisBlock({
             <SynthesisIcon size={12} />
             <span>综合观察</span>
           </span>
+          {synthesis.company_theme && (
+            <span className="inline-synth-theme">{synthesis.company_theme}</span>
+          )}
           <p className="inline-synth-text is-clamped-one" title={synthesis.overall_stance}>
-            {synthesis.overall_stance}
+            {renderHighlightedSynthesisText(synthesis.overall_stance, synthesis.highlight_terms)}
           </p>
           <div className="inline-synth-actions">
             <button
@@ -80,10 +202,15 @@ export function InlineSynthesisBlock({
       ) : (
         <>
           <div className="inline-synth-meta">
-            <span className="inline-synth-tag" title={synthesis.disclaimer}>
-              <SynthesisIcon size={12} />
-              <span>综合观察</span>
-            </span>
+            <div className="inline-synth-meta-left">
+              <span className="inline-synth-tag" title={synthesis.disclaimer}>
+                <SynthesisIcon size={12} />
+                <span>综合观察</span>
+              </span>
+              {synthesis.company_theme && (
+                <span className="inline-synth-theme">{synthesis.company_theme}</span>
+              )}
+            </div>
             <div className="inline-synth-actions">
               {(isLongStance || singleLine) && !expanded && (
                 <button
@@ -109,7 +236,7 @@ export function InlineSynthesisBlock({
           </div>
 
           <p className={`inline-synth-text ${showFullText ? 'is-unclamped' : ''}`}>
-            {synthesis.overall_stance}
+            {renderHighlightedSynthesisText(synthesis.overall_stance, synthesis.highlight_terms)}
           </p>
         </>
       )}

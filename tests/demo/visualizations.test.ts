@@ -22,6 +22,7 @@ import {
   buildAsOfTimelineBarModel,
   buildAttentionSpotlightItems,
   buildCompanyTopicRelationMap,
+  buildCoreCausalChains,
   buildEvolutionDateMilestoneLayout,
   buildEvolutionSwimlaneModel,
   buildEvolutionTimelineLayout,
@@ -849,9 +850,9 @@ describe('Workbench visualization UI interactions', () => {
     expect(within(writeTrack).getByRole('button', { name: /命中更新动作：更新演进 · 事实演进/ })).toBeTruthy();
     expect(within(writeTrack).getByRole('button', { name: /版本链生长：v2→v3/ })).toBeTruthy();
 
-    // Right panel "印象" reuses compact profile overview card
+    // Right panel "印象" shows compact lightweight quick brief instead of heavy coverage bar
     await user.click(within(rightPanel).getByRole('tab', { name: /^印象/ }));
-    expect(within(rightPanel).getByLabelText('单企业记忆覆盖与状态概览')).toBeTruthy();
+    expect(within(rightPanel).getByLabelText('企业记忆轻量速览')).toBeTruthy();
 
     // Right panel "演进" reuses horizontal evolution timeline
     await user.click(within(rightPanel).getByRole('tab', { name: /^演进/ }));
@@ -1302,14 +1303,68 @@ describe('Workbench visualization UI interactions', () => {
     expect(mapModel.totalNodes).toBe(profile.memories.length);
     expect(mapModel.relationEdges.length).toBeGreaterThan(0);
 
-    // Historical cutoff filters out post-cutoff memories cleanly
+    // Historical cutoff rolls back multi-version memories to <= as_of versions cleanly without dropping older versions
     const histProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', '2026-03-20T23:59:59.000Z')!;
     const histMap = buildCompanyTopicRelationMap({
       profile: histProfile,
       memories: profile.memories,
       asOf: '2026-03-20T23:59:59.000Z',
     });
-    expect(histMap.totalNodes).toBeLessThan(mapModel.totalNodes);
+    expect(histMap.totalNodes).toBeLessThanOrEqual(mapModel.totalNodes);
+    expect(
+      [...histMap.leftDomains, ...histMap.rightDomains]
+        .flatMap((d) => d.nodes)
+        .every((n) => n.record.current.changed_at <= '2026-03-20T23:59:59.000Z'),
+    ).toBe(true);
+  });
+
+  it('clusters real related_memory_ids into <= as_of Core Causal Chains ordered from foundation to impact to outcome', () => {
+    const profile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', null)!;
+    const latestChains = buildCoreCausalChains({
+      profile,
+      memories: profile.memories,
+      asOf: null,
+      maxChains: 3,
+    });
+    expect(latestChains.chains.length).toBeGreaterThan(0);
+    expect(latestChains.chains.length).toBeLessThanOrEqual(3);
+
+    // Highest-priority chain anchors on disputed MEM-008 and preserves stage order foundation -> impact -> outcome
+    const primary = latestChains.chains[0]!;
+    expect(primary.tone).toBe('disputed');
+    const stageOrder = ['foundation', 'impact', 'outcome'];
+    const stageIndices = primary.stages.map((s) => stageOrder.indexOf(s.stage));
+    expect(stageIndices).toEqual([...stageIndices].sort((a, b) => a - b));
+    expect(primary.edgePairs.length).toBeGreaterThan(0);
+
+    // Every edge pair in every chain must reflect a real visible related_memory_ids connection
+    const recMap = new Map(profile.memories.map((r) => [r.memory_id, r]));
+    for (const ch of latestChains.chains) {
+      for (const [u, v] of ch.edgePairs) {
+        const ru = recMap.get(u)!;
+        const rv = recMap.get(v)!;
+        const connected =
+          ru.current.related_memory_ids.includes(v) || rv.current.related_memory_ids.includes(u);
+        expect(connected).toBe(true);
+      }
+    }
+
+    // Strict <= as_of isolation: passing full memories with historical cutoff excludes future nodes & edges
+    const cutoff = '2026-03-20T23:59:59.000Z';
+    const histProfile = demoMemoryClient.getCompanyProfile('COMP-XUYANG', cutoff)!;
+    const histChains = buildCoreCausalChains({
+      profile: histProfile,
+      memories: profile.memories,
+      asOf: cutoff,
+    });
+    expect(histChains.totalMemories).toBeLessThan(latestChains.totalMemories);
+    for (const ch of histChains.chains) {
+      for (const st of ch.stages) {
+        for (const node of st.nodes) {
+          expect(node.record.current.changed_at <= cutoff).toBe(true);
+        }
+      }
+    }
   });
 
   it('links Level 1 matrix row hover to company card wall, integrates Level 2 dossier/topic map, and collapses synthesis on chart tabs', async () => {
@@ -1340,9 +1395,17 @@ describe('Workbench visualization UI interactions', () => {
     const modeTabs = within(library).getByRole('tablist', { name: '记忆印象展示模式' });
     await user.click(within(modeTabs).getByRole('tab', { name: '主题关联图谱' }));
     const topicMap = await within(library).findByLabelText('企业记忆主题关联图谱');
-    expect(within(topicMap).getByText('企业记忆中枢')).toBeTruthy();
+    expect(within(topicMap).getByText('核心关联脉络')).toBeTruthy();
 
-    // Clicking a node in the Topic Relation Map opens MemoryDetailDrawer
+    // Clicking a node in the default Core Causal Chains view opens MemoryDetailDrawer
+    const chainNode = within(topicMap).getAllByRole('button', { name: /^图谱节点：/ })[0]!;
+    await user.click(chainNode);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: '关闭记忆详情' }));
+
+    // Switching to 全量主题 reveals the compact capsule overview + center hub
+    await user.click(within(topicMap).getByRole('button', { name: /^全量主题/ }));
+    expect(within(topicMap).getByText('企业记忆中枢')).toBeTruthy();
     const mapNode = within(topicMap).getByRole('button', { name: /图谱节点：主营业务/ });
     await user.click(mapNode);
     expect(await screen.findByRole('dialog')).toBeTruthy();
@@ -1873,8 +1936,10 @@ describe('Workbench visualization UI interactions', () => {
     const brief = await within(library).findByLabelText('企业核心简报');
     expect(within(brief).getByText('AI 建议 · 综合观察派生')).toBeTruthy();
 
-    // Expand underlying archive -> verify tracking_status=null lands in 待明确跟踪状态, NOT 已闭环与阶段归档
+    // Expand underlying archive -> default prose renders 持续跟踪事项汇总; switching to 分项明细 verifies tracking_status=null lands in 待明确跟踪状态, NOT 已闭环与阶段归档
     await user.click(within(library).getByRole('button', { name: /展开底层正式记忆档案/ }));
+    expect(await within(library).findByLabelText('持续跟踪事项汇总')).toBeTruthy();
+    await user.click(within(library).getByRole('button', { name: '分项明细' }));
     expect(await within(library).findByText('待明确跟踪状态')).toBeTruthy();
     expect(within(library).queryByText('已闭环与阶段归档')).toBeNull();
 

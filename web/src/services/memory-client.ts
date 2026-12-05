@@ -254,6 +254,45 @@ export interface SynthesisDimensionView {
   citations: SynthesisCitationRef[];
 }
 
+export interface SynthesisHighlightTerm {
+  text: string;
+  tone?: 'positive' | 'risk' | 'tracking' | 'neutral' | undefined;
+}
+
+export interface CuratedMemoryBasisRef {
+  memory_id: string;
+  version: number;
+}
+
+export interface CuratedFollowUpFocusItem {
+  text: string;
+  /** Optional explicit versioned memory references supporting this follow-up item. */
+  basis_memories?: CuratedMemoryBasisRef[] | undefined;
+}
+
+export interface CuratedSynthesisRecord {
+  /** Strictly null (latest view only). Historical as_of !== null replays ALWAYS derive synthesis live from historical snapshots to prevent future-fact prose spoilers. */
+  as_of: null;
+  /** Strict UTC ISO timestamp when this curated synthesis was authored; must satisfy basis.changed_at <= generated_at for every basis memory. */
+  generated_at: string;
+  /** Concise thematic positioning (e.g. "过会后的上市推进与经营合规性"). */
+  company_theme: string;
+  /** Calm, abstract institutional overall stance (~75-115 chars). */
+  overall_stance: string;
+  /** Optional concise 1-sentence card_stance for Company Card Wall. */
+  card_stance?: string | undefined;
+  /** Abstract positive highlights. */
+  highlights: string[];
+  /** Abstract risks and concerns. */
+  risks_and_concerns: string[];
+  /** Structured follow-up focus points with optional explicit versioned basis_memories. */
+  follow_up_focus: CuratedFollowUpFocusItem[];
+  /** Optional explicit phrases inside overall_stance to subtly highlight. */
+  highlight_terms?: SynthesisHighlightTerm[] | undefined;
+  /** Mandatory non-empty exact (memory_id, version) basis verified active & visible at as_of. */
+  basis_memories: CuratedMemoryBasisRef[];
+}
+
 export interface CompanySynthesisView {
   company_id: string;
   as_of: string | null;
@@ -261,6 +300,10 @@ export interface CompanySynthesisView {
   query_text: string;
   is_derived_non_memory: true;
   disclaimer: string;
+  /** Optional concise thematic anchor displayed beside the 综合观察 pill. */
+  company_theme?: string | undefined;
+  /** Optional curated key phrases inside overall_stance for restrained highlighting. */
+  highlight_terms?: SynthesisHighlightTerm[] | undefined;
   /** Concise 1-sentence derived summary for the Company Card Wall (strictly derived from as_of memories). */
   card_stance: string;
   overall_stance: string;
