@@ -1,7 +1,91 @@
-import { useState } from 'react';
-import type { CompanySynthesisView, SynthesisCitationRef } from '../services/memory-client.js';
+import { Fragment, useState } from 'react';
+import type {
+  CompanySynthesisView,
+  SynthesisCitationRef,
+  SynthesisHighlightTerm,
+} from '../services/memory-client.js';
 import { TOPIC_MAP, VERIFICATION_LABELS } from '../services/taxonomy.js';
 import { ChevronDownIcon, ChevronUpIcon, SynthesisIcon } from './Icons.js';
+
+const LEGACY_INLINE_TOKEN_RE =
+  /(「[^」]+」|【[^】]+】|[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:%|亿元|万元|万|亿|倍|pct))/g;
+
+const VERDICT_ALERT_RE = /(?:争议|退市|摘牌|终止|风险|分歧|待定性|待复核)/;
+
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function toneClassForHighlight(tone: SynthesisHighlightTerm['tone']): string {
+  switch (tone) {
+    case 'positive':
+      return 'synth-hl-positive';
+    case 'risk':
+      return 'synth-hl-risk';
+    case 'tracking':
+      return 'synth-hl-tracking';
+    default:
+      return 'synth-hl-neutral';
+  }
+}
+
+export function renderHighlightedSynthesisText(
+  text: string,
+  highlightTerms?: readonly SynthesisHighlightTerm[],
+) {
+  if (highlightTerms && highlightTerms.length > 0) {
+    const validTerms = highlightTerms
+      .filter((t) => t.text.trim().length > 0 && text.includes(t.text))
+      .sort((a, b) => b.text.length - a.text.length);
+
+    if (validTerms.length > 0) {
+      const toneByText = new Map(validTerms.map((t) => [t.text, t.tone]));
+      const pattern = new RegExp(`(${validTerms.map((t) => escapeRegexLiteral(t.text)).join('|')})`, 'g');
+      const parts = text.split(pattern);
+      return parts.map((part, idx) => {
+        if (!part) return null;
+        if (toneByText.has(part)) {
+          return (
+            <strong key={idx} className={toneClassForHighlight(toneByText.get(part))}>
+              {part}
+            </strong>
+          );
+        }
+        return <Fragment key={idx}>{part}</Fragment>;
+      });
+    }
+  }
+
+  const parts = text.split(LEGACY_INLINE_TOKEN_RE);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (part.startsWith('「') && part.endsWith('」')) {
+      const inner = part.slice(1, -1);
+      const tone = VERDICT_ALERT_RE.test(inner) ? 'is-alert' : 'is-calm';
+      return (
+        <strong key={idx} className={`synth-hl-verdict ${tone}`}>
+          {inner}
+        </strong>
+      );
+    }
+    if (part.startsWith('【') && part.endsWith('】')) {
+      const inner = part.slice(1, -1);
+      return (
+        <strong key={idx} className="synth-hl-risk">
+          {inner}
+        </strong>
+      );
+    }
+    if (/^[+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?(?:%|亿元|万元|万|亿|倍|pct)$/.test(part)) {
+      return (
+        <strong key={idx} className="synth-hl-positive">
+          {part}
+        </strong>
+      );
+    }
+    return <Fragment key={idx}>{part}</Fragment>;
+  });
+}
 
 function citationChipTone(ref: SynthesisCitationRef): string {
   if (ref.verification_status === 'disputed') return 'is-disputed';
@@ -53,8 +137,11 @@ export function InlineSynthesisBlock({
             <SynthesisIcon size={12} />
             <span>综合观察</span>
           </span>
+          {synthesis.company_theme && (
+            <span className="inline-synth-theme">{synthesis.company_theme}</span>
+          )}
           <p className="inline-synth-text is-clamped-one" title={synthesis.overall_stance}>
-            {synthesis.overall_stance}
+            {renderHighlightedSynthesisText(synthesis.overall_stance, synthesis.highlight_terms)}
           </p>
           <div className="inline-synth-actions">
             <button
@@ -80,10 +167,15 @@ export function InlineSynthesisBlock({
       ) : (
         <>
           <div className="inline-synth-meta">
-            <span className="inline-synth-tag" title={synthesis.disclaimer}>
-              <SynthesisIcon size={12} />
-              <span>综合观察</span>
-            </span>
+            <div className="inline-synth-meta-left">
+              <span className="inline-synth-tag" title={synthesis.disclaimer}>
+                <SynthesisIcon size={12} />
+                <span>综合观察</span>
+              </span>
+              {synthesis.company_theme && (
+                <span className="inline-synth-theme">{synthesis.company_theme}</span>
+              )}
+            </div>
             <div className="inline-synth-actions">
               {(isLongStance || singleLine) && !expanded && (
                 <button
@@ -109,7 +201,7 @@ export function InlineSynthesisBlock({
           </div>
 
           <p className={`inline-synth-text ${showFullText ? 'is-unclamped' : ''}`}>
-            {synthesis.overall_stance}
+            {renderHighlightedSynthesisText(synthesis.overall_stance, synthesis.highlight_terms)}
           </p>
         </>
       )}

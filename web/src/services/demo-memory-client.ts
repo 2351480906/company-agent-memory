@@ -21,6 +21,7 @@ import type {
   CompanyOverview,
   CompanyProfileView,
   CompanySynthesisView,
+  CuratedSynthesisRecord,
   LocalSimulationStatus,
   MemoryEventView,
   MemoryRecordView,
@@ -52,6 +53,7 @@ import {
   VERIFICATION_LABELS,
 } from './taxonomy.js';
 import {
+  compareUtcTimestamps,
   escapeMarkdownInline,
   formatMarkdownBlockquote,
   formatMarkdownMemoryBody,
@@ -59,6 +61,10 @@ import {
   isValidReportPeriod,
   validateMemoryEditContent,
 } from './validation.js';
+
+type RuntimeCompanyDataset = CompanyDataset & {
+  curated_syntheses?: CuratedSynthesisRecord[] | undefined;
+};
 
 export class WorkbenchDomainError extends Error {
   readonly code: WorkbenchErrorCode;
@@ -159,7 +165,7 @@ function detectIntent(text: string): 'synthesis' | 'capture' | 'query' {
 
 export class DemoMemoryClient implements MemoryWorkbenchClient {
   readonly mode = 'demo' as const;
-  private datasets: CompanyDataset[];
+  private datasets: RuntimeCompanyDataset[];
   private dynamicSeq = 1;
   private customMeta: {
     label: string;
@@ -180,7 +186,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
   }
 
   loadCustomDatasets(
-    datasets: CompanyDataset[],
+    datasets: RuntimeCompanyDataset[],
     meta?: {
       label?: string;
       scope?: string | null;
@@ -218,7 +224,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     };
   }
 
-  private getDataset(companyId: string): CompanyDataset {
+  private getDataset(companyId: string): RuntimeCompanyDataset {
     return this.datasets.find((item) => item.company.company_id === companyId) ?? this.datasets[0]!;
   }
 
@@ -391,13 +397,19 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
     asOf: string | null,
     queryText = '请结合当前有效长期记忆，生成企业综合研判观察（区分事实、争议、风险假设与信息缺口）。',
   ): CompanySynthesisView {
+    const dataset = this.getDataset(companyId);
     const profile = this.getCompanyProfile(companyId, asOf);
+    const curated = dataset.curated_syntheses?.find((entry) => {
+      if (asOf === null) return entry.as_of === null;
+      return entry.as_of !== null && compareUtcTimestamps(entry.as_of, asOf) === 0;
+    });
     return buildCompanySynthesisFromProfile({
       profile,
       asOf,
       queryText,
       generatedAt: new Date().toISOString(),
       mode: this.mode,
+      curated,
     });
   }
 
@@ -585,6 +597,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
         change_reason: `Agent 依据对话输入自动沉淀更新（默认置为待复核，保留历史版本 v${prev.version}）。`,
       };
       history.unshift(nextSnap);
+    dataset.curated_syntheses = undefined;
 
       const eventId = `EVT-LIVE-${seq}`;
       const evtBase: Omit<MemoryEventView, 'before_snapshot' | 'after_snapshot'> = {
@@ -815,6 +828,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       change_reason: reason || '人工审阅补充与完善（生成不可变新版本）。',
     };
     history.unshift(nextSnap);
+    dataset.curated_syntheses = undefined;
 
     const eventId = `EVT-EDIT-${seq}`;
     const reviewerId = input.reviewer_id?.trim() || 'reviewer-local';
@@ -909,6 +923,7 @@ export class DemoMemoryClient implements MemoryWorkbenchClient {
       change_reason: `人工复核确认核实（依据来源：${anchorSummary}）：${note}`,
     };
     history.unshift(nextSnap);
+    dataset.curated_syntheses = undefined;
 
     // Major-02: Verification confirmation updates verification_status only (not tracking/risk progress and no new independent source),
     // so the accurate V1.3 audit subtype is always 'refine'.

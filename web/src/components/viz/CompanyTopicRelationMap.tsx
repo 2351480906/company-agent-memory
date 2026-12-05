@@ -1,10 +1,14 @@
-import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CompanyProfileView, MemoryRecordView } from '../../services/memory-client.js';
 import {
   buildCompanyTopicRelationMap,
+  buildCoreCausalChains,
+  type CausalChainNode,
+  type CoreCausalChain,
   type TopicMapDomainGroup,
   type TopicMapNode,
 } from '../../services/viz-metrics.js';
+import { ArrowRightIcon } from '../Icons.js';
 import { VizHoverPopover, type VizPopoverBadge, type VizPopoverData } from './VizHoverPopover.js';
 
 interface BoxRect {
@@ -16,12 +20,43 @@ interface BoxRect {
   centerY: number;
 }
 
+function chainToneBadgeClass(tone: CoreCausalChain['tone']): string {
+  switch (tone) {
+    case 'disputed':
+      return 'tone-disputed';
+    case 'risk':
+      return 'tone-risk';
+    case 'tracking':
+      return 'tone-tracking';
+    default:
+      return 'tone-verified';
+  }
+}
+
+function nodeStatusBadgeClass(tone: CausalChainNode['statusTone']): string {
+  switch (tone) {
+    case 'disputed':
+      return 'tone-disputed';
+    case 'risk':
+      return 'tone-risk';
+    case 'tracking':
+      return 'tone-tracking';
+    case 'pending':
+      return 'tone-pending';
+    case 'invalidated':
+      return 'tone-invalidated';
+    default:
+      return 'tone-unverified';
+  }
+}
+
 /**
- * Bilateral Hub-and-Spoke Cognitive Topic Relation Map for Level 2 "记忆印象":
- * - Left wing: 企业基础画像 + 经营与财务特征
- * - Center hub: Current company identity, P0 coverage, and high-signal alert counts
- * - Right wing: 重大事件 + 持续跟踪事项 + 历史审查与工作记录
- * - SVG layer renders calm hub-to-domain branches + real related_memory_ids cross-topic arcs.
+ * Core Causal Storyline Relation View for Level 2 "主题关联图谱":
+ * - Default mode ("传导主线"): Surfaces 2-3 concrete company-specific cross-topic causal storylines
+ *   ("基本面与诱因 -> 关键事件与财务表现 -> 风险定性与后续跟踪") built strictly from real <= as_of
+ *   related_memory_ids edges, showing concrete fact headlines & takeaways directly on each card.
+ * - Optional secondary mode ("全量主题"): Compact single-line capsule overview of all 5 domains
+ *   with on-demand hover relation arcs.
  */
 export function CompanyTopicRelationMap({
   profile,
@@ -34,6 +69,13 @@ export function CompanyTopicRelationMap({
   asOf: string | null;
   onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void;
 }) {
+  const [viewMode, setViewMode] = useState<'chains' | 'overview'>('chains');
+  const [hoveredChainNode, setHoveredChainNode] = useState<{
+    chainId: string;
+    memoryId: string;
+  } | null>(null);
+
+  // Secondary overview mode state
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 0, height: 0 });
   const [boxes, setBoxes] = useState<Record<string, BoxRect>>({});
@@ -42,10 +84,18 @@ export function CompanyTopicRelationMap({
   const [describedId, setDescribedId] = useState<string | null>(null);
   const tooltipId = useId();
 
+  const chainsModel = useMemo(
+    () => buildCoreCausalChains({ profile, memories, asOf, maxChains: 3 }),
+    [profile, memories, asOf],
+  );
+
   const model = useMemo(
     () => buildCompanyTopicRelationMap({ profile, memories, asOf }),
     [profile, memories, asOf],
   );
+
+  const effectiveMode: 'chains' | 'overview' =
+    chainsModel.chains.length > 0 ? viewMode : 'overview';
 
   const measure = useCallback(() => {
     const stage = stageRef.current;
@@ -75,6 +125,7 @@ export function CompanyTopicRelationMap({
   }, []);
 
   useLayoutEffect(() => {
+    if (effectiveMode !== 'overview') return;
     measure();
     const stage = stageRef.current;
     if (!stage) return;
@@ -88,7 +139,7 @@ export function CompanyTopicRelationMap({
       window.removeEventListener('resize', measure);
       observer?.disconnect();
     };
-  }, [measure, model]);
+  }, [measure, effectiveMode, model]);
 
   const highlight = useMemo(() => {
     if (!hoveredId) return null;
@@ -166,7 +217,7 @@ export function CompanyTopicRelationMap({
           </span>
         </div>
 
-        <div className="viz-tmap-nodes">
+        <div className="viz-tmap-nodes is-pill-cloud">
           {domain.nodes.map((node) => {
             const isDimmed = Boolean(highlight && !highlight.nodes.has(node.memoryId));
             const isLit = Boolean(highlight && highlight.nodes.has(node.memoryId));
@@ -186,7 +237,7 @@ export function CompanyTopicRelationMap({
                 type="button"
                 key={node.memoryId}
                 data-tmap-box={`node:${node.memoryId}`}
-                className={`viz-tmap-node ${tone} ${isLit ? 'is-lit' : ''} ${isSelf ? 'is-self' : ''} ${isDimmed ? 'is-dimmed' : ''}`}
+                className={`viz-tmap-node is-capsule ${tone} ${isLit ? 'is-lit' : ''} ${isSelf ? 'is-self' : ''} ${isDimmed ? 'is-dimmed' : ''}`}
                 aria-label={`图谱节点：${node.topicLabel} v${node.version}${node.isDisputed ? ' 存在争议' : ''}${node.isActiveRisk ? ' 活跃风险' : ''}${node.relatedIds.length > 0 ? ` 关联 ${node.relatedIds.length} 项` : ''}`}
                 aria-describedby={describedId === node.memoryId ? tooltipId : undefined}
                 onClick={() => {
@@ -198,23 +249,19 @@ export function CompanyTopicRelationMap({
                 onMouseLeave={clearHover}
                 onBlur={clearHover}
               >
-                <span className="viz-tmap-node-top">
-                  <span className="viz-tmap-node-title">{node.topicLabel}</span>
-                  <span className="viz-tmap-node-meta">
-                    {node.isDisputed && <i className="viz-dot tone-disputed" aria-hidden="true" />}
-                    {node.isActiveRisk && <i className="viz-dot tone-risk" aria-hidden="true" />}
-                    {node.isOpenTracking && !node.isDisputed && !node.isActiveRisk && (
-                      <i className="viz-dot tone-tracking" aria-hidden="true" />
-                    )}
-                    {node.relatedIds.length > 0 && (
-                      <span className="viz-tmap-rel-count" title={`存在 ${node.relatedIds.length} 条关联记忆`}>
-                        联{node.relatedIds.length}
-                      </span>
-                    )}
-                    <span className="viz-tmap-ver">v{node.version}</span>
+                {node.isDisputed && <i className="viz-dot tone-disputed" aria-hidden="true" />}
+                {node.isActiveRisk && !node.isDisputed && (
+                  <i className="viz-dot tone-risk" aria-hidden="true" />
+                )}
+                {node.isOpenTracking && !node.isDisputed && !node.isActiveRisk && (
+                  <i className="viz-dot tone-tracking" aria-hidden="true" />
+                )}
+                <span className="viz-tmap-node-title">{node.topicLabel}</span>
+                {node.relatedIds.length > 0 && (
+                  <span className="viz-tmap-rel-count" title={`存在 ${node.relatedIds.length} 条跨主题关联`}>
+                    联{node.relatedIds.length}
                   </span>
-                </span>
-                <span className="viz-tmap-node-summary">{node.impression}</span>
+                )}
               </button>
             );
           })}
@@ -231,154 +278,288 @@ export function CompanyTopicRelationMap({
     >
       <div className="viz-tmap-head">
         <div className="viz-col-head">
-          <span className="viz-col-title">企业记忆主题关联图谱</span>
+          <span className="viz-col-title">
+            {effectiveMode === 'chains' ? '核心逻辑传导链' : '全量主题胶囊总览'}
+          </span>
           <span className="viz-col-sub">
-            共 {model.totalNodes} 项主题记忆 · {model.relationEdges.length} 条跨主题关联（悬浮高亮关联链，点击直达详情）
+            {effectiveMode === 'chains'
+              ? `基于真实跨主题关联自动提炼 ${chainsModel.chains.length} 条核心主线 · 直观呈现「基本面诱因 → 事件与财务 → 风险跟踪」传导，点击任意卡片查原文`
+              : `共 ${model.totalNodes} 项主题记忆 · ${model.relationEdges.length} 条跨主题关联 · 悬浮胶囊高亮关联线并预览摘要`}
           </span>
         </div>
 
-        <div className="viz-tmap-legend" aria-label="图谱图例">
-          <span className="viz-legend-pair">
-            <i className="viz-dot tone-disputed" aria-hidden="true" />
-            争议
-          </span>
-          <span className="viz-legend-pair">
-            <i className="viz-dot tone-risk" aria-hidden="true" />
-            风险
-          </span>
-          <span className="viz-legend-pair">
-            <i className="viz-dot tone-tracking" aria-hidden="true" />
-            跟踪
-          </span>
-          <span className="viz-legend-pair">
-            <i className="viz-tmap-edge-swatch" aria-hidden="true" />
-            关联记忆
-          </span>
+        <div className="viz-tmap-controls">
+          {chainsModel.chains.length > 0 && (
+            <div className="dossier-mode-switch is-compact" role="group" aria-label="图谱视角切换">
+              <button
+                type="button"
+                className={`dossier-mode-btn ${effectiveMode === 'chains' ? 'is-active' : ''}`}
+                aria-pressed={effectiveMode === 'chains'}
+                onClick={() => {
+                  clearHover();
+                  setViewMode('chains');
+                }}
+              >
+                传导主线 ({chainsModel.chains.length})
+              </button>
+              <button
+                type="button"
+                className={`dossier-mode-btn ${effectiveMode === 'overview' ? 'is-active' : ''}`}
+                aria-pressed={effectiveMode === 'overview'}
+                onClick={() => {
+                  setHoveredChainNode(null);
+                  setViewMode('overview');
+                }}
+              >
+                全量主题 ({model.totalNodes})
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
-      <div className="viz-tmap-stage" ref={stageRef}>
-        {stageSize.width > 0 && stageSize.height > 0 && (
-          <svg
-            className="viz-tmap-svg"
-            width={stageSize.width}
-            height={stageSize.height}
-            viewBox={`0 0 ${stageSize.width} ${stageSize.height}`}
-            aria-hidden="true"
-          >
-            {/* 1. Calm Bezier trunks from Center Hub to each visible domain branch */}
-            {hubBox &&
-              [...model.leftDomains, ...model.rightDomains].map((domain) => {
-                if (domain.nodes.length === 0) return null;
-                const b = boxes[`domain:${domain.category}`];
-                if (!b) return null;
-                const isLeft = domain.side === 'left';
-                const x1 = isLeft ? hubBox.left : hubBox.right;
-                const y1 = hubBox.centerY;
-                const x2 = isLeft ? b.right : b.left;
-                const y2 = b.top + 18;
-                const midX = (x1 + x2) / 2;
-                const d = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
-                return (
-                  <path
-                    key={`trunk-${domain.category}`}
-                    d={d}
-                    fill="none"
-                    stroke="var(--border-strong)"
-                    strokeWidth="1.25"
-                    opacity={highlight ? 0.25 : 0.65}
-                  />
-                );
-              })}
+      {effectiveMode === 'chains' ? (
+        <div className="viz-chain-stack">
+          {chainsModel.chains.map((chain, chainIdx) => {
+            const activeHover =
+              hoveredChainNode && hoveredChainNode.chainId === chain.id
+                ? hoveredChainNode.memoryId
+                : null;
+            const linkedIds = activeHover
+              ? new Set<string>([
+                  activeHover,
+                  ...chain.edgePairs.flatMap(([u, v]) =>
+                    u === activeHover ? [v] : v === activeHover ? [u] : [],
+                  ),
+                ])
+              : null;
 
-            {/* 2. Real related_memory_ids cross-topic relation arcs */}
-            {model.relationEdges.map((edge, idx) => {
-              const a = boxes[`node:${edge.fromId}`];
-              const b = boxes[`node:${edge.toId}`];
-              if (!a || !b) return null;
+            return (
+              <article
+                key={chain.id}
+                className={`viz-chain-card is-${chain.tone}`}
+                aria-label={`传导主线：${chain.title}`}
+                onMouseLeave={() => setHoveredChainNode(null)}
+              >
+                <header className="viz-chain-card-head">
+                  <div className="viz-chain-title-group">
+                    <span className="viz-chain-index">0{chainIdx + 1}</span>
+                    <span className={`status-badge ${chainToneBadgeClass(chain.tone)}`}>
+                      {chain.toneLabel}
+                    </span>
+                    <h4 className="viz-chain-title">{chain.title}</h4>
+                  </div>
+                  <span className="viz-chain-meta">
+                    {chain.nodeIds.length} 项关联记忆 · {chain.edgePairs.length} 条因果联结
+                  </span>
+                </header>
 
-              const isLit = Boolean(highlight && highlight.edges.has(edge.id));
-              const isDimmed = Boolean(highlight && !isLit);
+                <div
+                  className="viz-chain-flow"
+                  data-stage-count={chain.stages.length}
+                >
+                  {chain.stages.map((stageGroup, stIdx) => (
+                    <Fragment key={`${chain.id}-${stageGroup.stage}`}>
+                      <div className={`viz-chain-stage is-${stageGroup.stage}`}>
+                        <div className="viz-chain-stage-head">
+                          <span className="viz-chain-stage-label">{stageGroup.label}</span>
+                          <span className="viz-chain-stage-count">{stageGroup.nodes.length}</span>
+                        </div>
 
-              const aOnLeft = hubBox ? a.centerX < hubBox.centerX : a.centerX < stageSize.width / 2;
-              const bOnLeft = hubBox ? b.centerX < hubBox.centerX : b.centerX < stageSize.width / 2;
+                        <div className="viz-chain-stage-nodes">
+                          {stageGroup.nodes.map((node) => {
+                            const isSelf = activeHover === node.memoryId;
+                            const isLinked = Boolean(linkedIds && linkedIds.has(node.memoryId));
+                            const isDimmed = Boolean(linkedIds && !isLinked);
+                            const nodeTone = node.isDisputed
+                              ? 'is-disputed'
+                              : node.isActiveRisk
+                                ? 'is-risk'
+                                : node.isOpenTracking
+                                  ? 'is-tracking'
+                                  : node.lifecycleStatus === 'invalidated'
+                                    ? 'is-invalidated'
+                                    : '';
+                            return (
+                              <button
+                                type="button"
+                                key={node.memoryId}
+                                className={`viz-chain-node ${nodeTone} ${node.isAnchor ? 'is-anchor' : ''} ${isSelf ? 'is-self' : ''} ${isLinked && !isSelf ? 'is-lit' : ''} ${isDimmed ? 'is-dimmed' : ''}`}
+                                aria-label={`图谱节点：${node.topicLabel} v${node.version} · ${node.title}`}
+                                onMouseEnter={() =>
+                                  setHoveredChainNode({ chainId: chain.id, memoryId: node.memoryId })
+                                }
+                                onFocus={() =>
+                                  setHoveredChainNode({ chainId: chain.id, memoryId: node.memoryId })
+                                }
+                                onBlur={() => setHoveredChainNode(null)}
+                                onClick={() => onOpenMemory(node.record, 0)}
+                              >
+                                <div className="viz-chain-node-top">
+                                  <span className="viz-chain-node-topic">{node.topicLabel}</span>
+                                  {node.statusLabel && (
+                                    <span
+                                      className={`status-badge viz-chain-node-status ${nodeStatusBadgeClass(node.statusTone)}`}
+                                    >
+                                      {node.statusLabel}
+                                    </span>
+                                  )}
+                                </div>
+                                <strong className="viz-chain-node-title">{node.title}</strong>
+                                {node.impression !== node.title && (
+                                  <p className="viz-chain-node-copy">{node.impression}</p>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
 
-              let d: string;
-              if (aOnLeft !== bOnLeft) {
-                // Cross-wing sweeping curve cleanly passing through the hub channel
-                const leftNode = aOnLeft ? a : b;
-                const rightNode = aOnLeft ? b : a;
-                const x1 = leftNode.right;
-                const y1 = leftNode.centerY;
-                const x2 = rightNode.left;
-                const y2 = rightNode.centerY;
-                const midX = (x1 + x2) / 2;
-                const verticalBend = (idx % 2 === 0 ? -1 : 1) * 14;
-                d = `M ${x1} ${y1} C ${midX} ${y1 + verticalBend}, ${midX} ${y2 + verticalBend}, ${x2} ${y2}`;
-              } else {
-                // Same-wing outer gutter arc so it never cuts across node text
-                const x = aOnLeft ? Math.min(a.left, b.left) : Math.max(a.right, b.right);
-                const bow = (aOnLeft ? -1 : 1) * (18 + (idx % 3) * 7);
-                const ctrlX = Math.max(4, Math.min(stageSize.width - 4, x + bow));
-                d = `M ${x} ${a.centerY} C ${ctrlX} ${a.centerY}, ${ctrlX} ${b.centerY}, ${x} ${b.centerY}`;
-              }
+                      {stIdx < chain.stages.length - 1 && (
+                        <div className="viz-chain-arrow" aria-hidden="true">
+                          <ArrowRightIcon size={16} />
+                        </div>
+                      )}
+                    </Fragment>
+                  ))}
+                </div>
+              </article>
+            );
+          })}
 
-              const stroke = edge.isAttention
-                ? 'var(--st-disputed-fg)'
-                : 'var(--accent-slate)';
-
-              return (
-                <path
-                  key={edge.id}
-                  d={d}
-                  fill="none"
-                  stroke={stroke}
-                  strokeWidth={isLit ? 2.2 : 1.35}
-                  strokeDasharray={isLit ? undefined : '4 3'}
-                  opacity={isDimmed ? 0.08 : isLit ? 0.95 : 0.48}
-                />
-              );
-            })}
-          </svg>
-        )}
-
-        <div className="viz-tmap-wing is-left" aria-label="基本盘与经营特征域">
-          {model.leftDomains.map(renderDomainBranch)}
-        </div>
-
-        <div className="viz-tmap-hub-col">
-          <div className="viz-tmap-hub" data-tmap-box="hub">
-            <span className="viz-tmap-hub-kicker">企业记忆中枢</span>
-            <strong className="viz-tmap-hub-name">{model.companyName}</strong>
-            <span className="viz-tmap-hub-sector">{model.sector}</span>
-            <div className="viz-tmap-hub-metrics">
+          {chainsModel.unlinkedCount > 0 && (
+            <div className="viz-chain-footer">
               <span>
-                <b>{model.activeCount}</b> 项记忆
+                另有 {chainsModel.unlinkedCount} 项相对独立的基础档案或单点记录未纳入上述核心传导链
               </span>
-              <span>
-                P0 <b>{model.coreCovered}/{model.coreTotal}</b>
-              </span>
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setViewMode('overview')}
+              >
+                查看全量主题 ({model.totalNodes})
+              </button>
             </div>
-            {(model.disputedCount > 0 || model.riskCount > 0 || model.dataIncomplete) && (
-              <div className="viz-tmap-hub-alerts">
-                {model.disputedCount > 0 && (
-                  <span className="status-badge tone-disputed">争议 {model.disputedCount}</span>
-                )}
-                {model.riskCount > 0 && (
-                  <span className="status-badge tone-risk">风险 {model.riskCount}</span>
-                )}
-                {model.dataIncomplete && (
-                  <span className="status-badge tone-pending">数据不完整</span>
-                )}
+          )}
+        </div>
+      ) : (
+        <div className="viz-tmap-stage" ref={stageRef}>
+          {stageSize.width > 0 && stageSize.height > 0 && (
+            <svg
+              className="viz-tmap-svg"
+              width={stageSize.width}
+              height={stageSize.height}
+              viewBox={`0 0 ${stageSize.width} ${stageSize.height}`}
+              aria-hidden="true"
+            >
+              {hubBox &&
+                [...model.leftDomains, ...model.rightDomains].map((domain) => {
+                  if (domain.nodes.length === 0) return null;
+                  const b = boxes[`domain:${domain.category}`];
+                  if (!b) return null;
+                  const isLeft = domain.side === 'left';
+                  const x1 = isLeft ? hubBox.left : hubBox.right;
+                  const y1 = hubBox.centerY;
+                  const x2 = isLeft ? b.right : b.left;
+                  const y2 = b.top + 18;
+                  const midX = (x1 + x2) / 2;
+                  const d = `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+                  return (
+                    <path
+                      key={`trunk-${domain.category}`}
+                      d={d}
+                      fill="none"
+                      stroke="var(--border-strong)"
+                      strokeWidth="1.25"
+                      opacity={highlight ? 0.2 : 0.6}
+                    />
+                  );
+                })}
+
+              {highlight &&
+                model.relationEdges.map((edge, idx) => {
+                  if (!highlight.edges.has(edge.id)) return null;
+                  const a = boxes[`node:${edge.fromId}`];
+                  const b = boxes[`node:${edge.toId}`];
+                  if (!a || !b) return null;
+
+                  const aOnLeft = hubBox ? a.centerX < hubBox.centerX : a.centerX < stageSize.width / 2;
+                  const bOnLeft = hubBox ? b.centerX < hubBox.centerX : b.centerX < stageSize.width / 2;
+
+                  let d: string;
+                  if (aOnLeft !== bOnLeft) {
+                    const leftNode = aOnLeft ? a : b;
+                    const rightNode = aOnLeft ? b : a;
+                    const x1 = leftNode.right;
+                    const y1 = leftNode.centerY;
+                    const x2 = rightNode.left;
+                    const y2 = rightNode.centerY;
+                    const midX = (x1 + x2) / 2;
+                    const verticalBend = (idx % 2 === 0 ? -1 : 1) * 16;
+                    d = `M ${x1} ${y1} C ${midX} ${y1 + verticalBend}, ${midX} ${y2 + verticalBend}, ${x2} ${y2}`;
+                  } else {
+                    const x = aOnLeft ? Math.min(a.left, b.left) : Math.max(a.right, b.right);
+                    const bow = (aOnLeft ? -1 : 1) * (20 + (idx % 3) * 8);
+                    const ctrlX = Math.max(4, Math.min(stageSize.width - 4, x + bow));
+                    d = `M ${x} ${a.centerY} C ${ctrlX} ${a.centerY}, ${ctrlX} ${b.centerY}, ${x} ${b.centerY}`;
+                  }
+
+                  const stroke = edge.isAttention
+                    ? 'var(--st-disputed-fg)'
+                    : 'var(--accent-slate)';
+
+                  return (
+                    <path
+                      key={edge.id}
+                      d={d}
+                      fill="none"
+                      stroke={stroke}
+                      strokeWidth={2}
+                      opacity={0.92}
+                    />
+                  );
+                })}
+            </svg>
+          )}
+
+          <div className="viz-tmap-wing is-left" aria-label="基本盘与经营特征域">
+            {model.leftDomains.map(renderDomainBranch)}
+          </div>
+
+          <div className="viz-tmap-hub-col">
+            <div className="viz-tmap-hub" data-tmap-box="hub">
+              <span className="viz-tmap-hub-kicker">企业记忆中枢</span>
+              <strong className="viz-tmap-hub-name">{model.companyName}</strong>
+              <span className="viz-tmap-hub-sector">{model.sector}</span>
+              <div className="viz-tmap-hub-metrics">
+                <span>
+                  <b>{model.activeCount}</b> 项记忆
+                </span>
+                <span>
+                  P0 <b>{model.coreCovered}/{model.coreTotal}</b>
+                </span>
               </div>
-            )}
+              {(model.disputedCount > 0 || model.riskCount > 0 || model.dataIncomplete) && (
+                <div className="viz-tmap-hub-alerts">
+                  {model.disputedCount > 0 && (
+                    <span className="status-badge tone-disputed">争议 {model.disputedCount}</span>
+                  )}
+                  {model.riskCount > 0 && (
+                    <span className="status-badge tone-risk">风险 {model.riskCount}</span>
+                  )}
+                  {model.dataIncomplete && (
+                    <span className="status-badge tone-pending">数据不完整</span>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <div className="viz-tmap-wing is-right" aria-label="事件、跟踪与审查域">
+            {model.rightDomains.map(renderDomainBranch)}
           </div>
         </div>
-
-        <div className="viz-tmap-wing is-right" aria-label="事件、跟踪与审查域">
-          {model.rightDomains.map(renderDomainBranch)}
-        </div>
-      </div>
+      )}
 
       <VizHoverPopover id={tooltipId} data={popover} />
     </section>

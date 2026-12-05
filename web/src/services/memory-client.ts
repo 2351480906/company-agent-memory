@@ -254,6 +254,32 @@ export interface SynthesisDimensionView {
   citations: SynthesisCitationRef[];
 }
 
+export interface SynthesisHighlightTerm {
+  text: string;
+  tone?: 'positive' | 'risk' | 'tracking' | 'neutral' | undefined;
+}
+
+export interface CuratedSynthesisRecord {
+  /** null matches latest view (as_of === null); otherwise strict UTC ISO (.000Z) matching an as_of cutoff. */
+  as_of: string | null;
+  /** Concise thematic positioning (e.g. "过会后的上市推进与经营合规性"). */
+  company_theme: string;
+  /** Calm, abstract institutional overall stance (~75-115 chars). */
+  overall_stance: string;
+  /** Optional concise 1-sentence card_stance for Company Card Wall. */
+  card_stance?: string | undefined;
+  /** Abstract positive highlights. */
+  highlights: string[];
+  /** Abstract risks and concerns. */
+  risks_and_concerns: string[];
+  /** Abstract follow-up focus points. */
+  follow_up_focus: string[];
+  /** Optional explicit phrases inside overall_stance to subtly highlight. */
+  highlight_terms?: SynthesisHighlightTerm[] | undefined;
+  /** Formal memory_ids cited as basis at this as_of cutoff. */
+  basis_memory_ids?: string[] | undefined;
+}
+
 export interface CompanySynthesisView {
   company_id: string;
   as_of: string | null;
@@ -261,6 +287,10 @@ export interface CompanySynthesisView {
   query_text: string;
   is_derived_non_memory: true;
   disclaimer: string;
+  /** Optional concise thematic anchor displayed beside the 综合观察 pill. */
+  company_theme?: string | undefined;
+  /** Optional curated key phrases inside overall_stance for restrained highlighting. */
+  highlight_terms?: SynthesisHighlightTerm[] | undefined;
   /** Concise 1-sentence derived summary for the Company Card Wall (strictly derived from as_of memories). */
   card_stance: string;
   overall_stance: string;

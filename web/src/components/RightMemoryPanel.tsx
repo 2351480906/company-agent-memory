@@ -19,6 +19,7 @@ import {
   type LocalPreviewState,
 } from '../services/pdf-upload.js';
 import {
+  isActiveRisk,
   MEMORY_CATEGORIES,
   TOPIC_MAP,
   TOPIC_ORDER,
@@ -27,7 +28,10 @@ import {
 } from '../services/taxonomy.js';
 import {
   applyProfileChartFilter,
+  buildExecutiveBriefModel,
   getVisibleAsOfSelectOptions,
+  isOpenTrackingStatus,
+  type BriefBulletItem,
   type ProfileChartFocus,
 } from '../services/viz-metrics.js';
 import {
@@ -51,12 +55,33 @@ import {
   SourceKindTag,
   type SourceKindFilter,
 } from './SourceProvenanceView.js';
-import { EventActionBadge, FourDimStatusBadges, MemoryCard } from './StatusBadges.js';
+import { EventActionBadge, ExceptionBadges, FourDimStatusBadges, MemoryCard } from './StatusBadges.js';
 import { TurnMemoryTraceCard } from './TurnMemoryTraceCard.js';
 import { LiveMemoryActivityVisual } from './viz/LiveMemoryActivityVisual.js';
-import { CompanyProfileOverviewCard } from './viz/CompanyProfileOverviewCard.js';
 import { EvolutionTimelineRail } from './viz/EvolutionTimelineRail.js';
 import { SourceTrustOverviewBar } from './viz/SourceTrustOverviewBar.js';
+
+function formatPanelProseSentence(text: string): string {
+  const clean = text.trim().replace(/[。；;]+$/, '');
+  return `${clean}。`;
+}
+
+function panelBulletStatusClass(tone: BriefBulletItem['statusTone']): string {
+  switch (tone) {
+    case 'verified':
+      return 'tone-verified';
+    case 'disputed':
+      return 'tone-disputed';
+    case 'risk':
+      return 'tone-risk';
+    case 'tracking':
+      return 'tone-tracking';
+    case 'pending':
+      return 'tone-pending';
+    default:
+      return 'tone-unverified';
+  }
+}
 
 export type PanelMode = 'collapsed' | 'regular' | 'wide';
 export type PanelTab = 'activity' | 'profile' | 'evolution' | 'sources';
@@ -168,6 +193,7 @@ export function RightMemoryPanel({
   const [companySearch, setCompanySearch] = useState('');
   const [showDirectory, setShowDirectory] = useState(false);
   const [catFilter, setCatFilter] = useState<MemoryCategory | 'all'>('all');
+  const [panelMemoryMode, setPanelMemoryMode] = useState<'prose' | 'detail'>('prose');
   const [panelChartFocus, setPanelChartFocus] = useState<ProfileChartFocus>({ kind: 'none' });
   const [memSearch, setMemSearch] = useState('');
   const [showGaps, setShowGaps] = useState(false);
@@ -512,6 +538,7 @@ export function RightMemoryPanel({
   });
 
   const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
+  const panelBrief = buildExecutiveBriefModel(profile, synthesis);
   const visibleEvents =
     actionFilter === 'ALL' ? events : events.filter((evt) => evt.action === actionFilter);
   const dateFilteredEvents = selectedEvolutionDate
@@ -821,22 +848,80 @@ export function RightMemoryPanel({
               </div>
             )}
 
-            <CompanyProfileOverviewCard
-              compact
-              profile={profile}
-              riskStatusUnknown={profile.data_incomplete || Boolean(partialWarning)}
-              focus={panelChartFocus}
-              matchedCount={filteredProfileMemories.length}
-              onChangeFocus={(next) => {
-                setPanelChartFocus(next);
-                if (next.kind === 'category') {
-                  setCatFilter(next.category);
-                } else {
-                  setCatFilter('all');
-                }
-              }}
-              onOpenGaps={() => setShowGaps(true)}
-            />
+            {/* Lightweight Executive Brief (Highlights + Risks & Attention) */}
+            {(panelBrief.highlights.length > 0 || panelBrief.risksAndConcerns.length > 0) && (
+              <section className="panel-card panel-quick-brief" aria-label="企业记忆轻量速览">
+                <div className="panel-quick-brief-head">
+                  <span className="panel-quick-brief-badge">记忆速览</span>
+                  <span className="panel-quick-brief-focus" title={panelBrief.recentFocus}>
+                    重点：{panelBrief.recentFocus}
+                  </span>
+                </div>
+
+                {panelBrief.highlights.length > 0 && (
+                  <div className="panel-quick-brief-group">
+                    <span className="panel-quick-brief-label">核心亮点</span>
+                    <ul className="panel-quick-brief-list">
+                      {panelBrief.highlights.slice(0, 2).map((item) => (
+                        <li key={`p-hi-${item.memoryId}`}>
+                          <button
+                            type="button"
+                            className="panel-quick-brief-item"
+                            aria-label={`速览亮点：${item.text}`}
+                            title={`查看「${item.topicLabel}」详情与原文`}
+                            onClick={() => onOpenMemory(item.record, 0)}
+                          >
+                            <span className="exec-bullet-dot is-positive" aria-hidden="true" />
+                            <span className="panel-quick-brief-text">{item.text}</span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {panelBrief.risksAndConcerns.length > 0 && (
+                  <div className="panel-quick-brief-group">
+                    <span className="panel-quick-brief-label">主要风险与关注</span>
+                    <ul className="panel-quick-brief-list">
+                      {panelBrief.risksAndConcerns.slice(0, 3).map((item) => (
+                        <li key={`p-rk-${item.memoryId}`}>
+                          <button
+                            type="button"
+                            className="panel-quick-brief-item"
+                            aria-label={`速览关注：${item.text}`}
+                            title={`查看「${item.topicLabel}」详情与原文（${item.statusLabel}）`}
+                            onClick={() => onOpenMemory(item.record, 0)}
+                          >
+                            <span className={`exec-bullet-dot is-${item.tone}`} aria-hidden="true" />
+                            <span className="panel-quick-brief-text">
+                              <span
+                                className={`status-badge exec-bullet-status ${panelBulletStatusClass(item.statusTone)}`}
+                              >
+                                {item.statusLabel}
+                              </span>
+                              <span>{item.text}</span>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="panel-quick-brief-foot">
+                  <span>点下方段落任一句可直达原文出处</span>
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={() => onOpenFullLibrary(companyId)}
+                  >
+                    <span>完整速览与脉络</span>
+                    <ChevronRightIcon size={12} />
+                  </button>
+                </div>
+              </section>
+            )}
 
             <div className="compact-filter-bar">
               <input
@@ -845,6 +930,24 @@ export function RightMemoryPanel({
                 value={memSearch}
                 onChange={(e) => setMemSearch(e.target.value)}
               />
+              <div className="dossier-mode-switch is-compact" role="group" aria-label="右侧记忆阅读模式">
+                <button
+                  type="button"
+                  className={`dossier-mode-btn ${panelMemoryMode === 'prose' ? 'is-active' : ''}`}
+                  aria-pressed={panelMemoryMode === 'prose'}
+                  onClick={() => setPanelMemoryMode('prose')}
+                >
+                  段落
+                </button>
+                <button
+                  type="button"
+                  className={`dossier-mode-btn ${panelMemoryMode === 'detail' ? 'is-active' : ''}`}
+                  aria-pressed={panelMemoryMode === 'detail'}
+                  onClick={() => setPanelMemoryMode('detail')}
+                >
+                  明细
+                </button>
+              </div>
               <button type="button" className="outline-button" onClick={onExportProfile}>
                 <DownloadIcon size={13} />
                 <span>导出画像</span>
@@ -892,17 +995,62 @@ export function RightMemoryPanel({
                     <h3 className="memory-group-title">{cat.label}</h3>
                     <span className="memory-group-count">{items.length}</span>
                   </div>
-                  <div className="memory-group-card">
-                    {items.map((rec) => (
-                      <MemoryCard
-                        key={rec.memory_id}
-                        record={rec}
-                        highlighted={highlightedSet.has(rec.memory_id)}
-                        pulsed={pulsedMemoryId === rec.memory_id}
-                        onOpen={() => onOpenMemory(rec, 0)}
-                      />
-                    ))}
-                  </div>
+                  {panelMemoryMode === 'prose' ? (
+                    <div className="memory-group-card is-prose-card">
+                      <p className="panel-prose-para">
+                        {items.map((rec) => {
+                          const snap = rec.current;
+                          const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+                          const impression = snap.impression ?? snap.title;
+                          const needsBadge =
+                            snap.verification_status !== 'verified' ||
+                            snap.lifecycle_status === 'invalidated' ||
+                            isActiveRisk(snap.memory_type, snap.risk_status) ||
+                            isOpenTrackingStatus(snap.tracking_status);
+                          const toneClasses = [
+                            snap.verification_status === 'disputed' ? 'is-disputed' : '',
+                            isActiveRisk(snap.memory_type, snap.risk_status) ? 'is-risk' : '',
+                            snap.lifecycle_status === 'invalidated' ? 'is-invalidated' : '',
+                            highlightedSet.has(rec.memory_id) ? 'is-highlighted' : '',
+                            pulsedMemoryId === rec.memory_id ? 'is-pulsed' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ');
+                          return (
+                            <button
+                              type="button"
+                              key={rec.memory_id}
+                              aria-label={`${topicLabel}：${impression}`}
+                              title={`「${topicLabel} · v${snap.version}」点击查看详情与原文出处`}
+                              className={`dossier-prose-clause panel-prose-clause ${toneClasses}`}
+                              onClick={() => onOpenMemory(rec, 0)}
+                            >
+                              <span className="dossier-prose-text">
+                                {formatPanelProseSentence(impression)}
+                              </span>
+                              {needsBadge && (
+                                <span className="dossier-prose-inline-badge">
+                                  <ExceptionBadges snapshot={snap} />
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="memory-group-card">
+                      {items.map((rec) => (
+                        <MemoryCard
+                          key={rec.memory_id}
+                          record={rec}
+                          highlighted={highlightedSet.has(rec.memory_id)}
+                          pulsed={pulsedMemoryId === rec.memory_id}
+                          onOpen={() => onOpenMemory(rec, 0)}
+                        />
+                      ))}
+                    </div>
+                  )}
                 </section>
               );
             })}

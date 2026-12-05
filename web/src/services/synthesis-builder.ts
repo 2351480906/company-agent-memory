@@ -8,9 +8,11 @@
 import type {
   CompanyProfileView,
   CompanySynthesisView,
+  CuratedSynthesisRecord,
   MemorySnapshotView,
   SynthesisCitationRef,
   SynthesisDimensionView,
+  SynthesisHighlightTerm,
 } from './memory-client.js';
 import {
   CATEGORY_MAP,
@@ -37,6 +39,20 @@ function snapSummary(snap: MemorySnapshotView): string {
   return (snap.impression ?? snap.title).replace(/[。；;]+$/, '');
 }
 
+function stripBracketPrefix(text: string): string {
+  return text
+    .replace(/^【[^】]+】\s*/, '')
+    .replace(/^(?:独立风险观察|核心风险|风险跟踪|风险盯防|监管关注)[:：]\s*/, '')
+    .trim();
+}
+
+function firstShortClause(text: string, maxChars: number): string {
+  const clean = stripBracketPrefix(text).replace(/[。；;]+$/, '').trim();
+  const firstPart = clean.split(/[，；;]|(?<!\d),(?!\d)/)[0]?.trim() || clean;
+  if (firstPart.length <= maxChars) return firstPart;
+  return `${firstPart.slice(0, maxChars - 1)}…`;
+}
+
 function clampSentence(text: string, maxChars: number): string {
   const normalized = text.replace(/[。；;]+$/, '');
   if (normalized.length <= maxChars) return `${normalized}。`;
@@ -49,8 +65,9 @@ export function buildCompanySynthesisFromProfile(params: {
   queryText: string;
   generatedAt: string;
   mode: 'demo' | 'production';
+  curated?: CuratedSynthesisRecord | undefined;
 }): CompanySynthesisView {
-  const { profile, asOf, queryText, generatedAt, mode } = params;
+  const { profile, asOf, queryText, generatedAt, mode, curated } = params;
   const activeSnaps = profile.memories.map((rec) => rec.current);
   const byCategory = (cat: MemorySnapshotView['memory_category']) =>
     activeSnaps.filter((snap) => snap.memory_category === cat);
@@ -95,6 +112,171 @@ export function buildCompanySynthesisFromProfile(params: {
     (s) => s.verification_status === 'unverified' || s.verification_status === 'pending',
   );
   const nonRiskTrackSnaps = trackSnaps.filter((s) => s.memory_type !== 'risk');
+
+  const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
+  const otherGaps = profile.information_gaps.filter((g) => !g.is_core_p0).slice(0, 6);
+  const gapTexts = [
+    ...p0Gaps.map((g) => `[核心 P0 缺口] ${CATEGORY_MAP[g.category].shortLabel} · ${g.label}：暂无足够资料`),
+    ...otherGaps.map((g) => `[待补充主题] ${CATEGORY_MAP[g.category].shortLabel} · ${g.label}`),
+  ];
+
+  // Build concise card_stance purely from as_of-visible snapshots (no future facts)
+  const cardParts: string[] = [];
+  if (finSnaps[0]) {
+    cardParts.push(snapSummary(finSnaps[0]));
+  } else if (profileSnaps[0]) {
+    cardParts.push(snapSummary(profileSnaps[0]));
+  }
+  if (disputedSnaps[0]) {
+    cardParts.push(`${TOPIC_MAP[disputedSnaps[0].topic_key]?.label ?? '关键口径'}存疑`);
+  } else if (activeRiskSnaps[0]) {
+    cardParts.push(snapSummary(activeRiskSnaps[0]));
+  } else if (unclassifiedRiskSnaps[0]) {
+    cardParts.push(`${snapSummary(unclassifiedRiskSnaps[0])}（风险状态待补充）`);
+  } else if (unverifiedOrPendingSnaps[0]) {
+    cardParts.push(snapSummary(unverifiedOrPendingSnaps[0]));
+  } else if (closedRiskSnaps[0]) {
+    cardParts.push('历史合规线索复测闭环');
+  } else if (profileSnaps[1]) {
+    cardParts.push(snapSummary(profileSnaps[1]));
+  }
+  const fallbackCardStance =
+    cardParts.length > 0
+      ? clampSentence(cardParts.join('；'), 44)
+      : '当前截止时点已沉淀基础档案，核心财务与跟踪记忆待补充。';
+
+  // Curated as_of-isolated institutional synthesis path (only active when validated curated entry matches asOf)
+  if (curated) {
+    const snapById = new Map(activeSnaps.map((s) => [s.memory_id, s]));
+    const basisSnaps = (curated.basis_memory_ids ?? [])
+      .map((id) => snapById.get(id))
+      .filter((s): s is MemorySnapshotView => s !== undefined);
+
+    const curatedHighlightSnaps = basisSnaps.filter(
+      (s) =>
+        (s.memory_category === 'company_profile' || s.memory_category === 'financial_characteristics') &&
+        s.verification_status === 'verified',
+    );
+    const curatedRiskSnaps = basisSnaps.filter(
+      (s) =>
+        s.memory_type === 'risk' ||
+        s.verification_status === 'disputed' ||
+        s.verification_status === 'pending' ||
+        s.verification_status === 'unverified' ||
+        s.memory_category === 'major_event' ||
+        s.topic_key === 'concentration_dependence' ||
+        s.topic_key === 'profitability' ||
+        s.topic_key === 'cash_flow',
+    );
+    const curatedFollowupSnaps = basisSnaps.filter(
+      (s) => s.memory_category === 'tracking_issue' || s.memory_category === 'review_record',
+    );
+
+    const hiCitations = collectRefs(
+      curatedHighlightSnaps.length > 0
+        ? curatedHighlightSnaps
+        : [...profileSnaps.slice(0, 2), ...finSnaps.slice(0, 2)],
+    );
+    const riskCitations = collectRefs(
+      curatedRiskSnaps.length > 0
+        ? curatedRiskSnaps
+        : [
+            ...disputedSnaps,
+            ...activeRiskSnaps,
+            ...unclassifiedRiskSnaps,
+            ...unverifiedOrPendingSnaps.slice(0, 2),
+          ],
+    );
+    const followupCitations = collectRefs(
+      curatedFollowupSnaps.length > 0 ? curatedFollowupSnaps : [...trackSnaps, ...reviewSnaps],
+    );
+    // Ensure all basis snapshots and caution snapshots are recorded in source_memories
+    collectRefs(basisSnaps);
+    collectRefs(cautionSnaps);
+
+    const curatedDimensions: SynthesisDimensionView[] = [
+      {
+        key: 'highlights',
+        title: '核心亮点',
+        summary:
+          curated.highlights.length > 0
+            ? curated.highlights.join(' ')
+            : '当前截止时点已沉淀基础经营与画像信息。',
+        highlights: curated.highlights,
+        citations: hiCitations,
+      },
+      {
+        key: 'risks_and_concerns',
+        title: '主要风险与关注',
+        summary:
+          curated.risks_and_concerns.length > 0
+            ? curated.risks_and_concerns.join(' ')
+            : '当前截止时点暂未发现未决争议或活跃风险。',
+        highlights: curated.risks_and_concerns,
+        citations: riskCitations,
+      },
+      {
+        key: 'follow_up_focus',
+        title: '后续关注重点',
+        summary:
+          curated.follow_up_focus.length > 0
+            ? curated.follow_up_focus.join(' ')
+            : '建议结合后续定期报告与披露文件持续观察。',
+        highlights: curated.follow_up_focus,
+        citations: followupCitations,
+      },
+    ];
+
+    if (reviewSnaps.length > 0) {
+      curatedDimensions.push({
+        key: 'review_and_followup',
+        title: '审查底稿与核查衔接',
+        summary: reviewSnaps.map(snapSummary).join('；') + '。',
+        highlights: reviewSnaps.map((s) => `${s.work_time ?? '近期'}：${snapSummary(s)}`),
+        citations: collectRefs(reviewSnaps),
+      });
+    }
+
+    const curatedFollowups: string[] = [];
+    for (let i = 0; i < curated.follow_up_focus.length; i += 1) {
+      const text = curated.follow_up_focus[i]!;
+      const refSnap = curatedFollowupSnaps[i] ?? trackSnaps[i] ?? activeRiskSnaps[i];
+      if (refSnap) {
+        collectRefs([refSnap]);
+        curatedFollowups.push(
+          `${text.replace(/[。；;]+$/, '')}（${refSnap.memory_id}@v${refSnap.version}）。`,
+        );
+      } else {
+        curatedFollowups.push(text.endsWith('。') ? text : `${text}。`);
+      }
+    }
+
+    return {
+      company_id: profile.company.company_id,
+      as_of: asOf,
+      generated_at: generatedAt,
+      query_text: queryText,
+      is_derived_non_memory: true,
+      disclaimer:
+        mode === 'demo'
+          ? '按需生成的第六类派生综合分析，非正式长期记忆；不写入正式记忆库与演进记录，不自动新增风险或修改任何核验/风险状态。当前为前端预联调版本，未接入真实大模型。'
+          : '按需生成的第六类派生综合分析，非正式长期记忆；不写入正式记忆库与演进记录，不自动新增风险或修改任何核验/风险状态。',
+      company_theme: curated.company_theme,
+      ...(curated.highlight_terms && curated.highlight_terms.length > 0
+        ? { highlight_terms: curated.highlight_terms }
+        : {}),
+      card_stance: curated.card_stance ?? fallbackCardStance,
+      overall_stance: curated.overall_stance,
+      dimensions: curatedDimensions,
+      caution_memories: cautionMemories,
+      information_gaps: gapTexts,
+      followup_directions: curatedFollowups,
+      source_memories: Array.from(citedMap.values()).map((ref) => ({
+        memory_id: ref.memory_id,
+        version: ref.version,
+      })),
+    };
+  }
 
   const dimensions: SynthesisDimensionView[] = [
     {
@@ -194,91 +376,114 @@ export function buildCompanySynthesisFromProfile(params: {
     },
   ];
 
-  const p0Gaps = profile.information_gaps.filter((g) => g.is_core_p0);
-  const otherGaps = profile.information_gaps.filter((g) => !g.is_core_p0).slice(0, 6);
-  const gapTexts = [
-    ...p0Gaps.map((g) => `[核心 P0 缺口] ${CATEGORY_MAP[g.category].shortLabel} · ${g.label}：暂无足够资料`),
-    ...otherGaps.map((g) => `[待补充主题] ${CATEGORY_MAP[g.category].shortLabel} · ${g.label}`),
-  ];
+  // Build restrained, institutional, 2-sentence fallback overall_stance purely from as_of-visible snapshots
+  const openNonRiskTrackSnaps = nonRiskTrackSnaps.filter(
+    (s) =>
+      s.tracking_status === 'pending' ||
+      s.tracking_status === 'in_progress' ||
+      s.tracking_status === 'waiting' ||
+      s.tracking_status === 'monitoring',
+  );
+  const terminatedTrackSnaps = trackSnaps.filter((s) => s.tracking_status === 'terminated');
+  const hasDelisting = activeSnaps.some((s) =>
+    /(?:强制退市|终止上市|已摘牌|摘牌退市)/.test(`${s.title} ${s.impression ?? ''}`),
+  );
+  const hasCoreBase = profileSnaps.length + finSnaps.length >= 4;
 
-  // Build overall_stance purely from as_of-visible snapshots
-  const stanceSegments: string[] = [];
-  const baseLead = [...profileSnaps.slice(0, 1), ...finSnaps.slice(0, 1)].map(snapSummary);
-  if (baseLead.length > 0) {
-    stanceSegments.push(baseLead.join('，'));
-  } else {
-    stanceSegments.push(`${profile.company.name}在当前截止时点下的基础画像与财务记忆有限`);
-  }
-
-  const eventHighlights = eventSnaps
-    .filter((s) => s.verification_status === 'verified')
-    .slice(0, 1)
-    .map(snapSummary);
-  if (eventHighlights.length > 0) {
-    stanceSegments.push(`重大事项方面：${eventHighlights[0]}`);
-  }
-
-  const alertClauses: string[] = [];
-  for (const s of disputedSnaps.slice(0, 2)) {
-    alertClauses.push(`${TOPIC_MAP[s.topic_key]?.label ?? s.topic_key}存在争议：${snapSummary(s)}`);
-  }
-  for (const s of nonRiskTrackSnaps.slice(0, 1)) {
-    alertClauses.push(snapSummary(s));
-  }
-  for (const s of activeRiskSnaps.slice(0, 2)) {
-    alertClauses.push(`风险跟踪：${snapSummary(s)}`);
-  }
-  for (const s of unclassifiedRiskSnaps.slice(0, 2)) {
-    alertClauses.push(`风险状态待补充：${snapSummary(s)}`);
-  }
-  for (const s of unverifiedOrPendingSnaps
-    .filter((item) => item.memory_type !== 'risk')
-    .slice(0, 2)) {
-    alertClauses.push(snapSummary(s));
-  }
-
-  if (alertClauses.length > 0) {
-    stanceSegments.push(`当前重点关注：${alertClauses.join('；')}`);
+  // 1. Calm thematic anchor (shown beside 综合观察 tag)
+  let companyTheme: string;
+  if (disputedSnaps.length > 0) {
+    companyTheme = '多源口径分歧核验与风险跟踪';
+  } else if (hasDelisting) {
+    companyTheme = '历史强制退市复盘与合规归档';
+  } else if (terminatedTrackSnaps.length > 0 && activeRiskSnaps.length > 0) {
+    companyTheme = '重大事项终止后的存量风险跟踪';
+  } else if (activeRiskSnaps.length > 0 && hasCoreBase) {
+    companyTheme = '主业经营稳健与合规风险核查';
+  } else if (activeRiskSnaps.length > 0) {
+    companyTheme = '存在未闭环风险的审慎观察';
+  } else if (unclassifiedRiskSnaps.length > 0) {
+    companyTheme = '待定性风险线索的进一步核查';
+  } else if (openNonRiskTrackSnaps.length > 0) {
+    companyTheme = '经营态势平稳与重点事项推进';
   } else if (closedRiskSnaps.length > 0) {
-    stanceSegments.push(`历史风险线索已闭环（${snapSummary(closedRiskSnaps[0]!)}），暂未发现未决争议或活跃风险`);
+    companyTheme = '历史风险已闭环的平稳经营态势';
+  } else if (unverifiedOrPendingSnaps.length > 0) {
+    companyTheme = '基础经营平稳与待复核事项核验';
   } else {
-    stanceSegments.push('当前截止时点无未决争议或活跃风险跟踪');
+    companyTheme = '整体经营态势平稳';
   }
 
-  if (p0Gaps.length > 0) {
-    const gapNames = p0Gaps
-      .slice(0, 3)
-      .map((g) => g.label)
-      .join('、');
-    stanceSegments.push(`核心信息缺口仍涉及${gapNames}等 ${p0Gaps.length} 项`);
+  // 2. Sentence 1: concise foundation from verified profile + financial lead
+  const verifiedProfileLead =
+    profileSnaps.find((s) => s.topic_key === 'main_business' && s.verification_status === 'verified') ??
+    profileSnaps.find((s) => s.topic_key === 'industry_position' && s.verification_status === 'verified') ??
+    profileSnaps.find((s) => s.verification_status === 'verified') ??
+    profileSnaps[0];
+  const verifiedFinLead =
+    finSnaps.find((s) => s.topic_key === 'revenue_performance' && s.verification_status === 'verified') ??
+    finSnaps.find((s) => s.topic_key === 'profitability' && s.verification_status === 'verified') ??
+    finSnaps.find((s) => s.verification_status === 'verified');
+
+  const baseClauses: string[] = [];
+  if (verifiedProfileLead) {
+    baseClauses.push(firstShortClause(snapSummary(verifiedProfileLead), 28));
+  }
+  if (verifiedFinLead) {
+    baseClauses.push(firstShortClause(snapSummary(verifiedFinLead), 28));
+  }
+  const sentence1 =
+    baseClauses.length > 0
+      ? `公司${baseClauses.join('，')}。`
+      : `${profile.company.name}当前基础画像与经营资料仍在持续沉淀中。`;
+
+  // 3. Sentence 2: restrained written assessment of primary focus & boundary
+  const primaryFocus =
+    disputedSnaps[0] ??
+    activeRiskSnaps[0] ??
+    unclassifiedRiskSnaps[0] ??
+    terminatedTrackSnaps[0] ??
+    openNonRiskTrackSnaps[0] ??
+    unverifiedOrPendingSnaps[0];
+
+  const fallbackHighlightTerms: SynthesisHighlightTerm[] = [];
+  let sentence2: string;
+  if (primaryFocus) {
+    const focusPhrase = firstShortClause(primaryFocus.title || snapSummary(primaryFocus), 22);
+    if (primaryFocus.verification_status === 'disputed') {
+      sentence2 = `当前存在多源口径分歧，须优先核验${focusPhrase}相关证据边界。`;
+      fallbackHighlightTerms.push({ text: '多源口径分歧', tone: 'risk' });
+      fallbackHighlightTerms.push({ text: focusPhrase, tone: 'risk' });
+    } else if (hasDelisting) {
+      sentence2 = `公司已触及强制退市情形，${focusPhrase}已转入历史合规复盘。`;
+      fallbackHighlightTerms.push({ text: '强制退市', tone: 'risk' });
+      fallbackHighlightTerms.push({ text: focusPhrase, tone: 'risk' });
+    } else if (isActiveRisk(primaryFocus.memory_type, primaryFocus.risk_status)) {
+      sentence2 = `当前仍存在未闭环风险，${focusPhrase}及后续核查进展仍需持续关注。`;
+      fallbackHighlightTerms.push({ text: '未闭环风险', tone: 'risk' });
+      fallbackHighlightTerms.push({ text: focusPhrase, tone: 'risk' });
+    } else if (primaryFocus.tracking_status === 'terminated') {
+      sentence2 = `前期核心事项已终止，后续重点转向${focusPhrase}及存量影响评估。`;
+      fallbackHighlightTerms.push({ text: focusPhrase, tone: 'tracking' });
+    } else if (
+      primaryFocus.verification_status === 'pending' ||
+      primaryFocus.verification_status === 'unverified'
+    ) {
+      sentence2 = `当前无未决争议或活跃风险，但${focusPhrase}尚待后续披露进一步复核。`;
+      fallbackHighlightTerms.push({ text: focusPhrase, tone: 'tracking' });
+    } else {
+      sentence2 = `整体态势相对稳健，后续持续跟踪${focusPhrase}的落实进展。`;
+      fallbackHighlightTerms.push({ text: focusPhrase, tone: 'tracking' });
+    }
+  } else if (closedRiskSnaps.length > 0) {
+    sentence2 = '当前引用记忆均已核实，前期风险线索已闭环，当前无未决争议或活跃风险。';
+    fallbackHighlightTerms.push({ text: '已闭环', tone: 'positive' });
+  } else {
+    sentence2 = '当前引用记忆均已核实，当前无未决争议或活跃风险。';
+    fallbackHighlightTerms.push({ text: '均已核实', tone: 'positive' });
   }
 
-  const overallStance = `${stanceSegments.join('；')}。`;
-
-  // Build concise card_stance purely from as_of-visible snapshots (no future facts)
-  const cardParts: string[] = [];
-  if (finSnaps[0]) {
-    cardParts.push(snapSummary(finSnaps[0]));
-  } else if (profileSnaps[0]) {
-    cardParts.push(snapSummary(profileSnaps[0]));
-  }
-  if (disputedSnaps[0]) {
-    cardParts.push(`${TOPIC_MAP[disputedSnaps[0].topic_key]?.label ?? '关键口径'}存疑`);
-  } else if (activeRiskSnaps[0]) {
-    cardParts.push(snapSummary(activeRiskSnaps[0]));
-  } else if (unclassifiedRiskSnaps[0]) {
-    cardParts.push(`${snapSummary(unclassifiedRiskSnaps[0])}（风险状态待补充）`);
-  } else if (unverifiedOrPendingSnaps[0]) {
-    cardParts.push(snapSummary(unverifiedOrPendingSnaps[0]));
-  } else if (closedRiskSnaps[0]) {
-    cardParts.push('历史合规线索复测闭环');
-  } else if (profileSnaps[1]) {
-    cardParts.push(snapSummary(profileSnaps[1]));
-  }
-  const cardStance =
-    cardParts.length > 0
-      ? clampSentence(cardParts.join('；'), 44)
-      : '当前截止时点已沉淀基础档案，核心财务与跟踪记忆待补充。';
+  const overallStance = `${sentence1}${sentence2}`;
 
   // Build followups where EVERY single item traces directly to an as_of-available memory_id@version or P0 gap
   const followups: string[] = [];
@@ -340,7 +545,9 @@ export function buildCompanySynthesisFromProfile(params: {
       mode === 'demo'
         ? '按需生成的第六类派生综合分析，非正式长期记忆；不写入正式记忆库与演进记录，不自动新增风险或修改任何核验/风险状态。当前为前端预联调版本，未接入真实大模型。'
         : '按需生成的第六类派生综合分析，非正式长期记忆；不写入正式记忆库与演进记录，不自动新增风险或修改任何核验/风险状态。',
-    card_stance: cardStance,
+    company_theme: companyTheme,
+    ...(fallbackHighlightTerms.length > 0 ? { highlight_terms: fallbackHighlightTerms } : {}),
+    card_stance: fallbackCardStance,
     overall_stance: overallStance,
     dimensions,
     caution_memories: cautionMemories,

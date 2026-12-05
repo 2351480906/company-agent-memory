@@ -9,6 +9,7 @@ import type {
   AsOfPreset,
   CompanyOverview,
   CompetingHypothesisView,
+  CuratedSynthesisRecord,
   DisputeSideView,
   LocalSimulationStatus,
   MemoryEventView,
@@ -19,6 +20,7 @@ import type {
   SourceDocumentView,
   SourceRefView,
   SourceSegmentView,
+  SynthesisHighlightTerm,
 } from './memory-client.js';
 import {
   CATEGORY_MAP,
@@ -52,8 +54,12 @@ import {
 export type { LocalSimulationStatus };
 export { classifySourceProvenance, getSourceProvenancePrefix };
 
+export type LoadedCompanyDataset = CompanyDataset & {
+  curated_syntheses?: CuratedSynthesisRecord[] | undefined;
+};
+
 export interface ParsedSimulationBundle {
-  datasets: CompanyDataset[];
+  datasets: LoadedCompanyDataset[];
   label: string;
   scope: string | null;
   complianceNotice: string | null;
@@ -414,11 +420,112 @@ function normalizeQuickAsks(
   return buildFallbackProfileQuickAsks(company, histories);
 }
 
+const VALID_HIGHLIGHT_TONES = new Set<NonNullable<SynthesisHighlightTerm['tone']>>([
+  'positive',
+  'risk',
+  'tracking',
+  'neutral',
+]);
+
+function parseCuratedSyntheses(
+  raw: unknown,
+  memoryHistories: Record<string, MemorySnapshotView[]>,
+  fieldPath: string,
+): CuratedSynthesisRecord[] | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (!Array.isArray(raw)) {
+    throw new Error(`精选综合观察 curated_syntheses 必须为数组：${fieldPath}`);
+  }
+  const seenKeys = new Set<string>();
+  const records: CuratedSynthesisRecord[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const p = `${fieldPath}[${i}]`;
+    const item = raw[i];
+    if (!isRecord(item)) {
+      throw new Error(`精选综合观察条目必须为对象：${p}`);
+    }
+    const asOf =
+      item.as_of === null || item.as_of === undefined
+        ? null
+        : asUtcTimestamp(item.as_of, `${p}.as_of`);
+    const dedupeKey = asOf ?? '__LATEST__';
+    if (seenKeys.has(dedupeKey)) {
+      throw new Error(`精选综合观察存在重复 as_of 节点：${p}.as_of=${dedupeKey}`);
+    }
+    seenKeys.add(dedupeKey);
+
+    const companyTheme = asNonEmptyString(item.company_theme, `${p}.company_theme`);
+    const overallStance = asNonEmptyString(item.overall_stance, `${p}.overall_stance`);
+    const cardStance =
+      item.card_stance === undefined || item.card_stance === null
+        ? undefined
+        : asNonEmptyString(item.card_stance, `${p}.card_stance`);
+    const highlights = asStringArray(item.highlights ?? [], `${p}.highlights`);
+    const risksAndConcerns = asStringArray(item.risks_and_concerns ?? [], `${p}.risks_and_concerns`);
+    const followUpFocus = asStringArray(item.follow_up_focus ?? [], `${p}.follow_up_focus`);
+
+    let highlightTerms: SynthesisHighlightTerm[] | undefined;
+    if (item.highlight_terms !== undefined) {
+      if (!Array.isArray(item.highlight_terms)) {
+        throw new Error(`highlight_terms 必须为数组：${p}.highlight_terms`);
+      }
+      highlightTerms = item.highlight_terms.map((ht, hIdx) => {
+        const hp = `${p}.highlight_terms[${hIdx}]`;
+        if (!isRecord(ht)) throw new Error(`highlight_terms 条目必须为对象：${hp}`);
+        const text = asNonEmptyString(ht.text, `${hp}.text`);
+        let tone: SynthesisHighlightTerm['tone'];
+        if (ht.tone !== undefined) {
+          if (
+            typeof ht.tone !== 'string' ||
+            !VALID_HIGHLIGHT_TONES.has(ht.tone as NonNullable<SynthesisHighlightTerm['tone']>)
+          ) {
+            throw new Error(`highlight_terms.tone 无效：${hp}.tone`);
+          }
+          tone = ht.tone as NonNullable<SynthesisHighlightTerm['tone']>;
+        }
+        return { text, ...(tone ? { tone } : {}) };
+      });
+    }
+
+    let basisMemoryIds: string[] | undefined;
+    if (item.basis_memory_ids !== undefined) {
+      basisMemoryIds = asStringArray(item.basis_memory_ids, `${p}.basis_memory_ids`);
+      for (const mid of basisMemoryIds) {
+        const hist = memoryHistories[mid];
+        if (!hist || hist.length === 0) {
+          throw new Error(`精选综合观察引用了不存在的记忆 ID：${p}.basis_memory_ids=${mid}`);
+        }
+        if (asOf !== null) {
+          const visible = hist.some((snap) => compareUtcTimestamps(snap.changed_at, asOf) <= 0);
+          if (!visible) {
+            throw new Error(
+              `时间一致性错误：${p} 在 as_of=${asOf} 引用了尚未生成的未来记忆 ${mid}。`,
+            );
+          }
+        }
+      }
+    }
+
+    records.push({
+      as_of: asOf,
+      company_theme: companyTheme,
+      overall_stance: overallStance,
+      ...(cardStance ? { card_stance: cardStance } : {}),
+      highlights,
+      risks_and_concerns: risksAndConcerns,
+      follow_up_focus: followUpFocus,
+      ...(highlightTerms ? { highlight_terms: highlightTerms } : {}),
+      ...(basisMemoryIds ? { basis_memory_ids: basisMemoryIds } : {}),
+    });
+  }
+  return records.length > 0 ? records : undefined;
+}
+
 function validateAndNormalizeCompanyDataset(
   raw: unknown,
   index: number,
   bundleProv: { dataOrigin: SourceDataOrigin; synthetic: boolean },
-): CompanyDataset {
+): LoadedCompanyDataset {
   const basePath = `companies[${index}]`;
   if (!isRecord(raw)) {
     throw new Error(`数据包 ${basePath} 必须是 JSON 对象。`);
@@ -900,6 +1007,11 @@ function validateAndNormalizeCompanyDataset(
   const quickQuestions =
     rawQuestions.length > 0 ? rawQuestions : buildFallbackQuickQuestions(company, memoryHistories);
   const profileQuickAsks = normalizeQuickAsks(raw.profile_quick_asks, company, memoryHistories);
+  const curatedSyntheses = parseCuratedSyntheses(
+    raw.curated_syntheses,
+    memoryHistories,
+    `${basePath}.curated_syntheses`,
+  );
 
   return {
     company,
@@ -908,6 +1020,7 @@ function validateAndNormalizeCompanyDataset(
     sources,
     memory_histories: memoryHistories,
     events,
+    ...(curatedSyntheses ? { curated_syntheses: curatedSyntheses } : {}),
   };
 }
 
@@ -941,7 +1054,7 @@ export function parseSimulationBundleJson(
     throw new Error('数据包中未找到非空的 companies 数组。');
   }
 
-  const datasets: CompanyDataset[] = [];
+  const datasets: LoadedCompanyDataset[] = [];
   const seenIds = new Set<string>();
   for (let i = 0; i < parsed.companies.length; i += 1) {
     const ds = validateAndNormalizeCompanyDataset(parsed.companies[i], i, bundleProv);

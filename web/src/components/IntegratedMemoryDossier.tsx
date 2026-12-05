@@ -1,4 +1,4 @@
-import { Fragment, useMemo } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 import type { MemoryRecordView } from '../services/memory-client.js';
 import {
   CATEGORY_MAP,
@@ -97,14 +97,58 @@ function sortByDateDescThenSeverity(
   });
 }
 
+function formatProseSentence(text: string): string {
+  const clean = text.trim().replace(/[。；;]+$/, '');
+  return `${clean}。`;
+}
+
+function renderProseParagraph(
+  items: readonly MemoryRecordView[],
+  onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void,
+  showTrackingBadge = false,
+) {
+  return (
+    <p className="dossier-prose-para">
+      {items.map((rec) => {
+        const snap = rec.current;
+        const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+        const impression = snap.impression ?? snap.title;
+        const needsBadge =
+          snap.verification_status !== 'verified' ||
+          snap.lifecycle_status === 'invalidated' ||
+          isActiveRisk(snap.memory_type, snap.risk_status) ||
+          (showTrackingBadge && isOpenTrackingStatus(snap.tracking_status));
+        return (
+          <button
+            type="button"
+            key={rec.memory_id}
+            aria-label={`${topicLabel}：${impression}`}
+            title={`「${topicLabel} · v${snap.version}」点击查看详情与原文出处`}
+            className={`dossier-prose-clause ${itemToneClass(rec)}`}
+            onClick={() => onOpenMemory(rec, 0)}
+          >
+            <span className="dossier-prose-text">
+              {renderMetricEmphasis(formatProseSentence(impression))}
+            </span>
+            {needsBadge && (
+              <span className="dossier-prose-inline-badge">
+                <ExceptionBadges snapshot={snap} />
+              </span>
+            )}
+          </button>
+        );
+      })}
+    </p>
+  );
+}
+
 /**
  * Heterogeneous 5-category integrated dossier for Level 2 "记忆印象":
- * - Top Attention Spotlight surfaces active disputes, active risks, and open tracking items.
- * - company_profile -> Structured 2-column institutional fact sheet (no scattered boxes).
- * - financial_characteristics -> Operational & financial metrics panel with real numeric emphasis.
- * - major_event -> Compact vertical chronological event stream.
- * - tracking_issue -> Status-grouped tracking & risk observation board.
- * - review_record -> Chronological review work log.
+ * - Default "段落阅读" (Prose Mode) merges company_profile and financial_characteristics
+ *   into calm, cohesive narrative paragraphs while keeping every sentence individually
+ *   clickable to inspect its underlying V1.3 memory, version history, and [Sn] provenance.
+ * - Optional 1-click "分项明细" toggle restores topic-by-topic structured cards.
+ * - tracking_issue always keeps explicit status-grouped lanes for risk & tracking clarity.
  */
 export function IntegratedMemoryDossier({
   memories,
@@ -117,6 +161,7 @@ export function IntegratedMemoryDossier({
   showSpotlight?: boolean;
   onOpenMemory: (record: MemoryRecordView, versionIndex?: number) => void;
 }) {
+  const [viewMode, setViewMode] = useState<'prose' | 'detail'>('prose');
   const spotlightItems = useMemo(
     () => (showSpotlight ? buildAttentionSpotlightItems(memories, asOf) : []),
     [memories, asOf, showSpotlight],
@@ -139,6 +184,33 @@ export function IntegratedMemoryDossier({
 
   return (
     <div className="dossier-stack">
+      {/* Calm view-mode toolbar: Prose Narrative (default) vs Topic Detail Cards */}
+      <div className="dossier-mode-bar">
+        <span className="dossier-mode-hint">
+          {viewMode === 'prose'
+            ? '段落阅读模式 · 五类记忆各凝练为一段连贯文字，点击任意句子可查看详情与原文出处'
+            : '分项明细模式 · 按 V1.3 子主题逐项展开'}
+        </span>
+        <div className="dossier-mode-switch" role="group" aria-label="底层记忆阅读模式">
+          <button
+            type="button"
+            className={`dossier-mode-btn ${viewMode === 'prose' ? 'is-active' : ''}`}
+            aria-pressed={viewMode === 'prose'}
+            onClick={() => setViewMode('prose')}
+          >
+            段落阅读
+          </button>
+          <button
+            type="button"
+            className={`dossier-mode-btn ${viewMode === 'detail' ? 'is-active' : ''}`}
+            aria-pressed={viewMode === 'detail'}
+            onClick={() => setViewMode('detail')}
+          >
+            分项明细
+          </button>
+        </div>
+      </div>
+
       {/* Attention Spotlight Band */}
       {spotlightItems.length > 0 && (
         <section className="dossier-spotlight" aria-label="当前重点关注">
@@ -214,85 +286,192 @@ export function IntegratedMemoryDossier({
               <div className="memory-section-head">
                 <h3 className="memory-section-title">{cat.label}</h3>
                 <span className="memory-section-count">{sorted.length}</span>
-                <span className="dossier-section-hint">点击任意条目查看详情与出处</span>
+                <span className="dossier-section-hint">
+                  {viewMode === 'prose'
+                    ? '由底层主题记忆聚合为一段连贯画像，悬停/点击任一句查详情与原文'
+                    : '点击任意条目查看详情与出处'}
+                </span>
               </div>
-              <div className="dossier-card dossier-profile-sheet" aria-label="企业基础画像汇总">
-                {sorted.map((rec) => {
-                  const snap = rec.current;
-                  const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
-                  const impression = snap.impression ?? snap.title;
-                  return (
-                    <button
-                      type="button"
-                      key={rec.memory_id}
-                      aria-label={`${topicLabel}：${impression}`}
-                      className={`dossier-inline-row ${itemToneClass(rec)}`}
-                      onClick={() => onOpenMemory(rec, 0)}
-                    >
-                      <span className="dossier-inline-body">
-                        <strong className="dossier-inline-topic">{topicLabel}：</strong>
-                        <span className="dossier-inline-text">{renderMetricEmphasis(impression)}</span>
-                      </span>
-                      <span className="dossier-cell-meta">
-                        <ExceptionBadges snapshot={snap} />
-                        <span className="dossier-ver-tag">v{snap.version}</span>
-                        <span className="dossier-row-chev" aria-hidden="true">
-                          <ChevronRightIcon size={12} />
+              {viewMode === 'prose' ? (
+                <div className="dossier-card dossier-prose-card" aria-label="企业基础画像汇总">
+                  <p className="dossier-prose-para">
+                    {sorted.map((rec) => {
+                      const snap = rec.current;
+                      const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+                      const impression = snap.impression ?? snap.title;
+                      const needsBadge =
+                        snap.verification_status !== 'verified' ||
+                        snap.lifecycle_status === 'invalidated' ||
+                        isActiveRisk(snap.memory_type, snap.risk_status);
+                      return (
+                        <button
+                          type="button"
+                          key={rec.memory_id}
+                          aria-label={`${topicLabel}：${impression}`}
+                          title={`「${topicLabel} · v${snap.version}」点击查看详情与原文出处`}
+                          className={`dossier-prose-clause ${itemToneClass(rec)}`}
+                          onClick={() => onOpenMemory(rec, 0)}
+                        >
+                          <span className="dossier-prose-text">
+                            {renderMetricEmphasis(formatProseSentence(impression))}
+                          </span>
+                          {needsBadge && (
+                            <span className="dossier-prose-inline-badge">
+                              <ExceptionBadges snapshot={snap} />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </p>
+                </div>
+              ) : (
+                <div className="dossier-card dossier-profile-sheet" aria-label="企业基础画像汇总">
+                  {sorted.map((rec) => {
+                    const snap = rec.current;
+                    const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+                    const impression = snap.impression ?? snap.title;
+                    return (
+                      <button
+                        type="button"
+                        key={rec.memory_id}
+                        aria-label={`${topicLabel}：${impression}`}
+                        className={`dossier-inline-row ${itemToneClass(rec)}`}
+                        onClick={() => onOpenMemory(rec, 0)}
+                      >
+                        <span className="dossier-inline-body">
+                          <strong className="dossier-inline-topic">{topicLabel}：</strong>
+                          <span className="dossier-inline-text">{renderMetricEmphasis(impression)}</span>
                         </span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                        <span className="dossier-cell-meta">
+                          <ExceptionBadges snapshot={snap} />
+                          <span className="dossier-ver-tag">v{snap.version}</span>
+                          <span className="dossier-row-chev" aria-hidden="true">
+                            <ChevronRightIcon size={12} />
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           );
         }
 
         if (cat.key === 'financial_characteristics') {
           const sorted = sortBySeverityThenTopic(rawItems);
+          const kpiChips = sorted
+            .map((rec) => {
+              const snap = rec.current;
+              const impression = snap.impression ?? snap.title;
+              const kpi = extractPrimaryKpiToken(impression);
+              if (!kpi) return null;
+              return {
+                rec,
+                topicLabel: TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key,
+                kpi,
+              };
+            })
+            .filter((item): item is { rec: MemoryRecordView; topicLabel: string; kpi: string } => item !== null);
           return (
             <section key={cat.key} className="memory-section dossier-section">
               <div className="memory-section-head">
                 <h3 className="memory-section-title">{cat.label}</h3>
                 <span className="memory-section-count">{sorted.length}</span>
-                <span className="dossier-section-hint">关键指标与异常特征</span>
+                <span className="dossier-section-hint">
+                  {viewMode === 'prose'
+                    ? '核心指标速览 + 财务特征一段式综述，点击任一句或指标查原文'
+                    : '关键指标与异常特征'}
+                </span>
               </div>
-              <div className="dossier-card dossier-finance-grid">
-                {sorted.map((rec) => {
-                  const snap = rec.current;
-                  const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
-                  const impression = snap.impression ?? snap.title;
-                  const kpi = extractPrimaryKpiToken(impression);
-                  return (
-                    <button
-                      type="button"
-                      key={rec.memory_id}
-                      className={`dossier-finance-cell ${itemToneClass(rec)}`}
-                      onClick={() => onOpenMemory(rec, 0)}
-                    >
-                      <div className="dossier-fact-top">
-                        <span className="dossier-topic-wrap">
-                          <span className="dossier-topic-strong">{topicLabel}</span>
-                          {snap.report_periods.slice(0, 2).map((period) => (
-                            <span key={period} className="dossier-period-pill">
-                              {period}
-                            </span>
-                          ))}
-                        </span>
-                        <span className="dossier-cell-meta">
-                          {kpi && <span className="dossier-kpi-pill is-finance">{kpi}</span>}
-                          <ExceptionBadges snapshot={snap} />
-                          <span className="dossier-ver-tag">v{snap.version}</span>
-                          <span className="dossier-row-chev" aria-hidden="true">
-                            <ChevronRightIcon size={13} />
+              {viewMode === 'prose' ? (
+                <div className="dossier-card dossier-prose-card">
+                  {kpiChips.length > 0 && (
+                    <div className="dossier-prose-kpi-strip" aria-label="关键财务指标速览">
+                      {kpiChips.map((chip) => (
+                        <button
+                          type="button"
+                          key={`kpi-${chip.rec.memory_id}`}
+                          className={`dossier-prose-kpi-chip ${itemToneClass(chip.rec)}`}
+                          title={`查看「${chip.topicLabel}」详情与原文`}
+                          onClick={() => onOpenMemory(chip.rec, 0)}
+                        >
+                          <span className="dossier-prose-kpi-label">{chip.topicLabel}</span>
+                          <strong className="dossier-prose-kpi-val">{chip.kpi}</strong>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="dossier-prose-para">
+                    {sorted.map((rec) => {
+                      const snap = rec.current;
+                      const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+                      const impression = snap.impression ?? snap.title;
+                      const needsBadge =
+                        snap.verification_status !== 'verified' ||
+                        snap.lifecycle_status === 'invalidated' ||
+                        isActiveRisk(snap.memory_type, snap.risk_status);
+                      return (
+                        <button
+                          type="button"
+                          key={rec.memory_id}
+                          aria-label={`${topicLabel}：${impression}`}
+                          title={`「${topicLabel} · v${snap.version}」点击查看详情与原文出处`}
+                          className={`dossier-prose-clause ${itemToneClass(rec)}`}
+                          onClick={() => onOpenMemory(rec, 0)}
+                        >
+                          <span className="dossier-prose-text">
+                            {renderMetricEmphasis(formatProseSentence(impression))}
                           </span>
-                        </span>
-                      </div>
-                      <p className="dossier-fact-body">{renderMetricEmphasis(impression)}</p>
-                    </button>
-                  );
-                })}
-              </div>
+                          {needsBadge && (
+                            <span className="dossier-prose-inline-badge">
+                              <ExceptionBadges snapshot={snap} />
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </p>
+                </div>
+              ) : (
+                <div className="dossier-card dossier-finance-grid">
+                  {sorted.map((rec) => {
+                    const snap = rec.current;
+                    const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+                    const impression = snap.impression ?? snap.title;
+                    const kpi = extractPrimaryKpiToken(impression);
+                    return (
+                      <button
+                        type="button"
+                        key={rec.memory_id}
+                        className={`dossier-finance-cell ${itemToneClass(rec)}`}
+                        onClick={() => onOpenMemory(rec, 0)}
+                      >
+                        <div className="dossier-fact-top">
+                          <span className="dossier-topic-wrap">
+                            <span className="dossier-topic-strong">{topicLabel}</span>
+                            {snap.report_periods.slice(0, 2).map((period) => (
+                              <span key={period} className="dossier-period-pill">
+                                {period}
+                              </span>
+                            ))}
+                          </span>
+                          <span className="dossier-cell-meta">
+                            {kpi && <span className="dossier-kpi-pill is-finance">{kpi}</span>}
+                            <ExceptionBadges snapshot={snap} />
+                            <span className="dossier-ver-tag">v{snap.version}</span>
+                            <span className="dossier-row-chev" aria-hidden="true">
+                              <ChevronRightIcon size={13} />
+                            </span>
+                          </span>
+                        </div>
+                        <p className="dossier-fact-body">{renderMetricEmphasis(impression)}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           );
         }
@@ -304,48 +483,74 @@ export function IntegratedMemoryDossier({
               <div className="memory-section-head">
                 <h3 className="memory-section-title">{cat.label}</h3>
                 <span className="memory-section-count">{sorted.length}</span>
-                <span className="dossier-section-hint">按发生/归档时间倒序</span>
+                <span className="dossier-section-hint">
+                  {viewMode === 'prose'
+                    ? '按发生时间倒序汇总，点击任一句查详情与原文'
+                    : '按发生/归档时间倒序'}
+                </span>
               </div>
-              <div className="dossier-card dossier-stream-list">
-                {sorted.map((rec) => {
-                  const snap = rec.current;
-                  const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
-                  const impression = snap.impression ?? snap.title;
-                  const dateLabel = formatRecordDateLabel(rec, 'event');
-                  return (
-                    <button
-                      type="button"
-                      key={rec.memory_id}
-                      className={`dossier-stream-row ${itemToneClass(rec)}`}
-                      onClick={() => onOpenMemory(rec, 0)}
-                    >
-                      <span className="dossier-stream-date">{dateLabel}</span>
-                      <span className="dossier-stream-axis" aria-hidden="true">
-                        <i className="dossier-stream-dot" />
-                      </span>
-                      <div className="dossier-stream-main">
-                        <div className="dossier-stream-head">
-                          <span className="dossier-topic-strong">{topicLabel}</span>
-                          <span className="dossier-cell-meta">
-                            <ExceptionBadges snapshot={snap} />
-                            <span className="dossier-ver-tag">v{snap.version}</span>
-                            <span className="dossier-row-chev" aria-hidden="true">
-                              <ChevronRightIcon size={13} />
+              {viewMode === 'prose' ? (
+                <div className="dossier-card dossier-prose-card" aria-label="重大事件汇总">
+                  {renderProseParagraph(sorted, onOpenMemory, false)}
+                </div>
+              ) : (
+                <div className="dossier-card dossier-stream-list">
+                  {sorted.map((rec) => {
+                    const snap = rec.current;
+                    const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+                    const impression = snap.impression ?? snap.title;
+                    const dateLabel = formatRecordDateLabel(rec, 'event');
+                    return (
+                      <button
+                        type="button"
+                        key={rec.memory_id}
+                        className={`dossier-stream-row ${itemToneClass(rec)}`}
+                        onClick={() => onOpenMemory(rec, 0)}
+                      >
+                        <span className="dossier-stream-date">{dateLabel}</span>
+                        <span className="dossier-stream-axis" aria-hidden="true">
+                          <i className="dossier-stream-dot" />
+                        </span>
+                        <div className="dossier-stream-main">
+                          <div className="dossier-stream-head">
+                            <span className="dossier-topic-strong">{topicLabel}</span>
+                            <span className="dossier-cell-meta">
+                              <ExceptionBadges snapshot={snap} />
+                              <span className="dossier-ver-tag">v{snap.version}</span>
+                              <span className="dossier-row-chev" aria-hidden="true">
+                                <ChevronRightIcon size={13} />
+                              </span>
                             </span>
-                          </span>
+                          </div>
+                          <p className="dossier-fact-body">{impression}</p>
                         </div>
-                        <p className="dossier-fact-body">{impression}</p>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </section>
           );
         }
 
         if (cat.key === 'tracking_issue') {
           const sorted = sortBySeverityThenTopic(rawItems);
+          if (viewMode === 'prose') {
+            return (
+              <section key={cat.key} className="memory-section dossier-section">
+                <div className="memory-section-head">
+                  <h3 className="memory-section-title">{cat.label}</h3>
+                  <span className="memory-section-count">{sorted.length}</span>
+                  <span className="dossier-section-hint">
+                    按风险与跟踪优先级汇总，点击任一句查详情与原文
+                  </span>
+                </div>
+                <div className="dossier-card dossier-prose-card" aria-label="持续跟踪事项汇总">
+                  {renderProseParagraph(sorted, onOpenMemory, true)}
+                </div>
+              </section>
+            );
+          }
           const riskOrDisputed = sorted.filter(
             (r) =>
               r.current.verification_status === 'disputed' ||
@@ -434,42 +639,52 @@ export function IntegratedMemoryDossier({
           );
         }
 
-        // 5. review_record -> Compact chronological review work log
+        // 5. review_record -> Prose summary (default) or chronological review work log
         const sorted = sortByDateDescThenSeverity(rawItems, 'work');
         return (
           <section key={cat.key} className="memory-section dossier-section">
             <div className="memory-section-head">
               <h3 className="memory-section-title">{cat.label}</h3>
               <span className="memory-section-count">{sorted.length}</span>
-              <span className="dossier-section-hint">{CATEGORY_MAP[cat.key].shortLabel}工作日志</span>
+              <span className="dossier-section-hint">
+                {viewMode === 'prose'
+                  ? '研审结论与复核纪要汇总，点击任一句查详情与原文'
+                  : `${CATEGORY_MAP[cat.key].shortLabel}工作日志`}
+              </span>
             </div>
-            <div className="dossier-card dossier-review-log">
-              {sorted.map((rec) => {
-                const snap = rec.current;
-                const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
-                const impression = snap.impression ?? snap.title;
-                const dateLabel = formatRecordDateLabel(rec, 'work');
-                return (
-                  <button
-                    type="button"
-                    key={rec.memory_id}
-                    className={`dossier-log-row ${itemToneClass(rec)}`}
-                    onClick={() => onOpenMemory(rec, 0)}
-                  >
-                    <span className="dossier-log-date">{dateLabel}</span>
-                    <span className="dossier-topic-strong dossier-log-topic">{topicLabel}</span>
-                    <span className="dossier-log-text">{impression}</span>
-                    <span className="dossier-cell-meta">
-                      <ExceptionBadges snapshot={snap} />
-                      <span className="dossier-ver-tag">v{snap.version}</span>
-                      <span className="dossier-row-chev" aria-hidden="true">
-                        <ChevronRightIcon size={13} />
+            {viewMode === 'prose' ? (
+              <div className="dossier-card dossier-prose-card" aria-label="历史审查与工作记录汇总">
+                {renderProseParagraph(sorted, onOpenMemory, false)}
+              </div>
+            ) : (
+              <div className="dossier-card dossier-review-log">
+                {sorted.map((rec) => {
+                  const snap = rec.current;
+                  const topicLabel = TOPIC_MAP[snap.topic_key]?.label ?? snap.topic_key;
+                  const impression = snap.impression ?? snap.title;
+                  const dateLabel = formatRecordDateLabel(rec, 'work');
+                  return (
+                    <button
+                      type="button"
+                      key={rec.memory_id}
+                      className={`dossier-log-row ${itemToneClass(rec)}`}
+                      onClick={() => onOpenMemory(rec, 0)}
+                    >
+                      <span className="dossier-log-date">{dateLabel}</span>
+                      <span className="dossier-topic-strong dossier-log-topic">{topicLabel}</span>
+                      <span className="dossier-log-text">{impression}</span>
+                      <span className="dossier-cell-meta">
+                        <ExceptionBadges snapshot={snap} />
+                        <span className="dossier-ver-tag">v{snap.version}</span>
+                        <span className="dossier-row-chev" aria-hidden="true">
+                          <ChevronRightIcon size={13} />
+                        </span>
                       </span>
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </section>
         );
       })}

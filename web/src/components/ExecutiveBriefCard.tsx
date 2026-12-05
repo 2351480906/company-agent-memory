@@ -13,6 +13,7 @@ import {
   type BriefBulletItem,
 } from '../services/viz-metrics.js';
 import { ChevronDownIcon, ChevronUpIcon, SynthesisIcon } from './Icons.js';
+import { renderHighlightedSynthesisText } from './InlineSynthesisBlock.js';
 import { KeyMilestoneTrackView } from './viz/KeyMilestoneTrack.js';
 
 function citationChipTone(ref: SynthesisCitationRef): string {
@@ -104,6 +105,12 @@ export function ExecutiveBriefCard({
             <span className="exec-brief-code">{brief.companyCode}</span>
             <span className="exec-brief-sep" aria-hidden="true">·</span>
             <span className="exec-brief-name">{brief.companyName}</span>
+            <span
+              className="exec-brief-kind-pill"
+              title="基于前五类正式记忆提炼的一页研判速览，区别于下方第六类综合观察"
+            >
+              记忆速览
+            </span>
           </div>
 
           {!synthesis && onGenerateSynthesis && (
@@ -224,7 +231,12 @@ export function ExecutiveBriefCard({
               <SynthesisIcon size={12} />
               <span>综合观察</span>
             </span>
-            <p className="exec-brief-synth-stance">{synthesis.overall_stance}</p>
+            {synthesis.company_theme && (
+              <span className="inline-synth-theme">{synthesis.company_theme}</span>
+            )}
+            <p className="exec-brief-synth-stance">
+              {renderHighlightedSynthesisText(synthesis.overall_stance, synthesis.highlight_terms)}
+            </p>
             <button
               type="button"
               className="inline-synth-toggle"
