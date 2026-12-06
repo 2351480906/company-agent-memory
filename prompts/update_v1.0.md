@@ -73,7 +73,7 @@
 2. **`proposed_patch` 融合写作规范与 `[Sn]` 来源索引约束**：
    - `body_markdown` 必须是**融合后的完整正文**（不是增量片段），**禁止以 `---` 开头**（不含 YAML Frontmatter）。
    - **单段浓缩重述，严防滚雪球膨胀**：
-     - 默认写成 **1 段连贯、克制的投研书面正文（约 90–180 字，2–3 句）**，**不使用 `##` 分节标题、无序列表堆叠或 `**加粗**` 装饰**；
+     - 默认写成 **1 段连贯、克制的投研书面正文（建议约 90–180 字、2–3 句，属软约束）**，**不使用 `##` 分节标题、无序列表堆叠或 `**加粗**` 装饰**；**事实完整性、争议双方并列保真与 `[Sn]` 来源可追溯优先于字数目标**，不得为压缩字数丢弃历史关键转折、争议双方陈述或来源标记；
      - 多轮 `evolve`/`refine`/`status_change` 更新时，须将历史演进压缩重述为清晰的趋势区间与最新节点（例如“2022—2025年营业收入由约14.20亿元增至约21.40亿元”），并把**最新报告期核心指标、更正后新口径或最新阶段结论置于首句**，严禁机械拼接历史原文导致正文无限拉长。
    - **防事后剧透与表达纯度**：
      - `body_markdown` 与 `reason` 仅可基于截至本次新证据已知的信息撰写，严禁提前带入事后视角；
@@ -87,7 +87,9 @@
    - `time_info`：
      - 日期字段保留来源原始精度（`YYYY`、`YYYY-MM` 或 `YYYY-MM-DD`，必须为真实公历日期，禁止自然语言或猜测精度）；
      - `report_periods` 使用标准编码（`YYYY`、`YYYYH1`、`YYYYH2`、`YYYYQ1`–`YYYYQ4`），保留历史报告期并去重升序；
-     - 仅填写所属记忆类别适用的时间字段（`company_profile`：`effective_from`/`effective_to`；`major_event`：`event_time`；`tracking_issue`：`status_as_of`；`review_record`：`work_time`），不适用字段一律填 `null`；`UPDATE / correct` 提供非空 `time_info` 时，显式 `null` 或 `[]` 表示清除旧误记时间值。
+     - 仅填写所属记忆类别适用的时间字段（`company_profile`：`effective_from`/`effective_to`；`major_event`：`event_time`；`tracking_issue`：`status_as_of`；`review_record`：`work_time`），不适用字段一律填 `null`；
+     - 对适用的普通业务时间字段（`effective_from`、`effective_to`、`event_time`、`work_time` 及 `report_periods`），`UPDATE / correct` 提供非空 `time_info` 时，显式 `null` 或 `[]` 表示清除旧误记时间值；
+     - **但 `tracking_issue.status_as_of` 不得通过填 `null` 清除旧状态观察时间**（`tracking_status_proposal` 与 `status_as_of` 均为 `null` 仅表示不提出状态变更建议，而非清除既有状态观察时间）；如需纠正错误观察日期，须使用 `UPDATE / correct` 并**同时**提供非空 `tracking_status_proposal`（即使与原状态一致）及修正后的合法 `time_info.status_as_of`。
    - 状态建议字段（`tracking_status_proposal` / `risk_status_proposal` / `verification_status_proposal`）：无依据或无需变更时填 `null`；`UPDATE / status_change` 时至少提供 `tracking_status_proposal` 或 `risk_status_proposal` 之一；非 `risk` 类型严禁填写 `risk_status_proposal`。
 
 3. **白名单、稀疏精准关联与反幻觉**：
