@@ -40,6 +40,12 @@ export function parseWorkbenchHostConfig(value: unknown): WorkbenchHostConfig {
   return workbenchHostConfigSchema.parse(value);
 }
 
+export function resolveWorkbenchWebOrigin(rawPort: string | undefined): string {
+  const port = rawPort === undefined || rawPort.trim() === '' ? 5173 : Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid WORKBENCH_WEB_PORT');
+  return `http://127.0.0.1:${port}`;
+}
+
 export interface WorkbenchHost {
   origin: string;
   close(): Promise<void>;
@@ -88,7 +94,8 @@ export async function main(): Promise<void> {
   if (!configPath || !isAbsolute(configPath)) throw new Error('Trusted absolute COMPANY_AGENT_HOST_CONFIG is required');
   const port = process.env.WORKBENCH_API_PORT ? Number(process.env.WORKBENCH_API_PORT) : 4318;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid WORKBENCH_API_PORT');
-  const host = await startWorkbenchHost(configPath, { port });
+  const allowedOrigin = resolveWorkbenchWebOrigin(process.env.WORKBENCH_WEB_PORT);
+  const host = await startWorkbenchHost(configPath, { port, allowedOrigin });
   process.stdout.write(`Local workbench API listening at ${host.origin}\n`);
   const close = () => { void host.close().finally(() => { process.exitCode = 0; }); };
   process.once('SIGINT', close);

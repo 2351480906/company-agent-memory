@@ -72,6 +72,12 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 在 PowerShell 运行 `pnpm workbench:dev`，服务只绑定 `127.0.0.1`，Vite 固定使用 `127.0.0.1:5173`，Agent API 使用 `127.0.0.1:4318`。本机页面会话令牌在进程内生成、只存于浏览器内存，重启后失效。不要把真实企业资料放入未获许可的云端模型请求。
 
+### JSON 展示与 DeepSeek 实时问答
+
+需要保留本地 JSON 展示并启用真实 Agent 问答时，将 `scripts/start-workbench.ps1.example` 复制到 `.local-sim-data/start-workbench.ps1`，只在复制件中填写 `DEEPSEEK_API_KEY`，再运行该 PowerShell 脚本。脚本使用本机可信宿主配置中的 Storage root、AuthContext 和企业授权，启用模型外发门禁，并在退出后删除它生成的临时配置文件；API Key 仅注入 Agent 宿主，不传给 Vite 或浏览器。没有预设配置路径时，脚本会询问可信配置 JSON 文件的绝对路径（不是 Storage 文件夹）。
+
+该脚本默认加载 `.local-sim-data/all_four_companies_viewmodel.json`，页面和记忆面板继续使用这份演示数据；聊天则通过本机 AgentRuntime 检索可信记忆库，再调用 DeepSeek，演示 JSON 不会发送给模型。可见企业 ID 必须存在于可信宿主授权目录中，否则聊天会返回未授权错误。前端默认监听 `127.0.0.1:5175`，Agent API 默认监听 `127.0.0.1:4325`，可通过 `WORKBENCH_WEB_PORT` 与 `WORKBENCH_API_PORT` 修改。默认启动不会请求模型；只有发送问题后才会产生 API 调用和费用。
+
 本机联调模式连接可信后端的企业目录、Profile、Synthesis（派生分析）、Memory 版本与演进事件、来源目录及证据解析，并保留历史截止时点。页面只读：不写入研究记录或正式 Memory，不提供人工修订/核验、附件上传或 PDF 代理。对话仅在页面内临时保存，不会自动沉淀记忆。综合观察不会随页面加载自动调用模型；用户点击“按需生成综合观察”后会先看到外发与授权提示，再通过可信宿主的既有模型门禁请求。外发技术门禁不替代组织数据政策授权。演示模式仍使用明确标记的虚构案例。
 
 ## 目录

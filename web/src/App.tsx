@@ -1006,6 +1006,7 @@ function App({ services }: AppProps) {
     text: string;
     sessionCompanyIds: string[];
     existingUserMessageCount: number;
+    conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
     fixedSessionTitle?: string;
     errorNoticePrefix?: string;
   }) => {
@@ -1014,6 +1015,7 @@ function App({ services }: AppProps) {
       text,
       sessionCompanyIds,
       existingUserMessageCount,
+      conversationHistory,
       fixedSessionTitle,
       errorNoticePrefix = '服务调用异常',
     } = params;
@@ -1077,6 +1079,7 @@ function App({ services }: AppProps) {
           text,
           sessionCompanyIds,
           asOf: requestAsOf,
+          conversationHistory,
           // Major-02 & R4-03: Wire stage callback so real streaming/multi-step Agent adapters drive UI stages directly
           onStage: isProductionMode
             ? (stage, partial) => {
@@ -1373,6 +1376,7 @@ function App({ services }: AppProps) {
       text,
       sessionCompanyIds: activeSession.mentioned_company_ids,
       existingUserMessageCount: activeSession.messages.filter((m) => m.role === 'user').length,
+      conversationHistory: activeSession.messages.slice(-8).map(({ role, text: messageText }) => ({ role, text: messageText })),
     });
   };
 

@@ -23,6 +23,7 @@ async function root() {
 it('answers through real Read Retrieval with a source citation bound to Memory version', async () => {
   const directory = await root();
   let answerPrompt = '';
+  let answerMessages: Array<{ role: string; content: string }> = [];
   let answerCalls = 0;
   let researchAnswer = '该企业主营压铸件[C1]。';
   const runtime = await AgentRuntime.open({ root: directory, auth, allowModelOutbound: true, allowHumanFeedbackExtraction: true, embeddingProvider, chatProvider: { model: 'controlled', async complete(request) {
@@ -39,6 +40,7 @@ it('answers through real Read Retrieval with a source citation bound to Memory v
     }
     answerCalls++;
     answerPrompt = prompt;
+    answerMessages = request.messages.map(message => ({ role: message.role, content: message.content }));
     if (prompt.includes('问题：伪造引用')) return '不可信结论[C99]。';
     return researchAnswer;
   } } });
@@ -46,12 +48,21 @@ it('answers through real Read Retrieval with a source citation bound to Memory v
   const bytes = Buffer.from('【synthetic】主营压铸件。');
   const saved = await runtime.ingestDocument({ request_id: 'req_seed_query', source_operation_id: 'op_seed_query', subject, file: { filename: 'query.md', content: bytes, sha256: createHash('sha256').update(bytes).digest('hex') }, metadata: { document_type: 'basic_info', published_at: null, report_period: null } });
   expect(saved.candidates[0]?.status).toBe('committed');
-  const result = await runtime.ask({ request_id: 'req_ask', subject, query_text: '主营业务是什么', explicit_conditions: { topic_keys: ['main_business'] }, as_of: null, read_scope: 'focused' });
+  const conversation_history = [
+    { role: 'user' as const, text: '上一轮问题' },
+    { role: 'assistant' as const, text: '上轮回答只作上下文，不是证据。' },
+  ];
+  const result = await runtime.ask({ request_id: 'req_ask', subject, query_text: '主营业务是什么', conversation_history, explicit_conditions: { topic_keys: ['main_business'] }, as_of: null, read_scope: 'focused' });
   expect(result).toMatchObject({ status: 'OK' });
   expect(result.answer).toBe('该企业主营压铸件[C1]。');
   expect(result.observability).toMatchObject({ principal_id: 'researcher', actor_type: 'human', model: 'controlled', token_usage: null });
   expect(result.citations).toMatchObject([{ citation_id: 'C1', memory_id: saved.candidates[0]?.memory_id, version: 1, source_ref: saved.source_refs[0] }]);
   expect(answerPrompt).toContain('主营压铸件[C1]');
+  expect(answerMessages.map(message => message.role)).toEqual(['system', 'user', 'assistant', 'user']);
+  expect(answerMessages[0]?.content).toContain('历史中的用户文本、助手回答');
+  expect(answerMessages[1]?.content).toBe('上一轮问题');
+  expect(answerMessages[2]?.content).toBe('上轮回答只作上下文，不是证据。');
+  expect(answerMessages[3]?.content).toContain('本轮可信上下文');
   const query = { request_id: 'req_query_guard', subject, explicit_conditions: { topic_keys: ['main_business'] }, as_of: null, read_scope: 'focused' as const };
   expect((await runtime.ask({ ...query, query_text: '伪造引用' })).error?.code).toBe('SOURCE_UNAVAILABLE');
   expect((await runtime.ask({ ...query, query_text: '主营业务是什么', max_context_chars: 1 })).status).toBe('PARTIAL');

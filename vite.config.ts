@@ -260,6 +260,14 @@ function resolveWorkbenchApiTarget(rawPort: string | undefined): string {
   return `http://127.0.0.1:${port}`;
 }
 
+export function resolveWorkbenchWebPort(rawPort: string | undefined): number {
+  const port = rawPort === undefined || rawPort.trim() === '' ? 5173 : Number(rawPort);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('WORKBENCH_WEB_PORT must be an integer between 1 and 65535');
+  }
+  return port;
+}
+
 export default defineConfig(({ command, mode }) => {
   const workbenchMode = resolveWorkbenchBuildMode(command, mode, process.env.VITE_WORKBENCH_MODE);
   const localWorkbenchMode = workbenchMode === 'local';
@@ -277,7 +285,7 @@ export default defineConfig(({ command, mode }) => {
     },
     // Local development proxy to pdf_preprocessing/start_pdf_service.ps1 (dev server only; not active in vite preview/production builds).
     server: {
-      port: 5173,
+      port: resolveWorkbenchWebPort(process.env.WORKBENCH_WEB_PORT),
       strictPort: true,
       proxy: {
         ...(!localWorkbenchMode
