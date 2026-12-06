@@ -13,6 +13,7 @@ import {
   loadUpdateSystemPromptFromFile,
   assessRetrievalCompleteness,
 } from '../../src/update/index.js';
+import { rawUpdateDecisionSchema } from '../../src/update/raw-schema.js';
 
 const COMPANY_A = 'cmp_test_01';
 const COMPANY_B = 'cmp_test_02';
@@ -173,6 +174,21 @@ describe('prompts/update_v1.0.md contract alignment', () => {
     expect(prompt).toContain('[S1]');
     expect(prompt).toContain('unknown');
     expect(prompt).toContain('FLAG_DISPUTE');
+    expect(prompt).toContain('单段浓缩重述');
+    expect(prompt).toContain('高信噪比稀疏关联');
+  });
+
+  it('validates all embedded JSON samples in prompts/update_v1.0.md against rawUpdateDecisionSchema', () => {
+    const prompt = loadUpdateSystemPromptFromFile(DEFAULT_UPDATE_PROMPT_PATH);
+    const blocks = [...prompt.matchAll(/```json\s*([\s\S]*?)```/g)].map((m) => m[1]!.trim());
+    expect(blocks.length).toBeGreaterThanOrEqual(3);
+    for (const block of blocks) {
+      const parsed = rawUpdateDecisionSchema.safeParse(JSON.parse(block));
+      expect(parsed.success, parsed.success ? '' : JSON.stringify(parsed.error.issues)).toBe(true);
+      expect(block).not.toContain('## 当前特征');
+      expect(block).not.toContain('## 跨期变化');
+      expect(block).not.toMatch(/【[^】]+】/);
+    }
   });
 });
 

@@ -12,6 +12,7 @@ import {
   rewriteSourceMarkers,
   type SourceEvidence,
 } from '../../src/extraction/index.js';
+import { rawExtractionResultSchema } from '../../src/extraction/raw-schema.js';
 import type { CandidateMemory } from '../../src/domain/memory.js';
 import type { MemoryStorage } from '../../src/domain/ports.js';
 import type { SourceRef } from '../../src/domain/primitives.js';
@@ -99,6 +100,20 @@ describe('Extraction prompt and batching', () => {
     expect(prompt).toContain('role=assistant');
     expect(prompt).toContain('仅作辅助上下文');
     expect(prompt).toContain('待分析数据');
+    expect(prompt).toContain('单段紧凑正文');
+    expect(prompt).toContain('不外推边界');
+  });
+
+  it('validates all embedded JSON samples in prompts/extraction_v1.1.md against rawExtractionResultSchema', () => {
+    const prompt = loadSystemPromptFromFile(DEFAULT_EXTRACTION_PROMPT_PATH);
+    const blocks = [...prompt.matchAll(/```json\s*([\s\S]*?)```/g)].map((m) => m[1]!.trim());
+    expect(blocks.length).toBeGreaterThanOrEqual(2);
+    for (const block of blocks) {
+      const parsed = rawExtractionResultSchema.safeParse(JSON.parse(block));
+      expect(parsed.success, parsed.success ? '' : JSON.stringify(parsed.error.issues)).toBe(true);
+      expect(block).not.toContain('## 当前特征');
+      expect(block).not.toMatch(/【[^】]+】/);
+    }
   });
 
   it('partitions evidences deterministically without dropping oversized chunks', () => {

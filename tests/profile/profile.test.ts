@@ -9,6 +9,7 @@ import {
   loadSynthesisSystemPromptFromFile,
   parseAndAdaptSynthesis,
 } from '../../src/profile/index.js';
+import { rawSynthesisResultSchema } from '../../src/profile/synthesis-raw-schema.js';
 import {
   ChatProviderUnavailableError,
   type ChatCompletionProvider,
@@ -91,6 +92,46 @@ describe('Synthesis prompt, injection defense, and adapter validation', () => {
     expect(prompt).toContain('cited_memory_refs');
     expect(prompt).toContain('不回写正式记忆库');
     expect(prompt).toContain('待分析数据');
+    expect(prompt).toContain('严格区分关联与因果');
+    expect(prompt).toContain('未记录不等于无风险');
+  });
+
+  it('validates the embedded JSON sample in prompts/synthesis_v1.0.md against rawSynthesisResultSchema and adapter rules', () => {
+    const prompt = loadSynthesisSystemPromptFromFile(DEFAULT_SYNTHESIS_PROMPT_PATH);
+    const blocks = [...prompt.matchAll(/```json\s*([\s\S]*?)```/g)].map((m) => m[1]!.trim());
+    expect(blocks.length).toBe(1);
+    const rawSample = blocks[0]!;
+    const parsed = rawSynthesisResultSchema.safeParse(JSON.parse(rawSample));
+    expect(parsed.success, parsed.success ? '' : JSON.stringify(parsed.error.issues)).toBe(true);
+    expect(rawSample).not.toContain('【已有事实】');
+    expect(rawSample).not.toContain('【综合归纳】');
+    expect(rawSample).not.toContain('【待核实】');
+    const allowed = [
+      makeHit({
+        memory_id: 'mem_002',
+        version: 1,
+        memory_category: 'financial_characteristics',
+        memory_type: 'company_fact',
+        topic_key: 'revenue_performance',
+      }),
+      makeHit({
+        memory_id: 'mem_005',
+        version: 1,
+        memory_category: 'review_record',
+        memory_type: 'review_record',
+        topic_key: 'verification_result',
+      }),
+    ];
+    const adapted = parseAndAdaptSynthesis({
+      rawText: rawSample,
+      companyId: 'cmp_001',
+      asOf: null,
+      allowedHits: allowed,
+    });
+    expect(adapted.source_memories).toEqual([
+      { memory_id: 'mem_002', version: 1 },
+      { memory_id: 'mem_005', version: 1 },
+    ]);
   });
 
   it('sanitizes multiline metadata and neutralizes closing fence tags in query and memory body', () => {
