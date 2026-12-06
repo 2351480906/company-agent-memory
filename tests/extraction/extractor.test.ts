@@ -12,6 +12,7 @@ import {
   rewriteSourceMarkers,
   type SourceEvidence,
 } from '../../src/extraction/index.js';
+import { rawExtractionResultSchema } from '../../src/extraction/raw-schema.js';
 import type { CandidateMemory } from '../../src/domain/memory.js';
 import type { MemoryStorage } from '../../src/domain/ports.js';
 import type { SourceRef } from '../../src/domain/primitives.js';
@@ -99,6 +100,40 @@ describe('Extraction prompt and batching', () => {
     expect(prompt).toContain('role=assistant');
     expect(prompt).toContain('仅作辅助上下文');
     expect(prompt).toContain('待分析数据');
+    expect(prompt).toContain('单段紧凑正文');
+    expect(prompt).toContain('不外推边界');
+    expect(prompt).toContain('示例企业甲');
+    expect(prompt).toContain('示例标的乙');
+  });
+
+  it('validates all embedded JSON samples in prompts/extraction_v1.1.md through raw schema and full Extraction Adapter', () => {
+    const prompt = loadSystemPromptFromFile(DEFAULT_EXTRACTION_PROMPT_PATH);
+    const blocks = [...prompt.matchAll(/```json\s*([\s\S]*?)```/g)].map((m) => m[1]!.trim());
+    expect(blocks).toHaveLength(2);
+
+    const sampleSources: SourceRef[][] = [
+      [{ type: 'document_chunk', document_id: 'doc_001', chunk_id: 'chk_001' }],
+      [{ type: 'document_chunk', document_id: 'doc_008', chunk_id: 'chk_002' }],
+    ];
+
+    blocks.forEach((block, idx) => {
+      const parsed = rawExtractionResultSchema.safeParse(JSON.parse(block));
+      expect(parsed.success, parsed.success ? '' : JSON.stringify(parsed.error.issues)).toBe(true);
+
+      const adapted = parseAndAdaptExtraction({
+        rawText: block,
+        companyId: 'C_TEST_01',
+        allowedSourceRefs: sampleSources[idx]!,
+      });
+      expect(adapted.candidates.length).toBeGreaterThanOrEqual(2);
+      for (const candidate of adapted.candidates) {
+        expect(candidate.source_refs).toEqual(sampleSources[idx]);
+        expect(candidate.body).toContain('[S1]');
+        expect(candidate.body).not.toContain('\n');
+        expect(candidate.body).not.toMatch(/^#|\*\*|^\s*[-*]\s|【[^】]+】/);
+        expect(candidate.title).not.toMatch(/【[^】]+】/);
+      }
+    });
   });
 
   it('partitions evidences deterministically without dropping oversized chunks', () => {
@@ -126,7 +161,7 @@ describe('Extraction prompt and batching', () => {
   it('separates document and context sources and injects retry feedback', () => {
     const prompt = buildExtractionUserPrompt({
       companyId: 'C_TEST_01',
-      companyName: '星辰精密科技（synthetic）',
+      companyName: '示例企业甲（synthetic）',
       evidences: [
         {
           ref: { type: 'document_chunk', document_id: 'doc_1', chunk_id: 'chk_1' },
