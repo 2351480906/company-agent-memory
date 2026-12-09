@@ -1,5 +1,5 @@
 import { useCallback, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { AutoMemoryCaptureView, TurnPipelineStage } from '../../services/chat-types.js';
+import type { AutoMemoryCaptureView, LiveRecalledItemView, TurnPipelineStage } from '../../services/chat-types.js';
 import type {
   CompanyProfileView,
   MemoryRecordView,
@@ -131,11 +131,15 @@ function buildVersionNodes(fromVer: number | null, toVer: number): number[] {
  *
  * Strictly hides approval/pending noise on the main canvas (extract -> persist cleanly).
  */
+const EMPTY_RECALLED_ITEMS: readonly LiveRecalledItemView[] = [];
+
 export function LiveMemoryActivityVisual({
   profile,
   sources,
   recalledMemoryIds,
   updatedMemoryIds,
+  recalledItems = EMPTY_RECALLED_ITEMS,
+  hasActiveTurn = false,
   captures = [],
   turnStage,
   asOf,
@@ -149,6 +153,8 @@ export function LiveMemoryActivityVisual({
   sources: readonly SourceDocumentView[];
   recalledMemoryIds: readonly string[];
   updatedMemoryIds: readonly string[];
+  recalledItems?: readonly LiveRecalledItemView[];
+  hasActiveTurn?: boolean;
   captures?: readonly AutoMemoryCaptureView[];
   turnStage?: TurnPipelineStage | undefined;
   asOf: string | null;
@@ -173,9 +179,11 @@ export function LiveMemoryActivityVisual({
         sources,
         recalledMemoryIds,
         updatedMemoryIds,
+        hasActiveTurn,
+        recalledVersions: Object.fromEntries(recalledItems.map(item => [item.memory_id, item.version])),
         asOf,
       }),
-    [profile, sources, recalledMemoryIds, updatedMemoryIds, asOf],
+    [profile, sources, recalledMemoryIds, updatedMemoryIds, recalledItems, hasActiveTurn, asOf],
   );
 
   const measure = useCallback(() => {
@@ -308,9 +316,9 @@ export function LiveMemoryActivityVisual({
           {hasWriteTrack ? '本轮读写脉络' : '本轮局部溯源'}
         </span>
         <span className="viz-col-sub">
-          {captures.length > 0
+          {!hasActiveTurn ? '企业重点记忆速览（悬浮看详情）' : model.recalledCount === 0 && captures.length === 0 ? '本轮无召回 · 无写入' : captures.length > 0
             ? `召回 ${model.recalledCount} · 写入 ${captures.length}（悬浮看详情）`
-            : `命中 ${model.recalledCount} · 关联 ${model.relatedMemories.length}（悬浮看详情）`}
+            : `召回 ${model.recalledCount} · 关联 ${model.relatedMemories.length}（悬浮看详情）`}
         </span>
       </div>
 
@@ -368,9 +376,9 @@ export function LiveMemoryActivityVisual({
       {model.focalMemories.length > 0 && (
         <div className="viz-live-flow-box" aria-label="读轨道：记忆召回与溯源">
           <div className="viz-track-banner is-read">
-            <span className="viz-track-badge is-read">读</span>
-            <b>记忆召回</b>
-            <small>出处 → 召回 → 关联</small>
+            <span className="viz-track-badge is-read">{hasActiveTurn ? '读' : '览'}</span>
+            <b>{hasActiveTurn ? '记忆召回' : '企业核心关注'}</b>
+            <small>{hasActiveTurn ? '出处 → 召回 → 关联' : '出处 → 关注 → 关联'}</small>
           </div>
 
           <div className="viz-live-flow-stage" ref={stageRef}>
@@ -472,11 +480,7 @@ export function LiveMemoryActivityVisual({
                 {model.focalMemories.map((mem) => {
                   const key = `foc:${mem.memoryId}`;
                   const isDim = highlight !== null && !highlight.nodes.has(key);
-                  const stateClass = mem.isUpdated
-                    ? 'is-updated'
-                    : mem.isRecalled
-                      ? 'is-recalled'
-                      : '';
+                  const stateClass = mem.isRecalled ? 'is-recalled' : '';
                   const showFocalDetail = (el: HTMLElement) => {
                     setHoveredKey(key);
                     openPopover(
@@ -485,8 +489,7 @@ export function LiveMemoryActivityVisual({
                         kicker: `${CATEGORY_MAP[mem.category].shortLabel} · v${mem.version}`,
                         title: mem.topicLabel,
                         badges: [
-                          ...(mem.isUpdated ? [{ label: '已更新', tone: 'verified' as const }] : []),
-                          ...(!mem.isUpdated && mem.isRecalled
+                          ...(mem.isRecalled
                             ? [{ label: '本轮命中', tone: 'navy' as const }]
                             : []),
                           ...(mem.verificationStatus === 'disputed'
@@ -509,12 +512,12 @@ export function LiveMemoryActivityVisual({
                       data-live-node={key}
                       aria-describedby={describedKey === key ? tooltipId : undefined}
                       className={`viz-flow-pill is-focal is-oneline ${stateClass} ${isDim ? 'is-dimmed' : ''}`}
-                      aria-label={`记忆节点：${mem.topicLabel} v${mem.version}${mem.isUpdated ? '（本轮更新）' : mem.isRecalled ? '（本轮召回）' : ''}`}
+                      aria-label={`记忆节点：${mem.topicLabel} v${mem.version}${mem.isRecalled ? '（本轮召回）' : ''}`}
                       onMouseEnter={(e) => showFocalDetail(e.currentTarget)}
                       onFocus={(e) => showFocalDetail(e.currentTarget)}
                       onMouseLeave={clearPopover}
                       onBlur={clearPopover}
-                      onClick={() => onOpenMemory(mem.record, 0)}
+                      onClick={() => onOpenMemory(mem.record, Math.max(0, mem.record.versions.findIndex(snapshot => snapshot.version === mem.version)))}
                     >
                       <span className="viz-oneline-text is-bold">{mem.topicLabel}</span>
                       <span className="viz-oneline-end">
@@ -591,6 +594,10 @@ export function LiveMemoryActivityVisual({
             </div>
           </div>
         </div>
+      )}
+
+      {hasActiveTurn && model.focalMemories.length === 0 && turnStage === 'done' && (
+        <div className="trace-skip-row">当前企业记忆库未命中相关记录，本轮未触发记忆召回{captures.length === 0 ? '与更新' : ''}。</div>
       )}
 
       {/* TRACK 2: WRITE — Converging Inputs -> 5-Action Decision Router -> Version Chain Growth */}

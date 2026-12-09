@@ -212,7 +212,7 @@ export function InlineSynthesisBlock({
               )}
             </div>
             <div className="inline-synth-actions">
-              {(isLongStance || singleLine) && !expanded && (
+              {(isLongStance || singleLine) && !expanded && !compact && (
                 <button
                   type="button"
                   className="inline-synth-toggle"

@@ -190,7 +190,7 @@ export function RightMemoryPanel({
   onOpenFullLibrary: (companyId?: string | null) => void;
 }) {
   const [companySearch, setCompanySearch] = useState('');
-  const [showDirectory, setShowDirectory] = useState(false);
+  const [showDirectory, setShowDirectory] = useState(true);
   const [catFilter, setCatFilter] = useState<MemoryCategory | 'all'>('all');
   const [panelMemoryMode, setPanelMemoryMode] = useState<'prose' | 'detail'>('prose');
   const [panelChartFocus, setPanelChartFocus] = useState<ProfileChartFocus>({ kind: 'none' });
@@ -343,7 +343,7 @@ export function RightMemoryPanel({
               {partialWarning}
             </div>
           )}
-          {turnTraces.length > 0 ? (
+          {turnTraces.length > 0 && (
             <div className="trace-feed-stack">
               {turnTraces.map((trace, idx) => (
                 <TurnMemoryTraceCard
@@ -359,33 +359,51 @@ export function RightMemoryPanel({
                 />
               ))}
             </div>
-          ) : (
-            <section className="panel-empty-canvas" aria-label="记忆动态空态">
-              <div className="panel-empty-head">
-                <span className="panel-empty-dot" aria-hidden="true" />
-                <strong>尚无本轮记忆动态</strong>
-              </div>
-              <p className="panel-empty-copy">
-                在左侧提问或补充调研后，此处实时展示召回与变更。
-              </p>
-              <div className="panel-empty-steps">
-                <div className="panel-empty-step">
-                  <span className="panel-empty-step-num">01</span>
-                  <div>
-                    <b>记忆召回</b>
-                    <span>对话中实时展示关联企业的长期记忆</span>
-                  </div>
-                </div>
-                <div className="panel-empty-step">
-                  <span className="panel-empty-step-num">02</span>
-                  <div>
-                    <b>自动演进</b>
-                    <span>轮末提取新增事实、争议或失效变更</span>
-                  </div>
-                </div>
-              </div>
-            </section>
           )}
+
+          {turnTraces.length === 0 && <>
+          {attachmentsSupported && <section className="panel-card compact-filter-bar">
+            <select
+              aria-label="PDF 归属企业"
+              disabled={pdfUploading}
+              value={uploadCompanyId}
+              onChange={(e) => onUploadCompanyChange(e.target.value)}
+            >
+              {UPLOAD_COMPANY_OPTIONS.map((opt) => (
+                <option key={opt.value || 'unassigned'} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="outline-button"
+              disabled={pdfUploading}
+              onClick={() => panelFileRef.current?.click()}
+            >
+              <UploadIcon size={14} />
+              <span>{pdfUploading ? '解析中…' : '上传文档'}</span>
+            </button>
+            {pdfUploading && (
+              <button type="button" className="link-button" onClick={onCancelPdfUpload}>
+                取消上传
+              </button>
+            )}
+            <input
+              ref={panelFileRef}
+              className="visually-hidden"
+              type="file"
+              accept=".pdf,.txt,.md"
+              disabled={pdfUploading}
+              aria-label="上传 PDF 或本地文本"
+              onChange={async (event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file) return;
+                await onFileUpload(file);
+              }}
+            />
+          </section>}
 
           <div className="gaps-disclosure">
             <button
@@ -450,49 +468,9 @@ export function RightMemoryPanel({
             )}
           </div>
 
-          {attachmentsSupported && <section className="panel-card compact-filter-bar">
-            <select
-              aria-label="PDF 归属企业"
-              disabled={pdfUploading}
-              value={uploadCompanyId}
-              onChange={(e) => onUploadCompanyChange(e.target.value)}
-            >
-              {UPLOAD_COMPANY_OPTIONS.map((opt) => (
-                <option key={opt.value || 'unassigned'} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="outline-button"
-              disabled={pdfUploading}
-              onClick={() => panelFileRef.current?.click()}
-            >
-              <UploadIcon size={14} />
-              <span>{pdfUploading ? '解析中…' : '上传文档'}</span>
-            </button>
-            {pdfUploading && (
-              <button type="button" className="link-button" onClick={onCancelPdfUpload}>
-                取消上传
-              </button>
-            )}
-            <input
-              ref={panelFileRef}
-              className="visually-hidden"
-              type="file"
-              accept=".pdf,.txt,.md"
-              disabled={pdfUploading}
-              aria-label="上传 PDF 或本地文本"
-              onChange={async (event) => {
-                const file = event.target.files?.[0];
-                event.target.value = '';
-                if (!file) return;
-                await onFileUpload(file);
-              }}
-            />
-          </section>}
 
+
+          </>}
           {renderPreviewBox()}
         </div>
       </aside>
@@ -505,17 +483,10 @@ export function RightMemoryPanel({
   const companyCaptures = latestCaptures.filter((c) => c.company_id === companyId);
 
   const latestTurn = turnTraces[0];
-  const liveRecalledIds = Array.from(
-    new Set([
-      ...highlightedMemoryIds,
-      ...(latestTurn?.recalled_items
-        .filter((item) => item.company_id === companyId)
-        .map((item) => item.memory_id) ?? []),
-    ]),
-  );
+  const liveRecalledItems = latestTurn?.recalled_items.filter(item => item.company_id === companyId) ?? [];
+  const liveRecalledIds = Array.from(new Set(liveRecalledItems.map(item => item.memory_id)));
   const liveUpdatedIds = Array.from(
     new Set([
-      ...companyCaptures.map((c) => c.memory_id),
       ...(latestTurn?.captures
         .filter((c) => c.company_id === companyId)
         .map((c) => c.memory_id) ?? []),
@@ -718,6 +689,8 @@ export function RightMemoryPanel({
                   profile={profile}
                   sources={sources}
                   recalledMemoryIds={liveRecalledIds}
+                  recalledItems={liveRecalledItems}
+                  hasActiveTurn
                   updatedMemoryIds={liveUpdatedIds}
                   captures={
                     latestTurn?.captures.filter((c) => c.company_id === companyId) ?? companyCaptures
@@ -787,6 +760,7 @@ export function RightMemoryPanel({
                   profile={profile}
                   sources={sources}
                   recalledMemoryIds={liveRecalledIds}
+                  hasActiveTurn={false}
                   updatedMemoryIds={liveUpdatedIds}
                   captures={companyCaptures}
                   turnStage={latestTurn?.stage}
@@ -1071,6 +1045,7 @@ export function RightMemoryPanel({
                               className={`dossier-prose-clause panel-prose-clause ${toneClasses}`}
                               onClick={() => onOpenMemory(rec, 0)}
                             >
+                              <b>{topicLabel}：</b>
                               <span className="dossier-prose-text">
                                 {formatPanelProseSentence(impression)}
                               </span>

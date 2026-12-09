@@ -74,14 +74,41 @@ afterEach(() => {
 });
 
 describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interactions', () => {
+  it('passes previous user and assistant messages to each later Agent turn', async () => {
+    const user = userEvent.setup();
+    const base = createDemoWorkbenchServices(demoMemoryClient);
+    const requests: Parameters<typeof base.agent.runAgentTurn>[0][] = [];
+    const services: WorkbenchServices = {
+      ...base,
+      agent: {
+        ...base.agent,
+        runAgentTurn: async (request, signal) => {
+          requests.push(request);
+          return base.agent.runAgentTurn(request, signal);
+        },
+      },
+    };
+    render(createElement(App, { services }));
+
+    await sendChat(user, '旭阳新材主营业务是什么？');
+    await waitFor(() => expect(within(screen.getByLabelText('对话消息记录')).getAllByRole('article')).toHaveLength(2));
+    await sendChat(user, '还有哪些业务？');
+    await waitFor(() => expect(requests).toHaveLength(2));
+
+    expect(requests[1]?.conversationHistory).toHaveLength(2);
+    expect(requests[1]?.conversationHistory?.[0]).toMatchObject({ role: 'user', text: '旭阳新材主营业务是什么？' });
+    expect(requests[1]?.conversationHistory?.[1]).toMatchObject({ role: 'assistant' });
+  });
+
   it('renders home screen with pinned right memory panel in clean empty state and supports manual collapse/expand', async () => {
     const user = userEvent.setup();
     render(createElement(App));
 
     expect(screen.getByRole('heading', { name: '今天想研审哪家企业？' })).toBeTruthy();
-    // Pinned open by default on desktop, showing clean empty live-memory waiting canvas
+    // Pinned open by default; the directory is expanded before any turn.
     const rightPanel = screen.getByLabelText('企业记忆面板');
-    expect(within(rightPanel).getByText('尚无本轮记忆动态')).toBeTruthy();
+    expect(within(rightPanel).queryByText('尚无本轮记忆动态')).toBeNull();
+    expect(within(rightPanel).getByRole('button', { name: /浏览已归档企业/ }).getAttribute('aria-expanded')).toBe('true');
 
     // User can manually collapse the panel and re-expand it anytime
     await user.click(screen.getByRole('button', { name: '收起记忆面板' }));
@@ -92,7 +119,6 @@ describe('Minimalist Chat-first + Focused Enterprise Memory Library V1.3 interac
     await user.click(openBtn);
 
     const reopenedPanel = screen.getByLabelText('企业记忆面板');
-    await user.click(within(reopenedPanel).getByRole('button', { name: /浏览已归档企业/ }));
     expect(within(reopenedPanel).getByRole('button', { name: /旭阳新材/ })).toBeTruthy();
     expect(within(reopenedPanel).getByRole('button', { name: /清禾精密材料/ })).toBeTruthy();
     expect(within(reopenedPanel).getByRole('button', { name: /星澜光电装备/ })).toBeTruthy();

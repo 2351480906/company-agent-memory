@@ -14,8 +14,8 @@ import {
 import { isTimestampAtOrBefore } from '../../services/validation.js';
 import { VizHoverPopover, type VizPopoverBadge, type VizPopoverData } from './VizHoverPopover.js';
 
-const RAIL_Y = 50;
-const SVG_HEIGHT = 104;
+const RAIL_Y = 67;
+const SVG_HEIGHT = 142;
 
 const ACTION_ORDER: readonly EventAction[] = [
   'FLAG_DISPUTE',
@@ -537,14 +537,14 @@ export function EvolutionTimelineRail({
                 onBlur={clearPopover}
               >
                 {/* Generous click hit-box */}
-                <rect x={milestone.x - 56} y={8} width={112} height={88} fill="transparent" />
+                <rect x={milestone.x - 65} y={8} width={130} height={120} fill="transparent" />
 
                 {/* Calendar date above node */}
                 <text
                   x={milestone.x}
-                  y={22}
+                  y={29}
                   textAnchor="middle"
-                  fontSize="11"
+                  fontSize="12"
                   fontWeight={isSelected ? '700' : '500'}
                   fill={isSelected ? 'var(--accent-ink)' : 'var(--text-secondary)'}
                   className="viz-svg-num"
@@ -554,7 +554,7 @@ export function EvolutionTimelineRail({
                 {isSingle && (
                   <text
                     x={milestone.x}
-                    y={34}
+                    y={45}
                     textAnchor="middle"
                     fontSize="9.5"
                     fill={isSelected ? color : 'var(--text-faint)'}
@@ -589,9 +589,9 @@ export function EvolutionTimelineRail({
                 {/* Semantic business theme keyword below node */}
                 <text
                   x={milestone.x}
-                  y={81}
+                  y={105}
                   textAnchor="middle"
-                  fontSize="11"
+                  fontSize="12"
                   fontWeight={isSelected || milestone.hasAttention ? '600' : '500'}
                   fill={
                     milestone.hasAttention

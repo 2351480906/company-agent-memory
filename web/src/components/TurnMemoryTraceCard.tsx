@@ -26,6 +26,7 @@ function decisionPillText(trace: LiveMemoryTraceView): string {
   if (trace.stage === 'updating') return '评估更新中';
   if (trace.stage === 'cancelled') return '已取消';
   if (trace.stage === 'error') return '执行异常';
+  if (trace.answer_kind === 'company_synthesis' && trace.decision === 'SKIP') return '综合复盘 · 无更新';
   switch (trace.decision) {
     case 'SKIP':
       return '本轮无更新';
@@ -204,9 +205,9 @@ export function TurnMemoryTraceCard({
           <div className="trace-gap-note" role="alert">
             {trace.error_message ?? '检索或执行返回异常，未将其归类为信息缺口。'}
           </div>
-        ) : (
+        ) : trace.stage === 'done' ? (
           <div className="trace-gap-note">暂无匹配记忆（信息缺口）</div>
-        )}
+        ) : null}
         {trace.partial_warnings && trace.partial_warnings.length > 0 && (
           <div className="edit-warning" role="status">
             {trace.partial_warnings.join('；')}
@@ -245,7 +246,7 @@ export function TurnMemoryTraceCard({
                   : trace.stage === 'cancelled'
                     ? '本轮更新已取消'
                     : trace.captures.length > 0
-                      ? '本轮提取与更新概况'
+                      ? `本轮提取与更新概况（${trace.captures.length} 项）`
                       : '轮末更新判定'}
           </span>
         </div>

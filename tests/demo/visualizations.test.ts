@@ -232,7 +232,7 @@ describe('V1.3 pure visualization metrics and temporal isolation', () => {
     expect(liveMap.mode).toBe('turn_active');
     expect(liveMap.recalledCount).toBe(2);
     expect(liveMap.updatedCount).toBe(1);
-    expect(liveMap.focalMemories.some((n) => n.memoryId === 'MEM-001' && n.isUpdated)).toBe(true);
+    expect(liveMap.focalMemories.some((n) => n.memoryId === 'MEM-001')).toBe(false);
     expect(liveMap.focalMemories.some((n) => n.memoryId === 'MEM-008' && n.isRecalled)).toBe(true);
     expect(liveMap.sources.length).toBeGreaterThan(0);
     expect(liveMap.relatedMemories.length).toBeGreaterThan(0);
@@ -845,7 +845,7 @@ describe('Workbench visualization UI interactions', () => {
     // Both Track 1 (Read) and Track 2 (Write: Converging 5-Action Router -> Version Chain Growth) coexist stably
     const readTrack = within(liveMap).getByLabelText('读轨道：记忆召回与溯源');
     const writeTrack = within(liveMap).getByLabelText('写轨道：记忆提取与更新判定');
-    expect(within(readTrack).getByRole('button', { name: /记忆节点：主营业务 v3（本轮更新）/ })).toBeTruthy();
+    expect(within(readTrack).getByRole('button', { name: /记忆节点：主营业务 v2（本轮召回）/ })).toBeTruthy();
     expect(within(writeTrack).getByRole('button', { name: /提取候选：主营业务/ })).toBeTruthy();
     expect(within(writeTrack).getByRole('button', { name: /命中更新动作：更新演进 · 事实演进/ })).toBeTruthy();
     expect(within(writeTrack).getByRole('button', { name: /版本链生长：v2→v3/ })).toBeTruthy();
@@ -862,10 +862,10 @@ describe('Workbench visualization UI interactions', () => {
     await user.click(within(rightPanel).getByRole('tab', { name: /^出处/ }));
     expect(within(rightPanel).getByLabelText('来源可信分层与证据贡献概览')).toBeTruthy();
 
-    // Return to "动态" and click updated node to inspect MemoryMicroTraceChain in drawer
+    // Return to "动态" and click the recalled version to inspect its version history
     await user.click(within(rightPanel).getByRole('tab', { name: /^动态/ }));
     const liveMapAgain = within(rightPanel).getByLabelText('实时企业记忆脉络图');
-    await user.click(within(liveMapAgain).getByRole('button', { name: /记忆节点：主营业务 v3/ }));
+    await user.click(within(liveMapAgain).getByRole('button', { name: /记忆节点：主营业务 v2（本轮召回）/ }));
 
     const dialog = await screen.findByRole('dialog');
     const microChain = within(dialog).getByLabelText('单条记忆版本演进与局部溯源微链');

@@ -70,7 +70,9 @@ Codex 沙箱中的服务可能已监听端口但无法被 Windows 浏览器访�
 
 配置中的公司必须同时出现在可信 `AuthContext` 授权列表中。`allow_model_outbound` 默认 `false`；需要聊天模型或云端 Embedding 时，可信操作员必须在配置中显式开启，并按现有 Provider 要求配置凭据。关闭时请求不会建立聊天/Embedding Provider。
 
-在 PowerShell 运行 `pnpm workbench:dev`，服务只绑定 `127.0.0.1`，Vite 固定使用 `127.0.0.1:5173`，Agent API 使用 `127.0.0.1:4318`。本机页面会话令牌在进程内生成、只存于浏览器内存，重启后失效。不要把真实企业资料放入未获许可的云端模型请求。
+在 PowerShell 运行 `pnpm workbench:dev`，服务只绑定 `127.0.0.1`，Vite 默认使用 `127.0.0.1:5173`（可通过 `WORKBENCH_WEB_PORT` 配置），Agent API 默认使用 `127.0.0.1:4318`（可通过 `WORKBENCH_API_PORT` 配置）。本机页面会话令牌在进程内生成、只存于浏览器内存，重启后失效。不要把真实企业资料放入未获许可的云端模型请求。
+
+前端开发预览（`pnpm dev`）默认加载 `showcase-data/enterprise-viewmodel.json` 中的四家公开披露企业长期记忆视图，仅用于本地离线浏览画像、演进历史与原文溯源锚点；在线多轮研审对话统一路由至本机 `AgentRuntime` 宿主，必须同时完成可信宿主配置（`COMPANY_AGENT_HOST_CONFIG`）、`DEEPSEEK_API_KEY` 与 `Qwen/DashScope` 向量服务配置，未配置时直接返回门禁提示且不做无模型降级。
 
 本机联调模式连接可信后端的企业目录、Profile、Synthesis（派生分析）、Memory 版本与演进事件、来源目录及证据解析，并保留历史截止时点。页面只读：不写入研究记录或正式 Memory，不提供人工修订/核验、附件上传或 PDF 代理。对话仅在页面内临时保存，不会自动沉淀记忆。综合观察不会随页面加载自动调用模型；用户点击“按需生成综合观察”后会先看到外发与授权提示，再通过可信宿主的既有模型门禁请求。外发技术门禁不替代组织数据政策授权。演示模式仍使用明确标记的虚构案例。
 

@@ -1125,9 +1125,12 @@ export function buildLiveMemoryMapModel(params: {
   sources: readonly SourceDocumentView[];
   recalledMemoryIds: readonly string[];
   updatedMemoryIds: readonly string[];
+  hasActiveTurn?: boolean;
+  recalledVersions?: Readonly<Record<string, number>>;
   asOf: string | null;
 }): LiveMemoryFlowModel {
-  const { profile, sources, recalledMemoryIds, updatedMemoryIds, asOf } = params;
+  const { profile, sources, recalledMemoryIds, updatedMemoryIds, asOf, recalledVersions = {} } = params;
+  const hasActiveTurn = params.hasActiveTurn ?? (recalledMemoryIds.length > 0 || updatedMemoryIds.length > 0);
   const recalledSet = new Set(recalledMemoryIds);
   const updatedSet = new Set(updatedMemoryIds);
 
@@ -1137,10 +1140,18 @@ export function buildLiveMemoryMapModel(params: {
       isTimestampAtOrBefore(rec.current.changed_at, asOf),
   );
   const activeMap = new Map(safeActive.map((rec) => [rec.memory_id, rec]));
+  const libraryMap = new Map(profile.library_memories.map(rec => [rec.memory_id, rec]));
+  const recalledRecords = [...recalledSet].flatMap(id => {
+    const record = activeMap.get(id) ?? libraryMap.get(id);
+    if (!record) return [];
+    const version = recalledVersions[id];
+    const snapshot = version === undefined ? record.current : record.versions.find(item => item.version === version);
+    if (!snapshot || !isTimestampAtOrBefore(snapshot.changed_at, asOf)) return [];
+    return [{ ...record, current: snapshot }];
+  });
 
   const categoryBase = computeCategoryCoverageMetrics(profile);
   const categoryHits: LiveCategoryHitMetric[] = categoryBase.map((cat) => {
-    const catMems = safeActive.filter((m) => m.current.memory_category === cat.category);
     return {
       category: cat.category,
       shortLabel: cat.shortLabel,
@@ -1149,8 +1160,8 @@ export function buildLiveMemoryMapModel(params: {
       totalTopics: cat.totalTopics,
       coveragePct: cat.coveragePct,
       activeCount: cat.activeCount,
-      recalledCount: catMems.filter((m) => recalledSet.has(m.memory_id)).length,
-      updatedCount: catMems.filter((m) => updatedSet.has(m.memory_id)).length,
+      recalledCount: recalledRecords.filter((m) => m.current.memory_category === cat.category).length,
+      updatedCount: profile.library_memories.filter((m) => m.current.memory_category === cat.category && updatedSet.has(m.memory_id)).length,
       hasDispute: cat.disputedCount > 0,
       hasRisk: cat.riskCount > 0,
     };
@@ -1174,19 +1185,10 @@ export function buildLiveMemoryMapModel(params: {
   };
 
   // Col 2: Focal memories (updated first, then recalled; fallback to top 3 priority company memories)
-  const turnTouched = safeActive
-    .filter((rec) => updatedSet.has(rec.memory_id) || recalledSet.has(rec.memory_id))
-    .sort((a, b) => {
-      const aUpd = updatedSet.has(a.memory_id) ? 0 : 1;
-      const bUpd = updatedSet.has(b.memory_id) ? 0 : 1;
-      if (aUpd !== bUpd) return aUpd - bUpd;
-      return (TOPIC_ORDER[a.current.topic_key] ?? 999) - (TOPIC_ORDER[b.current.topic_key] ?? 999);
-    });
-
-  const mode: 'turn_active' | 'company_focus' = turnTouched.length > 0 ? 'turn_active' : 'company_focus';
+  const mode: 'turn_active' | 'company_focus' = hasActiveTurn ? 'turn_active' : 'company_focus';
   const focalRecords =
-    turnTouched.length > 0
-      ? turnTouched.slice(0, 4)
+    hasActiveTurn
+      ? recalledRecords.slice(0, 6)
       : [...safeActive]
           .sort((a, b) => {
             const p = (rec: MemoryRecordView) => {
@@ -1260,7 +1262,7 @@ export function buildLiveMemoryMapModel(params: {
       if (avgA !== avgB) return avgA - avgB;
       return a.doc.id.localeCompare(b.doc.id);
     })
-    .slice(0, 4)
+    .slice(0, hasActiveTurn ? undefined : 4)
     .map(({ doc, anchors }) => ({
       sourceId: doc.id,
       title: doc.title,
@@ -1347,8 +1349,8 @@ export function buildLiveMemoryMapModel(params: {
     relatedMemories,
     sourceEdges,
     relationEdges,
-    recalledCount: safeActive.filter((m) => recalledSet.has(m.memory_id)).length,
-    updatedCount: safeActive.filter((m) => updatedSet.has(m.memory_id)).length,
+    recalledCount: recalledRecords.length,
+    updatedCount: updatedSet.size,
     totalActiveCount: safeActive.length,
   };
 }
@@ -1951,9 +1953,9 @@ export function buildEvolutionDateMilestoneLayout(
   }
 
   const orderedDates = Array.from(byDate.keys()).sort((a, b) => a.localeCompare(b));
-  const leftPad = 68;
-  const step = 122;
-  const rightPad = asOf ? 176 : 72;
+  const leftPad = 78;
+  const step = 150;
+  const rightPad = asOf ? 176 : 82;
   const minWidth = 600;
 
   let prevMonth = '';

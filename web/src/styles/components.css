@@ -176,6 +176,30 @@
 }
 
 /* Structured Assistant Bubble Typography */
+.msg-markdown {
+  line-height: 1.58;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.msg-markdown > :first-child { margin-top: 0; }
+.msg-markdown > :last-child { margin-bottom: 0; }
+.msg-markdown p { margin: 0 0 0.45em; white-space: pre-line; }
+.msg-markdown h1, .msg-markdown h2, .msg-markdown h3,
+.msg-markdown h4, .msg-markdown h5, .msg-markdown h6 {
+  color: var(--accent-ink);
+  font-size: 1.08em;
+  line-height: 1.4;
+  margin: 0.6em 0 0.25em;
+}
+.msg-markdown ul, .msg-markdown ol { margin: 0.25em 0 0.5em; padding-left: 1.5em; }
+.msg-markdown li { margin: 0.1em 0; }
+.msg-markdown li p { margin: 0; }
+.msg-markdown pre { overflow-x: auto; padding: 10px; background: var(--bg-subtle); border-radius: 6px; white-space: pre; }
+.msg-markdown table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; margin: 0.6em 0; }
+.msg-markdown th, .msg-markdown td { border: 1px solid var(--border-strong); padding: 4px 8px; }
+.msg-markdown blockquote { border-left: 3px solid var(--border-strong); margin: 0.6em 0; padding-left: 10px; }
+
 .msg-company-heading {
   font-size: 14px;
   font-weight: 600;
@@ -3238,6 +3262,11 @@
   line-height: 1.85;
   color: var(--text-primary);
   word-break: break-word;
+}
+
+.panel-prose-clause {
+  display: block;
+  text-align: left;
 }
 
 .panel-prose-clause.is-highlighted {

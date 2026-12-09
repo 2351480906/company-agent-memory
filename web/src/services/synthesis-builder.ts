@@ -47,11 +47,9 @@ function stripBracketPrefix(text: string): string {
     .trim();
 }
 
-function firstShortClause(text: string, maxChars: number): string {
+function firstShortClause(text: string): string {
   const clean = stripBracketPrefix(text).replace(/[。；;]+$/, '').trim();
-  const firstPart = clean.split(/[，；;]|(?<!\d),(?!\d)/)[0]?.trim() || clean;
-  if (firstPart.length <= maxChars) return firstPart;
-  return `${firstPart.slice(0, maxChars - 1)}…`;
+  return clean;
 }
 
 function clampSentence(text: string, maxChars: number): string {
@@ -466,14 +464,14 @@ export function buildCompanySynthesisFromProfile(params: {
 
   const baseClauses: string[] = [];
   if (verifiedProfileLead) {
-    baseClauses.push(firstShortClause(snapSummary(verifiedProfileLead), 28));
+    baseClauses.push(firstShortClause(snapSummary(verifiedProfileLead)));
   }
   if (verifiedFinLead) {
-    baseClauses.push(firstShortClause(snapSummary(verifiedFinLead), 28));
+    baseClauses.push(firstShortClause(snapSummary(verifiedFinLead)));
   }
   const sentence1 =
     baseClauses.length > 0
-      ? `公司${baseClauses.join('，')}。`
+      ? `${baseClauses.join('；')}。`
       : `${profile.company.name}当前基础画像与经营资料仍在持续沉淀中。`;
 
   // 3. Sentence 2: restrained written assessment of primary focus & boundary
@@ -488,7 +486,7 @@ export function buildCompanySynthesisFromProfile(params: {
   const fallbackHighlightTerms: SynthesisHighlightTerm[] = [];
   let sentence2: string;
   if (primaryFocus) {
-    const focusPhrase = firstShortClause(primaryFocus.title || snapSummary(primaryFocus), 22);
+    const focusPhrase = firstShortClause(primaryFocus.title || snapSummary(primaryFocus));
     if (primaryFocus.verification_status === 'disputed') {
       sentence2 = `当前存在多源口径分歧，须优先核验${focusPhrase}相关证据边界。`;
       fallbackHighlightTerms.push({ text: '多源口径分歧', tone: 'risk' });
@@ -515,11 +513,9 @@ export function buildCompanySynthesisFromProfile(params: {
       fallbackHighlightTerms.push({ text: focusPhrase, tone: 'tracking' });
     }
   } else if (closedRiskSnaps.length > 0) {
-    sentence2 = '当前引用记忆均已核实，前期风险线索已闭环，当前无未决争议或活跃风险。';
-    fallbackHighlightTerms.push({ text: '已闭环', tone: 'positive' });
+    sentence2 = `${snapSummary(closedRiskSnaps[0]!)}。`;
   } else {
-    sentence2 = '当前引用记忆均已核实，当前无未决争议或活跃风险。';
-    fallbackHighlightTerms.push({ text: '均已核实', tone: 'positive' });
+    sentence2 = '';
   }
 
   const overallStance = `${sentence1}${sentence2}`;

@@ -50,6 +50,29 @@ describe('trusted Agent workbench routes', () => {
     expect(runtime.ask).toHaveBeenCalledWith(expect.objectContaining({ subject: { type: 'company', id: 'company-1' }, query_text: 'query', read_scope: 'focused' }));
   });
 
+  it('forwards bounded prior conversation turns to AgentRuntime', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const conversation_history = [
+      { role: 'user', text: '上一轮问题' },
+      { role: 'assistant', text: '上一轮回答' },
+    ];
+    const result = await handler({ method: 'POST', pathname: '/api/agent/turn', search: '', body: { company_ids: ['company-1'], text: '继续追问', as_of: null, conversation_history }, signal: new AbortController().signal });
+    expect(result.status).toBe(200);
+    expect(runtime.ask).toHaveBeenCalledWith(expect.objectContaining({ query_text: '继续追问', conversation_history }));
+  });
+
+  it('rejects more than eight prior conversation messages before AgentRuntime', async () => {
+    const runtime = fakeRuntime();
+    const handler = createWorkbenchRouteHandler(runtime, config);
+    const result = await handler({ method: 'POST', pathname: '/api/agent/turn', search: '', body: {
+      company_ids: ['company-1'], text: '继续追问', as_of: null,
+      conversation_history: Array.from({ length: 9 }, () => ({ role: 'user', text: 'previous' })),
+    }, signal: new AbortController().signal });
+    expect(result).toMatchObject({ status: 400, data: { status: 'INVALID_INPUT' } });
+    expect(runtime.ask).not.toHaveBeenCalled();
+  });
+
   it('preserves explicit business filters through the HTTP route', async () => {
     const runtime = fakeRuntime();
     const handler = createWorkbenchRouteHandler(runtime, config);

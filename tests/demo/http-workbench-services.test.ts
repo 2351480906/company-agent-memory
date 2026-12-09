@@ -34,6 +34,19 @@ function mockAgentResponse(result: unknown, directory = trustedDirectory) {
 }
 
 describe('HTTP WorkbenchServices', () => {
+  it('forwards prior conversation turns with the Agent request', async () => {
+    const fetchMock = mockAgentResponse(trustedAgentResult);
+    const services = createHttpWorkbenchServices({ fetch: fetchMock as unknown as typeof fetch });
+    const conversationHistory = [
+      { role: 'user' as const, text: '上一轮问题' },
+      { role: 'assistant' as const, text: '上一轮回答' },
+    ];
+    await services.agent.runAgentTurn({ text: '继续追问', sessionCompanyIds: ['company-1'], asOf: null, conversationHistory });
+    expect(JSON.parse(fetchMock.mock.calls[2]![1]!.body as string)).toMatchObject({
+      company_ids: ['company-1'], text: '继续追问', conversation_history: conversationHistory,
+    });
+  });
+
   it('loads the trusted backend profile and builds a real read-only profile view', async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce({ ok: true, json: async () => ({ token: 'ephemeral' }) })

@@ -18,6 +18,7 @@ type RuntimeRoutes = {
 const turnSchema = z.object({
   company_ids: z.array(c.idSchema).max(1).default([]),
   text: z.string().trim().min(1).max(20_000),
+  conversation_history: z.array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(4_000) }).strict()).max(8).default([]),
   as_of: c.utcSchema.nullable(),
   read_scope: z.enum(['focused', 'profile', 'history']).default('focused'),
   explicit_conditions: c.buildRetrievalFilterInputSchema.shape.explicit_conditions.default({}),
@@ -79,6 +80,7 @@ export function createWorkbenchRouteHandler(runtime: RuntimeRoutes, config: Work
         request_id: requestId(),
         subject: companySubject(companyId),
         query_text: parsed.data.text,
+        conversation_history: parsed.data.conversation_history,
         explicit_conditions: parsed.data.explicit_conditions,
         as_of: parsed.data.as_of,
         read_scope: parsed.data.read_scope,

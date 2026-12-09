@@ -615,7 +615,10 @@
   width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  padding-bottom: 2px;
+  padding: 8px 0 6px;
+  background: var(--accent-soft);
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
 }
 
 .viz-timeline-svg {

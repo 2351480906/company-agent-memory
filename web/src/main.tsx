@@ -27,10 +27,17 @@ if (__WORKBENCH_BUILD_MODE__ === 'local' || runtimeMode === 'local') {
     </StrictMode>,
   );
 } else {
-  void import('./services/workbench-services.js').then(({ defaultWorkbenchServices }) => {
+  void Promise.all([
+    import('./services/workbench-services.js'),
+    import('./services/simulation-chat-services.js'),
+  ]).then(([{ defaultWorkbenchServices }, { composeSimulationChatServices }]) => {
+    const services = composeSimulationChatServices(
+      defaultWorkbenchServices,
+      createHttpWorkbenchServices(),
+    );
     root.render(
       <StrictMode>
-        <App services={defaultWorkbenchServices} />
+        <App services={services} />
       </StrictMode>,
     );
   });

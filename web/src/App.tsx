@@ -71,9 +71,13 @@ function buildLiveMemoryTrace(
   if (hasRecalledField && turn!.assistant_message!.recalled_memories!.length > 0) {
     recalledItems = [];
     for (const rec of turn!.assistant_message!.recalled_memories!) {
-      // During a capture UPDATE turn, show the recalled pre-update version (v(N-1)) in the recall list
-      const isCapturedTarget = capture && capture.memory_id === rec.memory_id && capture.from_version;
-      const snap = isCapturedTarget ? (rec.versions[1] ?? rec.current) : rec.current;
+      const matchingCapture = captures.find(
+        (item) => item.company_id === rec.company_id && item.memory_id === rec.memory_id,
+      );
+      const snap =
+        matchingCapture?.from_version && rec.current.version === matchingCapture.to_version
+          ? (rec.versions.find((version) => version.version === matchingCapture.from_version) ?? rec.current)
+          : rec.current;
       recalledItems.push({
         company_id: rec.company_id,
         company_name: companyNameOf(rec.company_id),
@@ -841,6 +845,7 @@ function App({ services }: AppProps) {
     setWorkspaceMode('chat');
     panelCompanyIdRef.current = null;
     setPanelCompanyId(null);
+    setPanelTab('activity');
     setHighlightedMemoryIds([]);
     setLatestCaptures([]);
     setNotice('');
@@ -1006,6 +1011,7 @@ function App({ services }: AppProps) {
     text: string;
     sessionCompanyIds: string[];
     existingUserMessageCount: number;
+    conversationHistory?: Array<{ role: 'user' | 'assistant'; text: string }>;
     fixedSessionTitle?: string;
     errorNoticePrefix?: string;
   }) => {
@@ -1014,6 +1020,7 @@ function App({ services }: AppProps) {
       text,
       sessionCompanyIds,
       existingUserMessageCount,
+      conversationHistory,
       fixedSessionTitle,
       errorNoticePrefix = '服务调用异常',
     } = params;
@@ -1077,6 +1084,7 @@ function App({ services }: AppProps) {
           text,
           sessionCompanyIds,
           asOf: requestAsOf,
+          conversationHistory,
           // Major-02 & R4-03: Wire stage callback so real streaming/multi-step Agent adapters drive UI stages directly
           onStage: isProductionMode
             ? (stage, partial) => {
@@ -1373,6 +1381,9 @@ function App({ services }: AppProps) {
       text,
       sessionCompanyIds: activeSession.mentioned_company_ids,
       existingUserMessageCount: activeSession.messages.filter((m) => m.role === 'user').length,
+      conversationHistory: activeSession.messages
+        .slice(-8)
+        .map(({ role, text: messageText }) => ({ role, text: messageText })),
     });
   };
 

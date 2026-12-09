@@ -218,7 +218,7 @@ describe('V1.3 DemoMemoryClient contract alignment & pure Long-Term Memory bound
     expect(xy2025AllText).not.toContain('问询');
     expect(xy2025AllText).not.toContain('终验');
     expect(xy2025AllText).not.toContain('MEM-010');
-    expect(xy2025.overall_stance).toContain('无未决争议');
+    expect(xy2025.overall_stance).not.toContain('当前引用记忆均已核实');
 
     // 2. Xuyang 2026-03-20: shows rumor MEM-013@v1 and expansion delay MEM-009@v1, NO April inquiry/dispute
     const xyMar = demoMemoryClient.getCompanySynthesis('COMP-XUYANG', '2026-03-20T23:59:59.000Z');

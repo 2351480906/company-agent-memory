@@ -1,4 +1,6 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
+import { Children, Fragment, useEffect, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import type { ChatSessionView } from '../services/chat-types.js';
 import type { CompanyOverview, MemoryRecordView } from '../services/memory-client.js';
 import { EVENT_ACTION_LABELS, isActiveRisk, TOPIC_MAP } from '../services/taxonomy.js';
@@ -71,33 +73,38 @@ function renderInlineStatusTags(line: string) {
   });
 }
 
-function renderFormattedAssistantText(text: string) {
-  const lines = text.split('\n');
-  return lines.map((line, i) => {
-    const trimmed = line.trim();
-    if (!trimmed) {
-      return <div key={i} className="msg-spacer" />;
-    }
-    if (/^【.+】$/.test(trimmed)) {
-      return (
-        <div key={i} className="msg-company-heading">
-          {trimmed}
-        </div>
-      );
-    }
-    if (trimmed.startsWith('注：') || trimmed.startsWith('核验提示：')) {
-      return (
-        <div key={i} className="msg-footnote">
-          {trimmed}
-        </div>
-      );
-    }
-    return (
-      <div key={i} className="msg-line">
-        {renderInlineStatusTags(line)}
-      </div>
-    );
-  });
+export function renderFormattedAssistantText(text: string) {
+  return (
+    <div className="msg-markdown">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        skipHtml
+        components={{
+          p: ({ children }) => {
+            if (typeof children === 'string' && /^【.+】$/.test(children.trim())) {
+              return <div className="msg-company-heading">{children}</div>;
+            }
+            return (
+              <p>
+                {Children.map(children, (child) =>
+                  typeof child === 'string' ? renderInlineStatusTags(child) : child,
+                )}
+              </p>
+            );
+          },
+          li: ({ children }) => (
+            <li>
+              {Children.map(children, (child) =>
+                typeof child === 'string' ? renderInlineStatusTags(child) : child,
+              )}
+            </li>
+          ),
+        }}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
 }
 
 export function ChatWorkspace({
